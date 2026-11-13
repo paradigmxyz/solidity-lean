@@ -13,7 +13,7 @@ uses only the axioms `propext`, `Classical.choice` and `Quot.sound`. The certifi
   `vc_ground`, which decides closed hypotheses by kernel evaluation (`Sat.Ground`, `Leaf`).
 - `smt`: `vc_smt` (Verify/Reconstruct, a package of its own) reconstructs a cvc5 proof step by
   step as a Lean term.
-- `lean`: a theorem written for the obligation, such as one under Examples/<Contract>/, named in
+- `lean`: a theorem written for the obligation, such as one under Contracts/<Contract>/, named in
   a certificate list; its proof may check an LRAT certificate with `Sat` (`check_sound`).
 
 The driver, Verify/Discharge/discharge.sh, states every obligation itself and applies every

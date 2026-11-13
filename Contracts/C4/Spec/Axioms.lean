@@ -1,4 +1,4 @@
-import Examples.C4.Spec.Bytecode
+import Contracts.C4.Spec.Bytecode
 import Verify.Spec.GhostFree
 
 /-! The axioms of the spec semantics' theorems: `propext`, `Classical.choice` and `Quot.sound` at

@@ -1,4 +1,4 @@
-import Examples.Counter.VC.Inc
+import Contracts.Counter.VC.Inc
 
 /-!
 # The certified counter milestone's `get`

@@ -7,9 +7,9 @@
 # annotated copy of a source the refinement certifies) and each mutant in scripts/verify/mutant,
 # runs solar-verify --dry-run with --dump-smt and --dump-lean, compares the Lean module with its
 # file under Examples/ (out_of), and the source's and transcript's SHA-256 with the MANIFEST.
-# lake build ExamplesVC then checks (Examples/NAME/VC/Bind.lean) that each script prints back to
+# lake build ContractsVC then checks (Contracts/NAME/VC/Bind.lean) that each script prints back to
 # its transcript. It also compares solar-verify's spec exports (--emit-lean-spec) with
-# Examples/Counter/Spec/{Export,ExportWrong}.lean (spec_of).
+# Contracts/Counter/Spec/{Export,ExportWrong}.lean (spec_of).
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/../.."
 : "${SOLAR_VERIFY:?set SOLAR_VERIFY to a solar-verify binary built with --dump-lean and --emit-lean-spec}"
@@ -25,11 +25,11 @@ fi
 # The Lean module of each transcript.
 out_of() {
   case "$1" in
-    CounterMilestone) echo Examples/Counter/VC/ExportMilestone.lean ;;
-    CounterSrcMut) echo Examples/Counter/VC/Mutant/SrcMut.lean ;;
-    CounterSpecMut) echo Examples/Counter/VC/Mutant/SpecMut.lean ;;
-    TokenSrcMut) echo Examples/Token/VC/Mutant/SrcMut.lean ;;
-    TokenSpecMut) echo Examples/Token/VC/Mutant/SpecMut.lean ;;
+    CounterMilestone) echo Contracts/Counter/VC/ExportMilestone.lean ;;
+    CounterSrcMut) echo Contracts/Counter/VC/Mutant/SrcMut.lean ;;
+    CounterSpecMut) echo Contracts/Counter/VC/Mutant/SpecMut.lean ;;
+    TokenSrcMut) echo Contracts/Token/VC/Mutant/SrcMut.lean ;;
+    TokenSpecMut) echo Contracts/Token/VC/Mutant/SpecMut.lean ;;
     *) echo "Examples/$1/VC/Export.lean" ;;
   esac
 }
@@ -85,7 +85,7 @@ spec_of() { # spec_of SOURCE MODULE OUT
     status=1
   fi
 }
-spec_of scripts/verify/CounterMilestone.sol SolidCore.Spec.Export.Counter Examples/Counter/Spec/Export.lean
+spec_of scripts/verify/CounterMilestone.sol SolidCore.Spec.Export.Counter Contracts/Counter/Spec/Export.lean
 spec_of scripts/verify/mutant/CounterSpecMut.sol SolidCore.Spec.Export.CounterSpecMut \
-  Examples/Counter/Spec/ExportWrong.lean
+  Contracts/Counter/Spec/ExportWrong.lean
 exit "$status"

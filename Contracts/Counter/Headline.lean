@@ -1,7 +1,7 @@
-import Examples.Counter.Verdict
-import Examples.Counter.Spec.Export
-import Examples.Counter.Spec.ExportWrong
-import Examples.Counter.EndToEnd
+import Contracts.Counter.Verdict
+import Contracts.Counter.Spec.Export
+import Contracts.Counter.Spec.ExportWrong
+import Contracts.Counter.EndToEnd
 
 /-!
 # Counter: solar-verify's spec holds of solar's deployed bytecode

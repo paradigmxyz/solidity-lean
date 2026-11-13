@@ -1,5 +1,5 @@
-import Examples.C4.Spec.Export
-import Examples.C4.Spec.ExportWrong
+import Contracts.C4.Spec.Export
+import Contracts.C4.Spec.ExportWrong
 import Verify.Spec.TrustedBase
 import Verify.C4
 import SolidCore.Refinement.Corpus.C4

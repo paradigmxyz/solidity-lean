@@ -1,4 +1,4 @@
-import Examples.Token.VC.Burn
+import Contracts.Token.VC.Burn
 
 /-!
 # solar-verify's `Token.transfer`, bound to SolidCore

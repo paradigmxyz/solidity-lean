@@ -1,5 +1,5 @@
 import Verify.VC
-import Examples.Token.VC.Source
+import Contracts.Token.VC.Source
 import SolidCore.Refinement.KernelRfl
 import Verify.VC.KernelIdx
 

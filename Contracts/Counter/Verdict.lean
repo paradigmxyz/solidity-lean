@@ -1,4 +1,4 @@
-import Examples.Counter.Final
+import Contracts.Counter.Final
 import Verify.Spec.TrustedBase.Instances
 
 /-!

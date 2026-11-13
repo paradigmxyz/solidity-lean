@@ -1,6 +1,6 @@
 import Verify.VC
 import Verify.VC.KernelIdx
-import Examples.Counter.VC.ExportMilestone
+import Contracts.Counter.VC.ExportMilestone
 import SolidCore.Refinement.Solar.Counter.Source
 import SolidCore.Refinement.KernelRfl
 

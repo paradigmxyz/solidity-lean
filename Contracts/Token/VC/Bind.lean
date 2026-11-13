@@ -1,4 +1,4 @@
-import Examples.Counter.VC.Export
+import Contracts.Token.VC.Export
 
 /-!
 # The exported scripts are solar-verify's transcripts

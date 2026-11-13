@@ -1,7 +1,7 @@
-import Examples.Counter.Verdict
-import Examples.Counter.VC.Inc
-import Examples.Counter.VC.Get
-import Examples.Counter.VC.Mutants
+import Contracts.Counter.Verdict
+import Contracts.Counter.VC.Inc
+import Contracts.Counter.VC.Get
+import Contracts.Counter.VC.Mutants
 
 /-!
 # The counter milestone: solar-verify's spec of `inc` holds of the deployed bytecode

@@ -286,9 +286,9 @@ lean_lib VerifySpecTrustedBase where
 -- c4's exported spec (solar-verify --emit-lean-spec, scripts/refinement/spec/check.sh) proved of
 -- SolidCore and of solar's bytecode, and the axiom audit. Needs the generated corpus
 -- (scripts/refinement/gen.sh), so it is outside the default root.
-lean_lib ExamplesC4Spec where
-  roots := #[`Examples.C4.Spec.Export, `Examples.C4.Spec.ExportWrong, `Examples.C4.Spec.Bytecode,
-    `Examples.C4.Spec.Axioms]
+lean_lib ContractsC4Spec where
+  roots := #[`Contracts.C4.Spec.Export, `Contracts.C4.Spec.ExportWrong, `Contracts.C4.Spec.Bytecode,
+    `Contracts.C4.Spec.Axioms]
 
 -- solar-verify's verification conditions checked against SolidCore through the Loom generator
 -- (Verify/VC.lean), outside the default root: it builds on the generic source stage.
@@ -297,10 +297,10 @@ lean_lib VerifyVC where
 
 -- solar-verify's transcripts of scripts/verify/{Counter,Token}.sol (scripts/verify/check.sh) bound
 -- to their scripts, Token.burn and Token.transfer proved from the checked VCs, and the mutants.
-lean_lib ExamplesVC where
-  roots := #[`Examples.Counter.VC.Bind, `Examples.Token.VC.Bind, `Examples.Token.VC.Burn,
-    `Examples.Token.VC.Transfer, `Examples.Token.VC.Mutants, `Examples.Counter.VC.Inc, `Examples.Counter.VC.Get,
-    `Examples.Counter.VC.Mutants]
+lean_lib ContractsVC where
+  roots := #[`Contracts.Counter.VC.Bind, `Contracts.Token.VC.Bind, `Contracts.Token.VC.Burn,
+    `Contracts.Token.VC.Transfer, `Contracts.Token.VC.Mutants, `Contracts.Counter.VC.Inc, `Contracts.Counter.VC.Get,
+    `Contracts.Counter.VC.Mutants]
 
 -- Loom's axiom audit and the check that the certified Loom path stays off Loom's unported
 -- layers (Verify/LoomAxioms.lean, Verify/LoomImports.lean).
@@ -309,11 +309,11 @@ lean_lib VerifyLoom where
 
 -- Counter end to end: its source triple carried through the refinement to solar's bytecode
 -- (Verify.Final) and solar-verify's verdict as named hypotheses; the headline
--- (Examples/Counter/Headline.lean) discharges the verdict for solar-verify's exported spec of
+-- (Contracts/Counter/Headline.lean) discharges the verdict for solar-verify's exported spec of
 -- scripts/verify/CounterMilestone.sol and states it of solar's bytecode.
-lean_lib ExamplesCounter where
-  roots := #[`Examples.Counter.Final, `Examples.Counter.Verdict, `Examples.Counter.EndToEnd,
-    `Examples.Counter.Headline]
+lean_lib ContractsCounter where
+  roots := #[`Contracts.Counter.Final, `Contracts.Counter.Verdict, `Contracts.Counter.EndToEnd,
+    `Contracts.Counter.Headline]
 
 /-! solar-verify's verification conditions and their kernel-checked discharge (formerly solar's
 crates/verify/lean). An exported VC module imports `Verify.Obligation`; `Verify.Discharge` holds the

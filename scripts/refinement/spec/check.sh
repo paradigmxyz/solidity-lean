@@ -4,7 +4,7 @@
 #   SOLAR_VERIFY=path/to/solar-verify scripts/refinement/spec/check.sh
 #
 # For each annotated source NAME.sol it
-#   1. regenerates Examples/C4/Spec/<Module>.lean with solar-verify --emit-lean-spec and fails if it
+#   1. regenerates Contracts/C4/Spec/<Module>.lean with solar-verify --emit-lean-spec and fails if it
 #      differs from the checked-in file;
 #   2. checks that the annotated source is the corpus source it annotates
 #      (scripts/refinement/corpus/c4.sol) with comments and whitespace removed, so the compiler
@@ -26,7 +26,7 @@ for pair in c4:C4:Export c4_wrong:C4Wrong:ExportWrong; do
   "$sv" "scripts/refinement/spec/$name.sol" --emit-lean-spec "$tmp/$mod.lean" \
     --lean-spec-module "SolidCore.Spec.Export.$mod" --lean-spec-compiler "$compiler" \
     --lean-spec-bytecode-sha256 "$sha"
-  diff -u "Examples/C4/Spec/$file.lean" "$tmp/$mod.lean"
+  diff -u "Contracts/C4/Spec/$file.lean" "$tmp/$mod.lean"
 done
 
 strip() { sed -e 's|//.*$||' "$1" | tr -d ' \t\n'; }

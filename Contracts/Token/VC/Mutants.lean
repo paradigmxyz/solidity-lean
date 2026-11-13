@@ -1,6 +1,6 @@
-import Examples.Token.VC.Transfer
-import Examples.Token.VC.Mutant.SrcMut
-import Examples.Token.VC.Mutant.SpecMut
+import Contracts.Token.VC.Transfer
+import Contracts.Token.VC.Mutant.SrcMut
+import Contracts.Token.VC.Mutant.SpecMut
 
 /-!
 # Mutants that break `transfer`'s binding

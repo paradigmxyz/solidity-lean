@@ -1,6 +1,6 @@
-import Examples.Counter.VC.Inc
-import Examples.Counter.VC.Mutant.SrcMut
-import Examples.Counter.VC.Mutant.SpecMut
+import Contracts.Counter.VC.Inc
+import Contracts.Counter.VC.Mutant.SrcMut
+import Contracts.Counter.VC.Mutant.SpecMut
 
 /-!
 # Mutants that break `Counter.inc`'s binding
