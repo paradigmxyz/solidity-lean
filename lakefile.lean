@@ -299,7 +299,8 @@ lean_lib VerifyVC where
 -- to their scripts, Token.burn and Token.transfer proved from the checked VCs, and the mutants.
 lean_lib ExamplesVC where
   roots := #[`Examples.Counter.VC.Bind, `Examples.Token.VC.Bind, `Examples.Token.VC.Burn,
-    `Examples.Token.VC.Transfer, `Examples.Token.VC.Mutants]
+    `Examples.Token.VC.Transfer, `Examples.Token.VC.Mutants, `Examples.Counter.VC.Inc, `Examples.Counter.VC.Get,
+    `Examples.Counter.VC.Mutants]
 
 -- Loom's axiom audit and the check that the certified Loom path stays off Loom's unported
 -- layers (Verify/LoomAxioms.lean, Verify/LoomImports.lean).
@@ -307,9 +308,12 @@ lean_lib VerifyLoom where
   roots := #[`Verify.LoomAxioms, `Verify.LoomImports]
 
 -- Counter end to end: its source triple carried through the refinement to solar's bytecode
--- (Verify.Final) and solar-verify's verdict as named hypotheses.
+-- (Verify.Final) and solar-verify's verdict as named hypotheses; the headline
+-- (Examples/Counter/Headline.lean) discharges the verdict for solar-verify's exported spec of
+-- scripts/verify/CounterMilestone.sol and states it of solar's bytecode.
 lean_lib ExamplesCounter where
-  roots := #[`Examples.Counter.Final, `Examples.Counter.Verdict]
+  roots := #[`Examples.Counter.Final, `Examples.Counter.Verdict, `Examples.Counter.EndToEnd,
+    `Examples.Counter.Headline]
 
 /-! solar-verify's verification conditions and their kernel-checked discharge (formerly solar's
 crates/verify/lean). An exported VC module imports `Verify.Obligation`; `Verify.Discharge` holds the

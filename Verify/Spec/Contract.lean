@@ -72,14 +72,16 @@ def Pre (b : Bundle) (fs : FnSpec) (ctx : Ctx) (pre : State) (call : Call) (args
 
 /-- The postcondition of `fs` on `call` from `pre`, finishing with `obs` and the ghost state
 `ghost'`: a success returns clean words meeting the ensures and leaves a state meeting the
-invariants; from a pre-state meeting the succeeds-if conditions the call succeeds. -/
+invariants; when `fs` has succeeds-if conditions, from a pre-state meeting them the call
+succeeds. A function without any makes no claim that it succeeds, as in solar-verify, whose
+export then writes `succeedsIf := []`. -/
 def Post (b : Bundle) (fs : FnSpec) (ctx : Ctx) (pre : State) (ghost' : Ghost) (obs : Observable)
     (args : List Int) : Prop :=
   let post : State := { storage := obs.storage, ghost := ghost', time := ctx.timestamp }
   (obs.success = true → ∃ rets, decodeWords fs.rets (words obs.output) = some rets ∧
     b.satAll fs.ensures (mkEnv ctx args rets pre post) ∧
     b.satAll b.spec.invariants (mkEnv ctx args rets post post)) ∧
-  (b.satAll fs.succeedsIf (mkEnv ctx args [] pre pre) → obs.success = true)
+  (fs.succeedsIf ≠ [] → b.satAll fs.succeedsIf (mkEnv ctx args [] pre pre) → obs.success = true)
 
 /-- The ghost state after a call, from the call and the ghost state before it. -/
 abbrev GhostStep := Call → Ghost → Ghost
