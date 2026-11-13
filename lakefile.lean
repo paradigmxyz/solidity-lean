@@ -291,16 +291,20 @@ lean_lib ContractsC4Spec where
     `Contracts.C4.Spec.Axioms]
 
 -- solar-verify's verification conditions checked against SolidCore through the Loom generator
--- (Verify/VC.lean), outside the default root: it builds on the generic source stage.
+-- (Verify/VC.lean), the generic theorem from an erased function to its obligations
+-- (Verify/VC/Obligations.lean) and its fuel uniformity (Verify/FuelStable.lean), outside the default
+-- root: it builds on the generic source stage.
 lean_lib VerifyVC where
-  roots := #[`Verify.VC]
+  roots := #[`Verify.VC, `Verify.FuelStable]
 
 -- solar-verify's transcripts of scripts/verify/{Counter,Token}.sol (scripts/verify/check.sh) bound
 -- to their scripts, Token.burn and Token.transfer proved from the checked VCs, and the mutants.
 lean_lib ContractsVC where
   roots := #[`Contracts.Counter.VC.Bind, `Contracts.Token.VC.Bind, `Contracts.Token.VC.Burn,
     `Contracts.Token.VC.Transfer, `Contracts.Token.VC.Mutants, `Contracts.Counter.VC.Inc, `Contracts.Counter.VC.Get,
-    `Contracts.Counter.VC.Mutants]
+    `Contracts.Counter.VC.Mutants, `Contracts.Counter.VC.Generic]
+  -- The exports, sources and mutants the roots import are under the same directories.
+  globs := #[.submodules `Contracts.Counter.VC, .submodules `Contracts.Token.VC]
 
 -- Loom's axiom audit and the check that the certified Loom path stays off Loom's unported
 -- layers (Verify/LoomAxioms.lean, Verify/LoomImports.lean).
