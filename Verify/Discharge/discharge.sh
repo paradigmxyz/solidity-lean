@@ -32,6 +32,7 @@
 #                     must equal the locked input (or its copy with the import read as below).
 #   DISCHARGE_SOURCE_ROOT   the repository root the manifest's sources are named relative to:
 #                     each must hash as the manifest says, and inputs.sha256 then lists them.
+#   DISCHARGE_INPUTS_ONLY   1: check the inputs only, then stop before any Lean runs.
 #   DISCHARGE_HEAVY   a command to prefix library builds with (a build-slot wrapper).
 #
 # The exported modules say 'import SolarVerify' (solar's former Lean package); they are compiled
@@ -128,6 +129,12 @@ fi
 nunexp=$(jq '[.units[] | select(.module == null) | .obligations[]? | select(.required)] | length' "$manifest")
 [[ $(( ${#rows[@]} + nunexp )) -eq $want ]] || fail "$want required obligations, ${#rows[@]} with a module"
 echo "discharge: ${#modules[@]} modules, $want required of $total obligations, ${#unexported[@]} units not exported; kinds ${kinds[*]}" >&2
+
+# DISCHARGE_INPUTS_ONLY=1 stops here, after every check of the inputs and before any Lean runs.
+if [[ ${DISCHARGE_INPUTS_ONLY:-0} == 1 ]]; then
+  echo "inputs: ok" >&2
+  exit 0
+fi
 
 # The exported modules with the library's import path.
 for module in "${modules[@]}"; do

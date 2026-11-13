@@ -35,6 +35,14 @@ kinds that proved it), and exits 0 only when every required obligation is proved
 tries every kind on every obligation to measure each kind's coverage. The header of discharge.sh
 lists the other settings.
 
-Exports written before the library moved here say `import SolarVerify` and record the hash of
+Version-1 exports (and the version-2 locks derived from them) say `import SolarVerify` and record the hash of
 Vc.lean with its old first line; the script compiles them with `import Verify.Obligation` and
 accepts either hash, nothing else.
+
+## Frozen inputs and negatives
+
+frozen/<C>.sha256 and frozen/PINS are solar's version-1 locks of the Counter, Token, Vault and
+ArrayMax exports, kept as they were. frozen/v2/ holds the version-2 locks (frozen/v2/PINS says
+how they were made). test/negatives.sh corrupts one input at a time (an edited source, an edited
+module, a deleted required obligation without a lock, a duplicated obligation, an absolute source
+path, version 1) and requires each run to fail with its message before any Lean runs.
