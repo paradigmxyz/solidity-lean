@@ -161,3 +161,11 @@ lean_lib SolidCoreSolarBankSource where
 lean_lib SolidCoreSolarToken where
   roots := #[`SolidCore.Refinement.Solar.Token.Lowering, `SolidCore.Refinement.Solar.Token.Assembly,
     `SolidCore.Refinement.Solar.Token.Mutants, `SolidCore.Refinement.Solar.Token.Certified]
+
+/-! solar-verify's verification conditions and their kernel-checked discharge (formerly solar's
+crates/verify/lean). An exported VC module imports `Verify.Obligation`; `Verify.Discharge` holds the
+certificate checkers a VC is accepted by (Verify/Discharge/README.md). Lean's default options, as
+solar's `solar_verify` package had. -/
+lean_lib VerifyDischarge where
+  roots := #[`Verify.Obligation, `Verify.Discharge]
+  leanOptions := #[⟨`maxHeartbeats, (200000 : Nat)⟩, ⟨`backward.do.legacy, false⟩]
