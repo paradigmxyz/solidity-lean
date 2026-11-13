@@ -9,7 +9,7 @@
   ],
   "bytecode": "346034575f3560e01c80636d4ce63c146038578063812600df03603457602436106034575f5460043581019081106041575f55005b5f5ffd5b5f545f5260205ff35b6011602052634e487b715f526024601cfd",
   "bytecode_sha256": "daed21b0c790bb2c08bcf999c9ebc6fea950c213ea0a799418552aa14c18f6ec",
-  "compiler": "0.8.38+commit.4a7d9ede.solar.0.3.0-dev",
+  "compiler": "0.8.38+commit.ebdc3376.solar.0.3.0-dev",
   "contract": "Counter",
   "evm_version": "osaka",
   "optimization": "Gas",
