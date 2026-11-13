@@ -322,3 +322,10 @@ solar's `solar_verify` package had. -/
 lean_lib VerifyDischarge where
   roots := #[`Verify.Obligation, `Verify.Discharge]
   leanOptions := #[⟨`maxHeartbeats, (200000 : Nat)⟩, ⟨`backward.do.legacy, false⟩]
+
+-- ArrayMax and Vault: solar-verify's exported VCs of their specs (Contracts/{ArrayMax,Vault}/Vc),
+-- every required obligation proved in the kernel (Proofs/), Vault's vacuous obligations shown
+-- vacuous (Contracts/Vault/Proofs/Vacuous.lean), and the axiom audits.
+lean_lib ContractsArrayMaxVault where
+  roots := #[`Contracts.ArrayMax.Audit, `Contracts.Vault.Audit]
+  leanOptions := #[⟨`maxHeartbeats, (200000 : Nat)⟩, ⟨`backward.do.legacy, false⟩]
