@@ -6,7 +6,7 @@
 # For each scripts/verify/NAME.sol (a copy of solar's crates/verify/examples/NAME.sol, or an
 # annotated copy of a source the refinement certifies) and each mutant in scripts/verify/mutant,
 # runs solar-verify --dry-run with --dump-smt and --dump-lean, compares the Lean module with its
-# file under Examples/ (out_of), and the source's and transcript's SHA-256 with the MANIFEST.
+# file under Contracts/ (out_of), and the source's and transcript's SHA-256 with the MANIFEST.
 # lake build ContractsVC then checks (Contracts/NAME/VC/Bind.lean) that each script prints back to
 # its transcript. It also compares solar-verify's spec exports (--emit-lean-spec) with
 # Contracts/Counter/Spec/{Export,ExportWrong}.lean (spec_of).
@@ -30,7 +30,7 @@ out_of() {
     CounterSpecMut) echo Contracts/Counter/VC/Mutant/SpecMut.lean ;;
     TokenSrcMut) echo Contracts/Token/VC/Mutant/SrcMut.lean ;;
     TokenSpecMut) echo Contracts/Token/VC/Mutant/SpecMut.lean ;;
-    *) echo "Examples/$1/VC/Export.lean" ;;
+    *) echo "Contracts/$1/VC/Export.lean" ;;
   esac
 }
 check() { # check DIR NAMESPACE_PREFIX
