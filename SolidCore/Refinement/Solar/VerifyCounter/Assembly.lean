@@ -79,8 +79,16 @@ theorem loopTarget_check :
     checkL SolarTV.Export.Counter.evm11 loopTargetCode cert maxs = false := by
   decide +kernel
 
+/-- info: 'SolidCore.Refinement.Solar.VerifyCounterAsm.check_ok' depends on axioms: [propext, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
 #print axioms check_ok
+
+/-- info: 'SolidCore.Refinement.Solar.VerifyCounterAsm.assembly' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
 #print axioms assembly
+
+/-- info: 'SolidCore.Refinement.Solar.VerifyCounterAsm.loopTarget_check' depends on axioms: [propext, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
 #print axioms loopTarget_check
 
 end SolidCore.Refinement.Solar.VerifyCounterAsm
