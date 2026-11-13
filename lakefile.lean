@@ -210,63 +210,63 @@ lean_lib W1 where
 lean_lib counter where
   srcDir := "Certified"
   roots := #[`counter.Proofs]
-  globs := #[.andSubmodules `counter]
+  globs := #[.submodules `counter]
   leanOptions := solarTVOptions
   moreLeanArgs := #["-M", "3000"]
 
 lean_lib w4 where
   srcDir := "Certified"
   roots := #[`w4.Proofs]
-  globs := #[.andSubmodules `w4]
+  globs := #[.submodules `w4]
   leanOptions := solarTVOptions
   moreLeanArgs := #["-M", "3000"]
 
 lean_lib masks where
   srcDir := "Certified"
   roots := #[`masks.Proofs]
-  globs := #[.andSubmodules `masks]
+  globs := #[.submodules `masks]
   leanOptions := solarTVOptions
   moreLeanArgs := #["-M", "3000"]
 
 lean_lib bank where
   srcDir := "Certified"
   roots := #[`bank.Proofs]
-  globs := #[.andSubmodules `bank]
+  globs := #[.submodules `bank]
   leanOptions := solarTVOptions
   moreLeanArgs := #["-M", "3000"]
 
 lean_lib c4 where
   srcDir := "Certified"
   roots := #[`c4.Proofs]
-  globs := #[.andSubmodules `c4]
+  globs := #[.submodules `c4]
   leanOptions := solarTVOptions
   moreLeanArgs := #["-M", "3000"]
 
 lean_lib mulx where
   srcDir := "Certified"
   roots := #[`mulx.Proofs]
-  globs := #[.andSubmodules `mulx]
+  globs := #[.submodules `mulx]
   leanOptions := solarTVOptions
   moreLeanArgs := #["-M", "3000"]
 
 lean_lib events where
   srcDir := "Certified"
   roots := #[`events.Proofs]
-  globs := #[.andSubmodules `events]
+  globs := #[.submodules `events]
   leanOptions := solarTVOptions
   moreLeanArgs := #["-M", "3000"]
 
 lean_lib reader where
   srcDir := "Certified"
   roots := #[`reader.Proofs]
-  globs := #[.andSubmodules `reader]
+  globs := #[.submodules `reader]
   leanOptions := solarTVOptions
   moreLeanArgs := #["-M", "3000"]
 
 lean_lib token where
   srcDir := "Certified"
   roots := #[`token.Proofs]
-  globs := #[.andSubmodules `token]
+  globs := #[.submodules `token]
   leanOptions := solarTVOptions
   moreLeanArgs := #["-M", "3000"]
 
