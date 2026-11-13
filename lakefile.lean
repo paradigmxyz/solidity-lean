@@ -168,12 +168,14 @@ def solarTVOptions : Array LeanOption := #[
 scripts/evm-rules/lean at the commit vendor/evm-rules/README.md names. -/
 lean_lib EvmRules where
   srcDir := "vendor/evm-rules"
+  globs := #[.andSubmodules `EvmRules]
   leanOptions := solarTVOptions
 
 /-- MIR and EVM IR semantics, the stages and their refinement, assembly walk, cut points and
 symbolic memory laws. -/
 lean_lib SolarTV where
   srcDir := "tv"
+  globs := #[.andSubmodules `SolarTV]
   leanOptions := solarTVOptions
 
 /-- The symbolic-execution procedures and assembly items that the generated per-contract proofs
@@ -181,79 +183,80 @@ use, and w1's own stage proofs. Symbolic execution is heavy: fail on running out
 than exhaust the machine. -/
 lean_lib W1Proofs where
   srcDir := "tv"
+  globs := #[.andSubmodules `W1Proofs]
   leanOptions := solarTVOptions
   moreLeanArgs := #["-M", "3000"]
 
 /-! Generated per-contract stages and proofs that the headline theorems import, as solar's
-exporter and certify driver write them (Examples/<name>/gen and Examples/<name>/Proofs, module
-names without an `Examples` prefix). Regenerate with solar's certify driver; see
-Examples/README.md. -/
+exporter and certify driver write them (Certified/<name>/gen and Certified/<name>/Proofs, module
+names without a `Certified` prefix). Regenerate with solar's certify driver; see
+Certified/README.md. -/
 
 /-- w1's exported stages and their checks. -/
 lean_lib W1 where
-  srcDir := "Examples/w1"
+  srcDir := "Certified/w1"
   roots := #[`W1]
-  globs := #[.andSubmodules `W1, .andSubmodules `gen]
+  globs := #[.andSubmodules `W1, .submodules `gen]
   leanOptions := solarTVOptions
 
 lean_lib counter where
-  srcDir := "Examples"
+  srcDir := "Certified"
   roots := #[`counter.Proofs]
   globs := #[.andSubmodules `counter]
   leanOptions := solarTVOptions
   moreLeanArgs := #["-M", "3000"]
 
 lean_lib w4 where
-  srcDir := "Examples"
+  srcDir := "Certified"
   roots := #[`w4.Proofs]
   globs := #[.andSubmodules `w4]
   leanOptions := solarTVOptions
   moreLeanArgs := #["-M", "3000"]
 
 lean_lib masks where
-  srcDir := "Examples"
+  srcDir := "Certified"
   roots := #[`masks.Proofs]
   globs := #[.andSubmodules `masks]
   leanOptions := solarTVOptions
   moreLeanArgs := #["-M", "3000"]
 
 lean_lib bank where
-  srcDir := "Examples"
+  srcDir := "Certified"
   roots := #[`bank.Proofs]
   globs := #[.andSubmodules `bank]
   leanOptions := solarTVOptions
   moreLeanArgs := #["-M", "3000"]
 
 lean_lib c4 where
-  srcDir := "Examples"
+  srcDir := "Certified"
   roots := #[`c4.Proofs]
   globs := #[.andSubmodules `c4]
   leanOptions := solarTVOptions
   moreLeanArgs := #["-M", "3000"]
 
 lean_lib mulx where
-  srcDir := "Examples"
+  srcDir := "Certified"
   roots := #[`mulx.Proofs]
   globs := #[.andSubmodules `mulx]
   leanOptions := solarTVOptions
   moreLeanArgs := #["-M", "3000"]
 
 lean_lib events where
-  srcDir := "Examples"
+  srcDir := "Certified"
   roots := #[`events.Proofs]
   globs := #[.andSubmodules `events]
   leanOptions := solarTVOptions
   moreLeanArgs := #["-M", "3000"]
 
 lean_lib reader where
-  srcDir := "Examples"
+  srcDir := "Certified"
   roots := #[`reader.Proofs]
   globs := #[.andSubmodules `reader]
   leanOptions := solarTVOptions
   moreLeanArgs := #["-M", "3000"]
 
 lean_lib token where
-  srcDir := "Examples"
+  srcDir := "Certified"
   roots := #[`token.Proofs]
   globs := #[.andSubmodules `token]
   leanOptions := solarTVOptions
