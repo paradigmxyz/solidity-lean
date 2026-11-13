@@ -310,3 +310,11 @@ lean_lib VerifyLoom where
 -- (Verify.Final) and solar-verify's verdict as named hypotheses.
 lean_lib ExamplesCounter where
   roots := #[`Examples.Counter.Final, `Examples.Counter.Verdict]
+
+/-! solar-verify's verification conditions and their kernel-checked discharge (formerly solar's
+crates/verify/lean). An exported VC module imports `Verify.Obligation`; `Verify.Discharge` holds the
+certificate checkers a VC is accepted by (Verify/Discharge/README.md). Lean's default options, as
+solar's `solar_verify` package had. -/
+lean_lib VerifyDischarge where
+  roots := #[`Verify.Obligation, `Verify.Discharge]
+  leanOptions := #[⟨`maxHeartbeats, (200000 : Nat)⟩, ⟨`backward.do.legacy, false⟩]
