@@ -214,3 +214,10 @@ lean_lib VerifyLoom where
 lean_lib ExamplesCounter where
   roots := #[`Examples.Counter.Final, `Examples.Counter.Verdict, `Examples.Counter.EndToEnd,
     `Examples.Counter.Headline]
+
+-- The blueprint's scaffolds (Blueprint/Scaffold.lean): statements still to be proved, each with a
+-- sorry body, kept only so that they typecheck against the current definitions. No certified
+-- library imports it, and the axiom pass rejects it in any audited import closure
+-- (scripts/refinement/axiom-closure.py).
+lean_lib Blueprint where
+  roots := #[`Blueprint.Scaffold]

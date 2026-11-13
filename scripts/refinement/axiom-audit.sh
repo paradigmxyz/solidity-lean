@@ -4,6 +4,8 @@
 # checks every #print axioms line and greps the files' import closure. Build the libraries first:
 #   lake -KleanMemory=6000 build SolidCore SolidCoreSolarC4 SolidCoreSolarMulX SolidCoreSolarW4 \
 #     SolidCoreSolarBankSource SolidCore.Refinement.Axioms.Audit
+# Blueprint/ (lean_lib Blueprint, the blueprint's sorry scaffolds) is excluded: no Axioms file
+# imports it, and axiom-closure.py fails if a Blueprint module reaches an audited closure.
 set -uo pipefail
 cd "$(dirname "$0")/../.."
 logs=() closures=()

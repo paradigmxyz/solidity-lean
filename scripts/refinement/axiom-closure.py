@@ -8,7 +8,8 @@ must name only propext, Classical.choice and Quot.sound, and no line may report 
 axiom violation. Each CLOSURE lists the modules of one file's environment with their sources; the
 script strips comments from every source outside the toolchain and Mathlib's ecosystem and greps
 it for sorry, native_decide, bv_decide and ofReduceBool, and checks that no SolidCore.Witness
-module and no Corpus/C4/SeqPart module is in any closure.
+module, no Corpus/C4/SeqPart module and no Blueprint module (the blueprint's sorry scaffolds) is in
+any closure.
 
 A grep hit fails the pass unless it is one of KNOWN's, each a vendored or tactic-fallback line
 that no audited declaration reaches. That is sound because the grep is a second line of defence:
@@ -75,7 +76,9 @@ for c in closures:
     for line in open(c):
         mod, path = line.split()
         files.setdefault(path, set()).add(c)
-        if mod.startswith('SolidCore.Witness') or re.match(r'SolidCore\.Refinement\.Corpus\.C4\.SeqPart', mod):
+        # Blueprint.* holds the blueprint's sorry scaffolds (lean_lib Blueprint): never audited,
+        # and no audited declaration may import it.
+        if mod.startswith('SolidCore.Witness') or mod.startswith('Blueprint') or re.match(r'SolidCore\.Refinement\.Corpus\.C4\.SeqPart', mod):
             ok = False
             print(f'FORBIDDEN MODULE in {c}: {mod}')
         if path == '?':
