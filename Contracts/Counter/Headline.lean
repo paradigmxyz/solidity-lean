@@ -2,6 +2,7 @@ import Contracts.Counter.Verdict
 import Contracts.Counter.Spec.Export
 import Contracts.Counter.Spec.ExportWrong
 import Contracts.Counter.EndToEnd
+import Contracts.Counter.Deploy
 
 /-!
 # Counter: solar-verify's spec holds of solar's deployed bytecode
@@ -43,10 +44,15 @@ that it succeeds.
   (`scripts/verify/mutant/CounterSpecMut.sol`, which solar-verify also rejects) does not hold of
   the bytecode, by a mismatch: `inc(1)` from the empty storage stores 1.
 
+* `Deploy.initcode_runs`: deployment. solar's init code for the same source runs in one frame
+  with no value to success and returns exactly `code`, writing no storage; the headline includes
+  it.
+
 Trusted base left: Lean's kernel; EthLib's EVM (`Target.run`, at its default gas limit, one
 frame) as the meaning of the bytecode; that `Export.Counter` is what solar-verify exports for the
-annotated source (checked by `scripts/verify/check.sh` outside the kernel). Not covered:
-deployment, other gas limits, and call data with bytes past the ABI encoding.
+annotated source (checked by `scripts/verify/check.sh` outside the kernel). Not covered: the
+creation message's address derivation and code deposit (the deposit's checks hold of `code`,
+`Deploy.deposit_ok`), other gas limits, and call data with bytes past the ABI encoding.
 -/
 
 namespace SolidCore.Refinement.Solar.Counter.Headline
@@ -204,7 +210,8 @@ by the kernel; the verdict and the trusted base are discharged (`verdict`,
 `Instances.counter_on`). With it, the source bridge's two end-to-end theorems
 (`EndToEnd.inc_spec_bytecode`: solar-verify's checked obligation for `inc`, bound to SolidCore's
 run by `inc_triple`; `EndToEnd.get_spec_bytecode`: `get` returns slot 0 and writes nothing), on
-the ABI calls of each with no value and any storage. -/
+the ABI calls of each with no value and any storage; and solar's init code deploys `code`
+(`Deploy.initcode_runs`). -/
 theorem spec_holds_of_bytecode :
     SolidCore.Spec.Export.Counter.manifest.bytecodeSha256 = Final.manifest.runtimeSha256 ∧
       Bound Final.manifest code ∧ FrameLocal code = true ∧
@@ -213,13 +220,14 @@ theorem spec_holds_of_bytecode :
       (∀ call, SolidCore.Verify.VC.stageScope SolidCore.Verify.VC.Counter.fnInc [] call →
         ∃ obs, Target.run code call = some obs ∧ SolidCore.Verify.VC.Counter.incPost call obs) ∧
       (∀ call, SolidCore.Verify.VC.stageScope SolidCore.Verify.VC.Counter.fnGet [] call →
-        ∃ obs, Target.run code call = some obs ∧ SolidCore.Verify.VC.Counter.getPost call obs) := by
+        ∃ obs, Target.run code call = some obs ∧ SolidCore.Verify.VC.Counter.getPost call obs) ∧
+      Target.run Deploy.initcode Deploy.deployCall = some Deploy.deployed := by
   obtain ⟨c, hc⟩ := contract_ok
   obtain ⟨hb, hf, ha, hh⟩ := Verdict.bytecode_spec_of_verdict hc (b := spec) (ctxOf := ctxOf)
     (step := step) (fun _ => 0) SolidCore.Spec.Export.Counter.Counter_wf
     (SolidCore.Spec.opaqueInRange_of_none (by decide)) (verdict hc fun _ => 0)
   exact ⟨export_bound, hb, hf, c, hc, ha, hh, EndToEnd.inc_spec_bytecode.2.2,
-    EndToEnd.get_spec_bytecode.2.2⟩
+    EndToEnd.get_spec_bytecode.2.2, Deploy.initcode_runs⟩
 
 /-! ## The negative -/
 

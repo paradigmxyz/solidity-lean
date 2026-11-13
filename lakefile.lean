@@ -319,7 +319,8 @@ lean_lib ContractsCounter where
   roots := #[`Contracts.Counter.Final, `Contracts.Counter.Verdict, `Contracts.Counter.EndToEnd,
     `Contracts.Counter.Headline]
   -- The spec exports and the source binding the roots import.
-  globs := #[.one `Contracts.Counter.Verify, .submodules `Contracts.Counter.Spec]
+  globs := #[.one `Contracts.Counter.Verify, .one `Contracts.Counter.Deploy,
+    .submodules `Contracts.Counter.Spec]
 
 /-! solar-verify's verification conditions and their kernel-checked discharge (formerly solar's
 crates/verify/lean). An exported VC module imports `Verify.Obligation`; `Verify.Discharge` holds the
