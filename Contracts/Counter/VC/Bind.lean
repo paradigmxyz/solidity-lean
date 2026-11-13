@@ -1,4 +1,5 @@
 import Contracts.Counter.VC.Export
+import Contracts.Counter.VC.ExportMilestone
 
 /-!
 # The exported scripts are solar-verify's transcripts
@@ -10,6 +11,7 @@ printer on a transcript of 20 KB, with its 78-digit numerals, does not fit in th
 
 namespace SolidCore.Verify.VC
 
-#guard printScript Export.{c}.script == Export.{c}.transcript
+#guard printScript Export.Counter.script == Export.Counter.transcript
+#guard printScript Export.CounterMilestone.script == Export.CounterMilestone.transcript
 
 end SolidCore.Verify.VC

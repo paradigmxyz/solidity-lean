@@ -10,6 +10,6 @@ printer on a transcript of 20 KB, with its 78-digit numerals, does not fit in th
 
 namespace SolidCore.Verify.VC
 
-#guard printScript Export.{c}.script == Export.{c}.transcript
+#guard printScript Export.Token.script == Export.Token.transcript
 
 end SolidCore.Verify.VC
