@@ -13,4 +13,4 @@ package verify_reconstruct where
 @[default_target]
 lean_lib VerifyReconstruct where
   srcDir := "../.."
-  roots := #[`Verify.Reconstruct.Tactic]
+  roots := #[`Verify.Obligation, `Verify.Discharge, `Verify.Reconstruct.Tactic]

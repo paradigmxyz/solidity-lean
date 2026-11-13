@@ -7,7 +7,7 @@ import Verify.Discharge.Leaf
 
 /-! Kernel-checked certificates for exported obligations. A VC counts as discharged only when a
 certificate the Lean kernel checks proves `ob.Valid` (Verify/Obligation/Vc.lean), and the proof
-uses no axiom but `propext`, `Classical.choice` and `Quot.sound`. The certificate kinds are:
+uses only the axioms `propext`, `Classical.choice` and `Quot.sound`. The certificate kinds are:
 
 - `search`: `vc_valid` (`Search`, `Valid`) builds the proof itself; its leaves are `omega` and
   `vc_ground`, which decides closed hypotheses by kernel evaluation (`Sat.Ground`, `Leaf`).

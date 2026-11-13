@@ -30,6 +30,8 @@
 #   DISCHARGE_CERT_PATH     LEAN_PATH entries where those modules are built.
 #   DISCHARGE_CERT_EXPORTS  the directory of the exported modules those modules import: each
 #                     must equal the locked input (or its copy with the import read as below).
+#   DISCHARGE_SOURCE_ROOT   the repository root the manifest's sources are named relative to:
+#                     each must hash as the manifest says, and inputs.sha256 then lists them.
 #   DISCHARGE_HEAVY   a command to prefix library builds with (a build-slot wrapper).
 #
 # The exported modules say 'import SolarVerify' (solar's former Lean package); they are compiled
@@ -56,7 +58,15 @@ for k in "${kinds[@]}"; do
   case $k in search|smt|lean) ;; *) fail "unknown certificate kind $k" ;; esac
 done
 [[ $(jq -r .format "$manifest") == solar-verify-lean ]] || fail "not a solar-verify-lean manifest"
-[[ $(jq -r .version "$manifest") == 1 ]] || fail "format version $(jq -r .version "$manifest"), this checker reads 1"
+[[ $(jq -r .version "$manifest") == 2 ]] || fail "format version $(jq -r .version "$manifest"), this checker reads 2"
+# Version 2 names every source relative to the repository root it was exported from, so that an
+# export and its lock mean the same files on every machine; run.json (the run's own record, such
+# as solver versions and timings) is neither read nor hashed.
+nonportable=$(jq -r '(.sources // [])[] | .path | select(type != "string" or startswith("/") or test("(^|/)\\.\\.?(/|$)") or contains("\\") or . == "")' "$manifest")
+[[ -z $nonportable ]] || fail "sources not named relative to the repository root: $nonportable"
+[[ $(jq '(.sources // []) | length' "$manifest") -gt 0 ]] || fail "the manifest names no sources"
+badmod=$(jq -r '.units[] | .module // empty | select(startswith("/") or test("(^|/)\\.\\.?(/|$)") or contains("\\") or (endswith(".lean") | not))' "$manifest")
+[[ -z $badmod ]] || fail "modules not named relative to the export: $badmod"
 
 # The proofs must read the terms with the semantics they were written for.
 smt_have=$(sha256sum "$root/Verify/Obligation/Smt.lean" | cut -d' ' -f1)
@@ -86,6 +96,31 @@ for module in "${modules[@]}"; do
   [[ -f $dir/$module ]] || fail "missing exported module $module"
 done
 (cd "$dir" && sha256sum manifest.json "${modules[@]}") >"$out/inputs.sha256"
+# The sources, from the repository root they are named relative to, must be the ones exported.
+mapfile -t sources < <(jq -r '.sources[] | [.path, .sha256] | @tsv' "$manifest")
+if [[ -n ${DISCHARGE_SOURCE_ROOT:-} ]]; then
+  srcroot=$(cd "$DISCHARGE_SOURCE_ROOT" && pwd)
+  srcpaths=()
+  for s in "${sources[@]}"; do
+    IFS=$'\t' read -r path sha <<<"$s"
+    [[ -f $srcroot/$path ]] || fail "missing source $path"
+    have=$(sha256sum "$srcroot/$path" | cut -d' ' -f1)
+    [[ $have == "$sha" ]] || fail "source $path is not the one exported"
+    srcpaths+=("$path")
+  done
+  (cd "$srcroot" && sha256sum "${srcpaths[@]}") >>"$out/inputs.sha256"
+fi
+# Every obligation a module defines is listed, and every listed one is defined: an obligation
+# deleted from the manifest fails here even without a lock.
+mapfile -t units < <(jq -r '.units[] | select(.module != null) | [.module, (.obligations | length), ([.obligations[].lean | split(".") | last] | join(" "))] | @tsv' "$manifest")
+for u in "${units[@]}"; do
+  IFS=$'\t' read -r module n names <<<"$u"
+  defined=$(grep -cE '^def ob[0-9]+ : Obligation' "$dir/$module" || true)
+  [[ $defined -eq $n ]] || fail "$module defines $defined obligations, the manifest lists $n"
+  for nm in $names; do
+    grep -qE "^def $nm : Obligation" "$dir/$module" || fail "$module does not define $nm"
+  done
+done
 if [[ -n ${DISCHARGE_LOCK:-} ]]; then
   diff <(sort -k2 "$DISCHARGE_LOCK") <(sort -k2 "$out/inputs.sha256") >&2 \
     || fail "the inputs are not the ones $DISCHARGE_LOCK pins"
