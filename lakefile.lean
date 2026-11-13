@@ -318,6 +318,8 @@ lean_lib VerifyLoom where
 lean_lib ContractsCounter where
   roots := #[`Contracts.Counter.Final, `Contracts.Counter.Verdict, `Contracts.Counter.EndToEnd,
     `Contracts.Counter.Headline]
+  -- The spec exports and the source binding the roots import.
+  globs := #[.one `Contracts.Counter.Verify, .submodules `Contracts.Counter.Spec]
 
 /-! solar-verify's verification conditions and their kernel-checked discharge (formerly solar's
 crates/verify/lean). An exported VC module imports `Verify.Obligation`; `Verify.Discharge` holds the
@@ -332,4 +334,5 @@ lean_lib VerifyDischarge where
 -- vacuous (Contracts/Vault/Proofs/Vacuous.lean), and the axiom audits.
 lean_lib ContractsArrayMaxVault where
   roots := #[`Contracts.ArrayMax.Audit, `Contracts.Vault.Audit]
+  globs := #[.submodules `Contracts.ArrayMax, .submodules `Contracts.Vault]
   leanOptions := #[⟨`maxHeartbeats, (200000 : Nat)⟩, ⟨`backward.do.legacy, false⟩]
