@@ -342,6 +342,7 @@ lean_lib ContractsArrayMaxVault where
 -- bump's loop) that solar-tv/milestone/verify_counter exports; for now its first lowered MIR.
 lean_lib verify_counter where
   srcDir := "Certified"
+  roots := #[`verify_counter.gen.Counter.Stage0]
   globs := #[.submodules `verify_counter]
   leanOptions := solarTVOptions
   moreLeanArgs := #["-M", "3000"]

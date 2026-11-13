@@ -3,6 +3,39 @@ import W1Proofs.Segment
 import W1Proofs.Stage
 import verify_counter.gen.Counter.Stage0
 
+/-!
+# bump's loop on solar's first lowered MIR, through one cut point
+
+`bump(n)` of solar's `crates/verify/examples/Counter.sol`:
+
+    function bump(uint256 n) external {
+        require(count + n <= limit, "over");
+        for (uint256 i = 0; i < n; i++) { count++; }
+    }
+
+solar keeps `count` in a value across the loop (block 1 of function 4 of `stage0`, entered
+from block 7 before the first iteration and from block 10 after each), caches it at memory 128
+with a written flag at 160, and writes slot 0 once after the loop. One cut point, the loop's
+header, splits every run into loop-free segments, each evaluated symbolically by solar-tv's
+procedures.
+
+* `stage0_post` (partial correctness, `CutPoint.post_of_start`): every end of stage0 on a
+  call of bump meets `Post`: on success slot 0 holds the old `count` plus `n`, the sum does
+  not wrap and is at most slot 1 (`limit`), and every other slot is unchanged. The invariant
+  `Inv` at the header is the loop's `i <= n` and `count == old(count) + i` on the values that
+  carry them (values 20 and 43 from block 10), with the storage unchanged and what the
+  `require` checked.
+* `stage0_ends` (total correctness, `CutPoint.ends_of_start`): every call of bump ends, and
+  meets `Post`: `InvT` adds the memory cache and the slot-0 read that the compiler's facts
+  (`assume`) compare, so no segment is stuck, and `rank` is the variant `n - i`.
+* `post_of_certified`, `ends_of_certified`: the same of any program proved to match stage0's
+  ends, backwards or forwards.
+
+The header invariant is stated here over stage0's values, from the loop's annotations; the
+segments check it, so a wrong one fails by mismatch, but nothing yet derives it from
+solar-verify's inferred invariant. No sorry, native_decide or bv_decide.
+-/
+
 namespace SolarTV.Milestone.VerifyCounter.Bump
 
 open Machine SolarTV.Export.Counter SolarTV.Milestone.W1
