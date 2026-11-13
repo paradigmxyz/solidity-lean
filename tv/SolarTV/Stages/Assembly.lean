@@ -250,7 +250,8 @@ theorem decode_advances {code : List Nat} {pc next : Nat} {instr : Instr}
 push and takes no immediate. -/
 theorem decode_op_inv {code : List Nat} {pc next byte : Nat}
     (h : decode code pc = some (.op byte, next)) :
-    code[pc]? = some byte ∧ hasImmediate byte = false ∧ next = pc + 1 := by
+    code[pc]? = some byte ∧ byte ≠ PUSH0 ∧ ¬(PUSH1 ≤ byte ∧ byte ≤ PUSH32) ∧
+      hasImmediate byte = false ∧ next = pc + 1 := by
   unfold decode at h
   split at h
   · simp at h
@@ -259,7 +260,7 @@ theorem decode_op_inv {code : List Nat} {pc next byte : Nat}
     all_goals simp only [Option.some.injEq, Prod.mk.injEq, reduceCtorEq, Instr.op.injEq,
       false_and] at h
     all_goals first
-      | (rename_i hi; obtain ⟨rfl, rfl⟩ := h; exact ⟨hb, by simpa using hi, rfl⟩)
+      | (rename_i h0 h1 hi; obtain ⟨rfl, rfl⟩ := h; exact ⟨hb, h0, h1, by simpa using hi, rfl⟩)
       | skip
     all_goals simp_all
 
@@ -402,5 +403,29 @@ theorem example_dupn_jumpdest : decode [0xe6, 0x5b] 0 = none := by decide
 theorem example_dupn_short : decode [0xe6] 0 = none := by decide
 
 theorem example_exchange : decodePair (encodePair 1 29) = some (1, 29) := by decide
+
+/-- A wrong immediate fails: DUPN with 0x81 (depth 18) where the item is depth 17's 0x80 has no
+walk, though 0x81 is a valid immediate, as the checker reports. -/
+theorem example_dupn_wrong (stream : List (Nat × Instr)) :
+    ¬ Walk [0xe6, 0x81, 0x00] (fun _ => 0) 0 [.opImm DUPN (encodeDepth 17), .op 0x00] stream := by
+  intro w
+  cases w with
+  | cons decoded _ _ =>
+    have e : decode [0xe6, 0x81, 0x00] 0 = some (.opImm 0xe6 0x81, 2) := by decide
+    rw [e] at decoded
+    simp [Item.expected, DUPN, encodeDepth] at decoded
+
+/-- A wrong EXCHANGE immediate fails the same way: pair (1, 3)'s byte where (1, 2)'s is due. -/
+theorem example_exchange_wrong (stream : List (Nat × Instr)) :
+    ¬ Walk [0xe8, encodePair 1 3, 0x00] (fun _ => 0) 0
+      [.opImm EXCHANGE (encodePair 1 2), .op 0x00] stream := by
+  intro w
+  cases w with
+  | cons decoded _ _ =>
+    have e : decode [0xe8, encodePair 1 3, 0x00] 0 = some (.opImm 0xe8 (encodePair 1 3), 2) := by
+      decide
+    rw [e] at decoded
+    simp only [Item.expected, Option.some.injEq, Prod.mk.injEq, Instr.opImm.injEq] at decoded
+    exact absurd decoded.1.2 (by decide)
 
 end SolarTV.Assembly
