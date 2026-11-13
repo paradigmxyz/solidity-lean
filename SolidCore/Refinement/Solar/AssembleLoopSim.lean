@@ -130,6 +130,61 @@ theorem revert_postSG {X : Observable} {ss : Substate} {code : ByteArray} {messa
 
 end G
 
+/-! ## MLOAD -/
+
+/-- A fold of bytes into a word, as SolarTV's load does it, is EthLib's number of the bytes. -/
+theorem foldl_bytes : ∀ (l : List UInt8) (a : Nat),
+    l.foldl (fun (acc : BitVec 256) (b : UInt8) => (acc <<< 8) ||| b.toBitVec.setWidth 256)
+        (BitVec.ofNat 256 a) =
+      BitVec.ofNat 256 (l.foldl (fun acc b => acc * 256 + b.toNat) a)
+  | [], _ => rfl
+  | u :: l, a => by
+    simp only [List.foldl_cons]
+    have hu : u.toBitVec.setWidth 256 = BitVec.ofNat 256 u.toNat := by
+      apply BitVec.eq_of_toNat_eq
+      simp only [BitVec.toNat_setWidth, BitVec.toNat_ofNat, UInt8.toNat_toBitVec]
+    rw [hu, shl_or_ofNat _ _ u.toNat_lt, foldl_bytes l]
+
+open SolarTV.Machine in
+/-- MLOAD in SolarTV is EthLib's. -/
+theorem load_eq {m : Mem} {M : ByteArray} {o : Word} (hm : MemRel m M) :
+    loadWord (memoryReadBytes (memoryExtend M (extendMemory M.size [(o, 32)]).expandBy) o.toNat 32)
+      0 32 = m.load o.toNat := by
+  have hmod : M.size % 32 = 0 := by rw [hm.1]; omega
+  have hext := size_memoryExtend_extendMemory' (memory := M) (start := o) (length := 32) hmod
+    (by decide)
+  have hfit : o.toNat + 32 ≤
+      (memoryExtend M (extendMemory M.size [(o, 32)]).expandBy).size := by
+    rw [hext, show (32 : Word).toNat = 32 from rfl]
+    exact Nat.le_trans (le_ceil32 _) (Nat.le_max_right _ _)
+  have h1 : (List.range 32).map (fun i => byteAt (memoryReadBytes
+      (memoryExtend M (extendMemory M.size [(o, 32)]).expandBy) o.toNat 32) (0 + i)) =
+      (List.range 32).map (fun i => byteAt M (o.toNat + i)) := by
+    apply List.map_congr_left
+    intro i hi
+    simp only [List.mem_range] at hi
+    rw [byteAt_memoryReadBytes hfit, ite_eq_left (by omega), byteAt_memoryExtend, Nat.zero_add]
+  have h2 : (List.range 32).map (fun i => m.bytes (o.toNat + i)) =
+      ((List.range 32).map (fun i => byteAt M (o.toNat + i))).map UInt8.toBitVec := by
+    rw [List.map_map]
+    apply List.map_congr_left
+    intro i _
+    exact (hm.2 _).symm
+  unfold loadWord bufferRead bytesToNat Mem.load Mem.read
+  rw [h1, h2]
+  conv_rhs => rw [List.foldl_map]
+  rw [show (0 : BitVec 256) = BitVec.ofNat 256 0 from rfl, foldl_bytes]
+
+
+open SolarTV.EVM.Program in
+theorem exec_load {o : SolarTV.Machine.Oracle} {call : SolarTV.Call} {b : Nat}
+    {rest : List Assemble.Instr} {x : Word} {S : List Word} {s : SolarTV.Machine.State}
+    (h : S.length < 1024) :
+    exec o call b (.op .load :: rest) (x :: S) s =
+      exec o call b rest (s.memory.load x.toNat :: S) { s with memory := s.memory.expand x.toNat 32 } := by
+  have h1 : ¬ 1024 < S.length + 1 := by omega
+  simp [exec, stepOp, h1]
+
 /-! ## The simulation of a block -/
 
 set_option hygiene false in
@@ -397,7 +452,39 @@ theorem exec_simL {p : Assemble.Program} {c : Cert} {mx : List Nat} {code : Byte
             rw [exec_stack hstep (by omega) (by omega)]
             exact SimOutL.pre hrule (IH h' known' ty' S' T' (k - 1) s (pc + 1) M g1 st ss hok (by omega) (by hu_tac)
               hkn hR' (I'.next hk1 hseg (by omega) (by omega)) R)
-        · simp [blockStepL] at hok'
+        · -- MLOAD.
+          rcases known with _ | ⟨ow, known'⟩
+          · simp [blockStepL] at hok'
+          simp only [blockStepL, Bool.and_eq_true, decide_eq_true_eq] at hok'
+          obtain ⟨⟨⟨⟨hk1, h1⟩, hin⟩, hdat⟩, hok'⟩ := hok'
+          rcases S with _ | ⟨x, S'⟩
+          · simp at hh; omega
+          rcases T with _ | ⟨x', T'⟩
+          · simp at hL
+          obtain rfl := (SR.head hR hdat).symm
+          have hR' := (SR.uncons.1 hR).2
+          obtain ⟨rfl, -⟩ := List.cons_prefix_cons.1 hk
+          simp only [lowerInstr, List.singleton_append] at I'
+          obtain ⟨next, hd, hseg⟩ := I'.seg.head
+          simp only [Item.expected] at hd
+          obtain ⟨hlt, hcode, rfl⟩ := op_item hd
+          have hS := I'.stack; have hG := I'.gas
+          simp only [List.length_cons] at hS hG hh hL hu
+          have hmod : M.size % 32 = 0 := by rw [I'.mem.1]; omega
+          obtain ⟨hle, hcost⟩ := extend_cost (o := ow) (sz := 32) hmod G.top_mod I'.le_top
+            (Or.inr hin)
+          have hbound : (32 : Word) = 0 ∨ ow.toNat + (32 : Word).toNat ≤ 2 ^ 32 :=
+            Or.inr (by have := G.top_le; exact Nat.le_trans hin this)
+          have hrule := Logic.mloadG (message := msg) (memory := M) (state := st) (substate := ss)
+            (returnData := .empty) (start := ow) (rest := T') (gas := g) hlt hcode (by omega)
+          rw [load_eq I'.mem] at hrule
+          rw [exec_load (by omega)]
+          have hM' := size_memoryExtend M (extendMemory M.size [(ow, 32)]).expandBy
+          refine SimOutL.pre hrule (IH h [] _ _ _ (k - 1) _ (pc + 1) _ _ st ss hok' (by simp; omega)
+            (by hu_tac) (List.nil_prefix) (SR.cons (τ := some false) rfl (by simpa using hR'))
+            ⟨hseg, by simp; omega, ?_, by rw [hM']; omega, memRel_expand I'.mem hbound⟩
+            ⟨R.storage, R.account, R.logs⟩)
+          rw [hM']; omega
         · -- MSTORE.
           rcases known with _ | ⟨ow, known'⟩
           · simp [blockStepL] at hok'

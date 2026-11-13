@@ -56,7 +56,8 @@ def fallOkL (p : Program) (c : Cert) (mx : List Nat) (b h : Nat) (ty : List Ty) 
     decide (h + maxH mx b ≤ maxH mx (b + 1) + c.need b)
 
 /-- `Assemble.blockStep` for block `b` of code with loops: the same check of each instruction,
-with `jumpOkL` for its jumps, which put no bound on the target's budget. -/
+with `jumpOkL` for its jumps, which put no bound on the target's budget, and MLOAD at a constant
+offset below the certificate's bound. -/
 def blockStepL (p : Program) (c : Cert) (mx : List Nat) (b : Nat)
     (ok : Nat → List Word → List Ty → Nat → Bool) :
     Nat → List Word → List Ty → Nat → Assemble.Instr → Bool
@@ -77,6 +78,11 @@ def blockStepL (p : Program) (c : Cert) (mx : List Nat) (b : Nat)
     match known with
     | o :: _ => decide (1 ≤ k) && decide (2 ≤ h) && decide (o.toNat + 32 ≤ c.top) && isData ty 2 &&
       ok (h - 2) [] (ty.drop 2) (k - 1)
+    | [] => false
+  | h, known, ty, k, .op .load =>
+    match known with
+    | o :: _ => decide (1 ≤ k) && decide (1 ≤ h) && decide (o.toNat + 32 ≤ c.top) && isData ty 1 &&
+      ok h [] (some false :: ty.drop 1) (k - 1)
     | [] => false
   | h, _, ty, k, .effect .callvalue 0 => decide (1 ≤ k) && ok (h + 1) [] (some false :: ty) (k - 1)
   | h, _, ty, k, .effect .calldatasize 0 => decide (1 ≤ k) && ok (h + 1) [] (some false :: ty) (k - 1)
