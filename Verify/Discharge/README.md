@@ -12,7 +12,7 @@ axiom but `propext`, `Classical.choice` and `Quot.sound`; a solver's answer alon
 | --- | --- | --- |
 | `vc_smt` | cvc5 refutes the goal (in-process, through lean-cvc5's plugin) and lean-smt rebuilds its proof step by step as a Lean term; a step it cannot rebuild is a `sorryAx` and fails the row's axiom check | Reconstruct/ (a package of its own, so building this repository fetches no solver) |
 | `vc_valid` | unfolds the obligation to a shallow goal and searches for a proof (case splits, congruence, `omega`, and `vc_ground`, which decides closed hypotheses by kernel evaluation) | Search.lean, Valid.lean, Leaf.lean, Sat/Ground.lean |
-| `cert` | a theorem written for the obligation (such as one under Examples/<Contract>/), named in a certificate list; its proof may check an LRAT certificate with `Sat` | DISCHARGE_CERTS |
+| `cert` | a theorem written for the obligation (such as one under Contracts/<Contract>/), named in a certificate list; its proof may check an LRAT certificate with `Sat` | DISCHARGE_CERTS |
 
 `Sat` (Cnf, Lrat, Load) checks LRAT refutations of CNF formulas in the kernel (`check_sound`);
 test/sat/Sat.lean checks one. It reaches a VC only through a `cert` certificate: turning an

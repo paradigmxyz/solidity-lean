@@ -13,7 +13,7 @@ uses only the axioms `propext`, `Classical.choice` and `Quot.sound`. The backend
   by step as a Lean term.
 - `vc_valid` (`Search`, `Valid`) builds the proof itself; its leaves are `omega` and
   `vc_ground`, which decides closed hypotheses by kernel evaluation (`Sat.Ground`, `Leaf`).
-- `cert`: a theorem written for the obligation, such as one under Examples/<Contract>/, named in
+- `cert`: a theorem written for the obligation, such as one under Contracts/<Contract>/, named in
   a certificate list; its proof may check an LRAT certificate with `Sat` (`check_sound`).
 
 The driver, Verify/Discharge/discharge.sh, states every obligation itself and applies every

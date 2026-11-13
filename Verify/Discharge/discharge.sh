@@ -79,7 +79,7 @@ mkdir -p "$out/src"
 fail() { echo "error: $*" >&2; exit 1; }
 # name=tactic[@seconds] per backend.
 declare -A btactic blimit
-names=()
+bnames=()
 for b in "${backends[@]}"; do
   [[ $b =~ ^([A-Za-z0-9_]+)=(vc_smt|vc_valid|cert)(@([0-9]+))?$ ]] || fail "backend $b is not name=vc_smt|vc_valid|cert[@seconds]"
   name=${BASH_REMATCH[1]}
@@ -87,9 +87,9 @@ for b in "${backends[@]}"; do
   btactic[$name]=${BASH_REMATCH[2]}
   blimit[$name]=$limit
   if [[ -n ${BASH_REMATCH[4]} && ${BASH_REMATCH[4]} -lt $limit ]]; then blimit[$name]=${BASH_REMATCH[4]}; fi
-  names+=("$name")
+  bnames+=("$name")
 done
-[[ ${#names[@]} -gt 0 ]] || fail "no backend"
+[[ ${#bnames[@]} -gt 0 ]] || fail "no backend"
 case $vac_tactic in vc_smt|vc_valid) ;; *) fail "DISCHARGE_VACUITY_TACTIC is vc_smt or vc_valid" ;; esac
 [[ $(jq -r .format "$manifest") == solar-verify-lean ]] || fail "not a solar-verify-lean manifest"
 [[ $(jq -r .version "$manifest") == 2 ]] || fail "format version $(jq -r .version "$manifest"), this checker reads 2"
@@ -312,7 +312,7 @@ for row in "${rows[@]}"; do
   modname=${module%.lean}
   modname=${modname//\//.}
   proving=()
-  for name in "${names[@]}"; do
+  for name in "${bnames[@]}"; do
     res=$(probe_one "${btactic[$name]}" "$name" "$id" "$lean.Valid" "$modname" "${blimit[$name]}")
     if [[ $res == NOCERT ]]; then
       printf '%s\t%s\t%s\t%s\tfailed: no certificate\t0\t-\t-\n' "$id" "$role" "$answer" "$name" >>"$results"
@@ -330,7 +330,7 @@ for row in "${rows[@]}"; do
   vac=-
   if [[ $vacuity == 1 ]]; then
     vlim=$(( limit < 60 ? limit : 60 ))
-    res=$(probe_one "$vac_tactic" vacuity "$id" "({ $lean with goal := .bool false } : Obligation).Valid" "$modname" "$vlim")
+    res=$(probe_one "$vac_tactic" vacuity "$id" "({ $lean with goal := .bool false } : SolarVerify.Vc.Obligation).Valid" "$modname" "$vlim")
     verdict "$res" "$vlim"
     if [[ $status == proved ]]; then vac=yes
     elif [[ $status == *"either it is false"* ]]; then vac=no
@@ -351,7 +351,7 @@ if [[ $((pass + bad - ${#unexported[@]})) -ne ${#rows[@]} ]]; then
   echo "error: ${#rows[@]} exported required obligations, $((pass + bad - ${#unexported[@]})) checked" >&2
   bad=$((want - pass))
 fi
-for name in "${names[@]}"; do
+for name in "${bnames[@]}"; do
   n=$(awk -F'\t' -v k="$name" '$4 == k && $5 == "proved"' "$results" | wc -l)
   echo "discharge: backend $name proved $n" >&2
 done

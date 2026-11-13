@@ -7,7 +7,9 @@
 #   Verify/Discharge/test/smt-negatives.sh EXPORTS SOURCE_ROOT [OUT.tsv]
 #
 # EXPORTS holds the format-2 exports Counter/, Vault/ and ArrayMax/ (frozen/v2 locks).
-# DISCHARGE_BACKENDS is passed through (default: discharge.sh's).
+# DISCHARGE_BACKENDS defaults to 'smt=vc_smt', the cvc5 backend these cases check. With the
+# vc_valid fallback added, N4 on ArrayMax.max#8 also records vc_valid's 30 s timeout, so the
+# no-timeout check then fails: a fallback's search has no counterexample to report.
 #
 #   N2-goal     Counter.increment#1: goal 'count = old + 1' read as '+ 2'
 #   N3-assert   Counter.increment#1/#2: the assertion defining the new count read as '+ 2'
@@ -23,6 +25,7 @@ rowsout="$work/rows"
 : >"$rowsout"
 trap 'rm -rf "$work"' EXIT
 pass=0 bad=0
+export DISCHARGE_BACKENDS=${DISCHARGE_BACKENDS:-smt=vc_smt}
 
 copy() {
   rm -rf "$work/x"
