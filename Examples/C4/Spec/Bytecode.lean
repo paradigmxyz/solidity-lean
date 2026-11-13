@@ -125,7 +125,7 @@ theorem post_of_postAt {call : Call} (hs : Verify.C4.scopeAt call) {fs : FnSpec}
     have h0 := hstore 0
     simp only [Nat.zero_mod, ite_true] at h0
     have hy : s0 / 2 ^ 8 % 2 ^ 8 ^^^ a < 2 ^ 8 := Nat.xor_lt_two_pow (by omega) hx
-    refine ⟨fun _ => ⟨[((s0 % 2 ^ 8 + a : Nat) : Int)], ?_, ?_, ?_⟩, fun _ => hsucc⟩
+    refine ⟨fun _ => ⟨[((s0 % 2 ^ 8 + a : Nat) : Int)], ?_, ?_, ?_⟩, fun _ _ => hsucc⟩
     · rw [hout, words_word (by omega)]
       simp [decodeWords, Ty.ofWord, show s0 % 256 + a < 256 by omega]
     · simp [Bundle.satAll, Bundle.sat, eval, slotOf, mkEnv, Env.cur, BinOp.apply,
@@ -141,7 +141,7 @@ theorem post_of_postAt {call : Call} (hs : Verify.C4.scopeAt call) {fs : FnSpec}
       constructor <;> omega
     · simp [Bundle.satAll, Export.C4.Main]
   · simp only [hfit, ite_false] at hpost
-    refine ⟨fun h => by simp [hpost.1] at h, fun hsi => ?_⟩
+    refine ⟨fun h => by simp [hpost.1] at h, fun _ hsi => ?_⟩
     simp [Bundle.satAll, Bundle.sat, eval, slotOf, mkEnv, Env.cur, BinOp.apply,
       Ty.ofBits, toWord, hpre0] at hsi
     omega
