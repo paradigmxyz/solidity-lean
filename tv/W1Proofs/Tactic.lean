@@ -1088,6 +1088,16 @@ macro "sym_mem" : tactic => `(tactic| first
       Mem.read_of_eq_zero, Mem.read_write_at, List.append_nil, List.nil_append, List.append_assoc]
   | simp only [Mem.read_split, Nat.reduceLT, Nat.reduceLeDiff, Nat.reduceSub, Nat.reduceAdd])
 
+/-- Memory in a normal form: expansions outside the stores, stores to disjoint literal words in
+order of their offsets, and a store overwritten at the same offset dropped. Two runs that write
+the same words in another order, or one that writes a word once more with the value it holds
+(`block-cse` dropping a second `mstore(32, 0)` before a second mapping hash), then agree. Every
+step is an equation on `Mem`, rewriting the goal and every hypothesis, so a path whose two
+programs decided the same condition in two memory forms becomes a contradiction. -/
+macro "sym_mem_order" : tactic => `(tactic|
+  simp (disch := decide) only [Mem.store_expand_comm, Mem.store_store_same, Mem.expand_expand,
+    Mem.expand_comm, Mem.expand_store, Mem.store_store_comm] at *)
+
 /-- Evaluate, decide conditions and move memory reads until none changes the goal. -/
 macro "sym_norm" : tactic => `(tactic| repeat (first | sym_eval | sym_cond | sym_mem))
 
@@ -1119,6 +1129,13 @@ macro "sym_exec" : tactic => `(tactic| (
     | sym_select
     | sym_agree
     | sym_expand
+    | (sym_mem_order <;> first
+        | with_reducible rfl
+        | (exfalso; bv_omega)
+        | (exfalso; sym_omega)
+        | (exfalso; sym_comm_contra)
+        | sym_select
+        | sym_agree)
     | fail "sym_exec: the runs end in different results on this path, or the procedure cannot tell"))
 
 end SolarTV.Milestone.W1
