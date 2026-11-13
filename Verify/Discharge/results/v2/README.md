@@ -31,7 +31,8 @@ on 31 (`unknown`, quantified hypotheses).
 
 Negatives: test/negatives.sh, 11/11 on each of the four exports (input mismatches, including a
 missing certificate export and a stale same-name module on the certificate path, all failing
-before any Lean runs). test/smt-negatives.sh (`smt-negatives.tsv`): each edited obligation fails
-under smt by a cvc5 model (N2, N3) or an incomplete answer (N4), never a timeout, while the same
-untouched rows are proved. With the vc_valid fallback also tried, it fails N2-N4 on Counter and
-Vault by an omega counterexample, but on the negated ArrayMax max#8 only by its 30 s timeout.
+before any Lean runs). test/smt-negatives.sh, run with both default backends (`smt-negatives.tsv`): every
+edited obligation fails under smt by a cvc5 model (N2, N3; "either it is false") or an
+incomplete answer (N4), in at most 3.7 s, never a timeout, while the same untouched rows are
+proved. vc_valid fails N2, N3 and N4 on Vault by an omega counterexample, but the negated ArrayMax
+max#8 only by its 30 s timeout, so the script now checks the smt backend alone by default.
