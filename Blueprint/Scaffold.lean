@@ -17,13 +17,13 @@ namespace Blueprint
 
 open SolarTV
 
-/-- scaffold: lean-verify(31), blueprint node `script_binds`. -/
+/-- scaffold: lean-verify(33), blueprint node `script_binds`. -/
 def ScriptBinds (script : List SolidCore.Verify.VC.Cmd) (S : SolarTV.Sem) (p : S.Prog)
     (scope : SolarTV.Call → Prop) (b : SolidCore.Spec.Bundle) (ctxOf : SolarTV.Call → SolidCore.Spec.Ctx)
     (step : SolidCore.Spec.GhostStep) : Prop :=
   sorry
 
-/-- scaffold: vc-discharge(37), blueprint node `discharge_def`. -/
+/-- scaffold: vc-discharge(38), blueprint node `discharge_def`. -/
 def dischargeScript (script : List SolidCore.Verify.VC.Cmd) : Bool :=
   sorry
 
@@ -31,7 +31,7 @@ def dischargeScript (script : List SolidCore.Verify.VC.Cmd) : Bool :=
 def Deploys (initcode code : ByteArray) (storage : List (Nat × Nat)) : Prop :=
   sorry
 
-/-- scaffold: certify-driver(40), blueprint node `token_export`. -/
+/-- scaffold: certify-driver(42), blueprint node `token_export`. -/
 def Token.code : ByteArray := sorry
 def Token.spec : SolidCore.Spec.Bundle := sorry
 def Token.manifest : SolidCore.Refinement.Final.Manifest := sorry
@@ -41,7 +41,7 @@ def Token.scope : SolarTV.Call → Prop := sorry
 def Token.ctxOf : SolarTV.Call → SolidCore.Spec.Ctx := sorry
 def Token.step : SolidCore.Spec.GhostStep := sorry
 
-/-- scaffold: certify-driver(40), blueprint node `vault_export`. -/
+/-- scaffold: certify-driver(42), blueprint node `vault_export`. -/
 def Vault.code : ByteArray := sorry
 def Vault.spec : SolidCore.Spec.Bundle := sorry
 def Vault.manifest : SolidCore.Refinement.Final.Manifest := sorry
@@ -51,7 +51,7 @@ def Vault.scope : SolarTV.Call → Prop := sorry
 def Vault.ctxOf : SolarTV.Call → SolidCore.Spec.Ctx := sorry
 def Vault.step : SolidCore.Spec.GhostStep := sorry
 
-/-- scaffold: certify-driver(40), blueprint node `arraymax_export`. -/
+/-- scaffold: certify-driver(42), blueprint node `arraymax_export`. -/
 def ArrayMax.code : ByteArray := sorry
 def ArrayMax.spec : SolidCore.Spec.Bundle := sorry
 def ArrayMax.manifest : SolidCore.Refinement.Final.Manifest := sorry
@@ -76,14 +76,7 @@ def Counter.code : ByteArray := sorry
 def Counter.spec : SolidCore.Spec.Bundle := sorry
 def Counter.scope : SolarTV.Call → Prop := sorry
 
-/-- scaffold: lean-semantics(30), blueprint node `fuel_stable_of_mono`. -/
-theorem fuelStable_of_run_mono (c : SolidCore.Solidity.TypeCheck.CheckedContract)
-    (h : ∀ (call : SolarTV.Call) (n m : Nat) (obs : SolarTV.Observable), n ≤ m →
-      SolidCore.Refinement.Source.run n c call = some obs → SolidCore.Refinement.Source.run m c call = some obs) :
-    SolidCore.Refinement.Final.FuelStable c := by
-  sorry
-
-/-- scaffold: lean-verify(31), blueprint node `holds_of_obligations`. -/
+/-- scaffold: lean-verify(33), blueprint node `holds_of_obligations`. -/
 theorem holds_of_valid_script {S : SolarTV.Sem} {p : S.Prog} {scope : SolarTV.Call → Prop}
     {b : SolidCore.Spec.Bundle} {ctxOf : SolarTV.Call → SolidCore.Spec.Ctx} {step : SolidCore.Spec.GhostStep}
     (script : List SolidCore.Verify.VC.Cmd) (bind : ScriptBinds script S p scope b ctxOf step)
@@ -91,7 +84,7 @@ theorem holds_of_valid_script {S : SolarTV.Sem} {p : S.Prog} {scope : SolarTV.Ca
     SolidCore.Spec.Holds S p scope b ctxOf step := by
   sorry
 
-/-- scaffold: vc-discharge(37), blueprint node `discharge_sound`. -/
+/-- scaffold: vc-discharge(38), blueprint node `discharge_sound`. -/
 theorem dischargeScript_sound (script : List SolidCore.Verify.VC.Cmd)
     (h : dischargeScript script = true) : SolidCore.Verify.VC.Valid script := by
   sorry
@@ -108,13 +101,13 @@ theorem Counter.deployment_spec (initcode : ByteArray) (storage : List (Nat × N
     (h : Deploys initcode Counter.code storage) : SolarTV.slotValue storage 0 = 0 := by
   sorry
 
-/-- scaffold: token-stages(35), blueprint node `token_stages`. -/
+/-- scaffold: token(36), blueprint node `token_stages`. -/
 theorem Token.certified :
     SolidCore.Refinement.Final.Agree (SolidCore.Refinement.solidCore Token.fuel) SolidCore.Refinement.ethLib
       Token.contract Token.code Token.scope := by
   sorry
 
-/-- scaffold: token-stages(35), blueprint node `token_headline`. -/
+/-- scaffold: token(36), blueprint node `token_headline`. -/
 theorem Token.spec_holds_of_bytecode :
     SolidCore.Refinement.Final.Bound Token.manifest Token.code ∧
       SolidCore.Refinement.Final.FrameLocal Token.code = true ∧
@@ -123,13 +116,13 @@ theorem Token.spec_holds_of_bytecode :
       SolidCore.Spec.Holds SolidCore.Refinement.ethLib Token.code Token.scope Token.spec Token.ctxOf Token.step := by
   sorry
 
-/-- scaffold: arraymax-vault(36), blueprint node `vault_stages`. -/
+/-- scaffold: arraymax-vault(37), blueprint node `vault_stages`. -/
 theorem Vault.certified :
     SolidCore.Refinement.Final.Agree (SolidCore.Refinement.solidCore Vault.fuel) SolidCore.Refinement.ethLib
       Vault.contract Vault.code Vault.scope := by
   sorry
 
-/-- scaffold: arraymax-vault(36), blueprint node `vault_headline`. -/
+/-- scaffold: arraymax-vault(37), blueprint node `vault_headline`. -/
 theorem Vault.spec_holds_of_bytecode :
     SolidCore.Refinement.Final.Bound Vault.manifest Vault.code ∧
       SolidCore.Refinement.Final.FrameLocal Vault.code = true ∧
@@ -138,13 +131,13 @@ theorem Vault.spec_holds_of_bytecode :
       SolidCore.Spec.Holds SolidCore.Refinement.ethLib Vault.code Vault.scope Vault.spec Vault.ctxOf Vault.step := by
   sorry
 
-/-- scaffold: arraymax-vault(36), blueprint node `arraymax_stages`. -/
+/-- scaffold: arraymax-vault(37), blueprint node `arraymax_stages`. -/
 theorem ArrayMax.certified :
     SolidCore.Refinement.Final.Agree (SolidCore.Refinement.solidCore ArrayMax.fuel) SolidCore.Refinement.ethLib
       ArrayMax.contract ArrayMax.code ArrayMax.scope := by
   sorry
 
-/-- scaffold: arraymax-vault(36), blueprint node `arraymax_headline`. -/
+/-- scaffold: arraymax-vault(37), blueprint node `arraymax_headline`. -/
 theorem ArrayMax.spec_holds_of_bytecode :
     SolidCore.Refinement.Final.Bound ArrayMax.manifest ArrayMax.code ∧
       SolidCore.Refinement.Final.FrameLocal ArrayMax.code = true ∧
