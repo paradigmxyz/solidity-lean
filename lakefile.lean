@@ -150,6 +150,12 @@ lean_lib SolidCoreSolarBankSource where
     `SolidCore.Refinement.Solar.Bank.Certified, `SolidCore.Refinement.Solar.Events.Certified,
     `SolidCore.Refinement.Solar.Total]
 
+-- SolidCore ends on bank's, events' and mulx's certified scopes (within fuel 4096), so their
+-- certified stages are total refinements (Solar/Totality.lean). Outside the default root: it
+-- imports the three certified theorems. Fits in -KleanMemory=3000.
+lean_lib SolidCoreSolarTotality where
+  roots := #[`SolidCore.Refinement.Solar.Totality]
+
 -- token (solar-tv/milestone/token/token.sol at solar 3ca8f483, copied to
 -- scripts/refinement/token/token.sol: an ERC-20 with a nested allowance mapping, a mapping to
 -- bool, an address field, require and revert with Error(string) and two indexed address topics):
