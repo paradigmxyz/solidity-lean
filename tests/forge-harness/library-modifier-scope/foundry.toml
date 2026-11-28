@@ -1,0 +1,6 @@
+[profile.default]
+src = "src"
+test = "test"
+out = "../../.foundry-suites/library-modifier-scope/out"
+cache_path = "../../.foundry-suites/library-modifier-scope/cache"
+evm_version = "cancun"
