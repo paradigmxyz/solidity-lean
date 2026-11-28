@@ -53,7 +53,8 @@ theorem fromOk_inhabited (a : Nat) (ha : a < 2 ^ 160) : FromOk a (oracleFrom a) 
   ⟨by
     have : a < 1461501637330902918203684832716283019655932542976 := ha
     simp [oracleFrom]; omega,
-   fun x y _ _ => SolidCore.Refinement.Keccak.ethKeccak_twoWords x y⟩
+   fun x y _ _ => SolidCore.Refinement.Keccak.ethKeccak_twoWords x y,
+   fun x _ => SolidCore.Refinement.Keccak.ethKeccak_oneWord x⟩
 
 /-- **The edge, closed, for every caller**: the checked contract exists and E3 holds of it from every
 caller `a < 2 ^ 160` under every oracle with `FromOk a`; for every such caller the premise is met, and

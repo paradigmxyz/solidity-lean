@@ -43,7 +43,7 @@ theorem envAsk_trunc {ev : EnvFlags} {o : Oracle} {n : Nat} {σ : Val} (h : EnvA
   ⟨fun hc => by
     rw [h.caller hc]
     unfold EnvFlags.callerExpr
-    split <;> rfl, h.hash⟩
+    split <;> rfl, h.hash, h.hash1⟩
 
 /-! ## The leaves of a run -/
 

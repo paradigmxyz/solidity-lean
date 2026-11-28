@@ -62,7 +62,8 @@ def oracle : SolarTV.Machine.Oracle :=
 /-- Its caller is SolidCore's and its hash of two words SolidCore's slot hash. -/
 theorem oracle_sourceEnvOk : Generic.SourceEnvOk oracle :=
   ⟨by unfold Generic.CallerOk; decide +kernel,
-    fun a b _ _ => SolidCore.Refinement.Keccak.ethKeccak_twoWords a b⟩
+    fun a b _ _ => SolidCore.Refinement.Keccak.ethKeccak_twoWords a b,
+    fun a _ => SolidCore.Refinement.Keccak.ethKeccak_oneWord a⟩
 
 /-- Its caller and hash are EthLib's. -/
 theorem oracle_ok : Assemble.OracleOk oracle :=

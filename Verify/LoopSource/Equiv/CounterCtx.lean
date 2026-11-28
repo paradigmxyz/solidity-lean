@@ -119,7 +119,7 @@ theorem evmir_run (o : Oracle) (σ : List (Nat × Nat)) {a : Nat} (ha : a < 2 ^ 
   have hmir : (mirSem o).run SolarTV.Export.Counter.stage0 (Verify.LoopSource.MirLink.bumpCall σ a) =
       some (Verify.LoopSource.Equiv.CounterObl.T.eval (ρOf σ a x)).obs :=
     loop_mir_runs Verify.LoopSource.Equiv.CounterObl.leaves Verify.LoopSource.Equiv.CounterObl.obl (callFactsAt σ ha x) rfl trivial o
-      ⟨fun h => by simp [EnvFlags.off] at h, fun h => by simp [EnvFlags.off] at h⟩
+      (EnvAsk.off o _)
   exact SolarTV.Milestone.X.counterLoop_mir_to_evmir o _ trivial _ hmir
 
 /-! ## The checker with contexts and gas -/

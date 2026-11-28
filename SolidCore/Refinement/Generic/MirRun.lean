@@ -44,6 +44,8 @@ structure EnvOk (o : Oracle) (ρ : Val) : Prop where
   caller : (o.caller.setWidth 256).toNat = callerWord
   hash : ∀ a b, a < wordSize → b < wordSize →
     (o.keccak (wordBytes a ++ wordBytes b)).toNat = ρ.hash a b % wordSize
+  /-- Its hash of the 32 bytes of a word is `hashWord` of it. -/
+  hash1 : ∀ a, a < wordSize → (o.keccak (wordBytes a)).toNat = hashWord a % wordSize
 
 /-- What the flags `ev` ask of the oracle: its caller when they read the caller, its hash of two
 words when they hash. -/
@@ -51,15 +53,18 @@ structure EnvAsk (ev : EnvFlags) (o : Oracle) (ρ : Val) : Prop where
   caller : ev.caller = true → (o.caller.setWidth 256).toNat = ev.callerExpr.eval ρ
   hash : ev.hash = true → ∀ a b, a < wordSize → b < wordSize →
     (o.keccak (wordBytes a ++ wordBytes b)).toNat = ρ.hash a b % wordSize
+  hash1 : ev.hash = true → ∀ a, a < wordSize → (o.keccak (wordBytes a)).toNat = hashWord a % wordSize
 
 /-- An oracle `EnvOk` describes gives every flag what it asks. -/
 theorem EnvOk.ask {o : Oracle} {ρ : Val} (h : EnvOk o ρ) (hρ : ρ.caller = callerWord) (ev : EnvFlags) :
     EnvAsk ev o ρ :=
-  ⟨fun _ => by unfold EnvFlags.callerExpr; split <;> simp [WExpr.eval, hρ, h.caller, callerWord] <;> rfl, fun _ => h.hash⟩
+  ⟨fun _ => by unfold EnvFlags.callerExpr; split <;> simp [WExpr.eval, hρ, h.caller, callerWord] <;> rfl, fun _ => h.hash,
+    fun _ => h.hash1⟩
 
 /-- The flags off ask nothing. -/
 theorem EnvAsk.off (o : Oracle) (ρ : Val) : EnvAsk .off o ρ :=
-  ⟨fun h => by simp [EnvFlags.off] at h, fun h => by simp [EnvFlags.off] at h⟩
+  ⟨fun h => by simp [EnvFlags.off] at h, fun h => by simp [EnvFlags.off] at h,
+    fun h => by simp [EnvFlags.off] at h⟩
 
 /-- What the call gives the symbolic run: no value, `4 + 32 * n` bytes of call data whose word at
 `4 + 32 * i` is argument `i` and whose first four bytes are the selector `sel`, and the
@@ -557,6 +562,13 @@ theorem read_two_words {bytes : Nat → BitVec 8} {off a b : Nat}
     simp only [Function.comp, ← Nat.add_assoc]
     exact hb i (List.mem_range.mp hi)
 
+/-- 32 bytes that hold a word are the bytes the oracle hashes for it. -/
+theorem read_one_word {bytes : Nat → BitVec 8} {off a : Nat}
+    (ha : ∀ i, i < 32 → bytes (off + i) = BitVec.ofNat 8 (a / 256 ^ (31 - i))) :
+    (List.range 32).map (fun i => bytes (off + i)) = wordBytes a := by
+  unfold wordBytes
+  exact List.map_congr_left fun i hi => ha i (List.mem_range.mp hi)
+
 /-- The words of symbolic values that are all words are the machine words' values. -/
 theorem svWords_sound {ρ : Val} {call : Call} : ∀ {args : List Word} {sargs : List SV}
     {ts : List WExpr}, svWords sargs = some ts → ArgsRel ρ call args sargs →
@@ -754,7 +766,25 @@ theorem symEffect_sound {ev : EnvFlags} {cv : SV} {sel n : Nat} {ρ : Val} {call
           simp only [OptRel, SV.Rel, WExpr.eval]
           rw [hread, henv.hash hev _ _ (a.eval_lt ρ) (b.eval_lt ρ)]
       · simp at h
-    · simp at h
+    · split at h
+      · rename_i hcond
+        obtain ⟨hev, h32⟩ := hcond
+        split at h
+        · rename_i a ha
+          simp only [Option.some.injEq, Prod.mk.injEq] at h
+          obtain ⟨rfl, rfl⟩ := h
+          match args, hr with
+          | [ow, sw], ⟨ho, hsz, _⟩ =>
+            refine ⟨_, _, rfl, ?_, hs.expand _ _⟩
+            have hread : (s.memory.expand ow.toNat sw.toNat).read ow.toNat sw.toNat =
+                wordBytes (a.eval ρ) := by
+              unfold Mem.read
+              rw [bytes_expand, toNat_of_rel hsz, h32, toNat_of_rel ho]
+              exact read_one_word (memWord_bytes hs.mem ha)
+            simp only [OptRel, SV.Rel, WExpr.eval]
+            rw [hread, henv.hash1 hev _ (a.eval_lt ρ)]
+        · simp at h
+      · simp at h
   · -- log
     rename_i k off size topics
     split at h

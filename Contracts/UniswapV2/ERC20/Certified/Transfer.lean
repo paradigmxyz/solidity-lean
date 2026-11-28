@@ -142,7 +142,11 @@ theorem fromOk_oracleFrom {a : Nat} (ha : a < 2 ^ 160) : Generic.FromOk a (Shape
    fun x y _ _ => by
     show (Shapes.oracle.keccak _).toNat = _
     rw [Shapes.oracle_ok.1.2]
-    exact SolidCore.Refinement.Keccak.ethKeccak_twoWords x y⟩
+    exact SolidCore.Refinement.Keccak.ethKeccak_twoWords x y,
+   fun x _ => by
+    show (Shapes.oracle.keccak _).toNat = _
+    rw [Shapes.oracle_ok.1.2]
+    exact SolidCore.Refinement.Keccak.ethKeccak_oneWord x⟩
 
 /-- **E3 from any caller, E4 and E5 composed**: from every account `a` below `2 ^ 160` but the
 contract's own, on every call of transfer E3 takes, the exact runtime bytes run from `a` give
