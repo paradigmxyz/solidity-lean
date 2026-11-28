@@ -3655,6 +3655,9 @@ def Expr.yulRefCore? (storageNames : List Name) : Expr × Bool -> Option CoreExp
   | (Expr.ident name, true) =>
       if nameIn name storageNames then some (SolidCore.Solidity.Source.Expr.storageSlot name)
       else some (SolidCore.Solidity.Source.Expr.storageRefSlot name [])
+  -- A constant the passes inlined (`checkYul` admitted a `uint256` constant): its value, which
+  -- the block evaluates once.
+  | (e, false) => Expr.toCore? storageNames e
   | _ => none
 
 def Stmt.lowerCore? (internalFuel : Nat) (ctx? : Option StmtLoweringCtx)
