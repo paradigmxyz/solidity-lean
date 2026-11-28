@@ -13036,6 +13036,18 @@ def CheckEnv.modifierDeclaringPrivateStateVars (env : CheckEnv)
           | _ => none)).filter
         (fun decl => !StateVarDecl.visibleToDerived decl)
 
+/-- The functions a modifier body calls by name: those of the contract that declares
+    modifier `name` (`modifierDeclaringContract?`), its private ones included, as solc resolves
+    the body in its declaring contract's scope. Every contract's functions only when no contract
+    of the linearization declares it. A library modifier's body so never sees a same-name
+    function of a contract that calls the library (it did, and the two made the call
+    ambiguous). -/
+def CheckEnv.functionSigsForModifierBody (env : CheckEnv) (name : Name) :
+    List FunctionSig :=
+  match env.modifierDeclaringContract? name with
+  | some declaring => contractFunctionSigsForModifierBody (⟨[]⟩, declaring)
+  | none => env.types.functionSigsForModifierBodies
+
 def ModifierInvocation.checkBodyForCaller (env : CheckEnv)
     (invocation : Solidity.ModifierInvocation) :
     Except TypeError Unit := do
@@ -13065,8 +13077,7 @@ def ModifierInvocation.checkBodyForCaller (env : CheckEnv)
               let modifierEnv :=
                 { env.enterModifier with
                   functions :=
-                    env.types.functionSigsForModifierBodies ++
-                      env.functions
+                    env.functionSigsForModifierBody name ++ env.functions
                   vars := locals.map (fun entry => (entry.1, entry.2.1)) ++
                     StateVarDecls.namedTypes declaringPrivates ++
                     env.vars
