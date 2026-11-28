@@ -15200,6 +15200,77 @@
      }
     ]
    }
+  },
+  {
+   "name": "library-unnamed-binder",
+   "description": "Lane 278 (re-review of aed285548): an unnamed parameter or return declares no identifier, so it shadows nothing. The library-call rewrite's scope guard read the placeholder FunctionDecl.typeEnv gives an unnamed parameter (_arg0) or return (_ret0) as a binding of a callee of that name and left the library call bare; the rewrite's placeholders now carry # (libraryRewritePlaceholder), which no identifier contains. The calling contract declares its own _arg0 and _ret0. Forge: runParam leaves 1 and runReturn leaves 3 (the library's functions; the contract's would give 2 and 4). Lean imports the same source and must match.",
+   "forge": {
+    "root": "tests/forge-harness/library-unnamed-binder",
+    "match_contract": "LibraryUnnamedBinderForgeTest",
+    "match_test": "test*",
+    "quiet": true
+   },
+   "solc_import": {
+    "source": "tests/forge-harness/library-unnamed-binder/src/LibraryUnnamedBinder.sol",
+    "contract": "UnnamedBinder",
+    "namespace": "SolidCore.Solidity.SolcAstImport.LibraryUnnamedBinder"
+   },
+   "lean": {
+    "imports": [
+     "SolidCore.Solidity.Checked",
+     "SolidCore.Witness.Checked"
+    ],
+    "evals": [
+     {
+      "label": "importedContractAccepted",
+      "expr": "SolidCore.Solidity.SolcAstImport.LibraryUnnamedBinder.importedContractAccepted",
+      "expect": "true"
+     },
+     {
+      "label": "unnamedParameterCallsLibrary",
+      "expr": "(match SolidCore.Solidity.TypeCheck.CheckedInput.callContract 64 SolidCore.Solidity.SolcAstImport.LibraryUnnamedBinder.importedSourceUnit \"UnnamedBinder\" (SolidCore.Solidity.Source.CallTarget.name \"runParam\") SolidCore.Solidity.Source.State.empty [] with\n  | Except.ok (SolidCore.Solidity.Source.CallResult.returned state _) =>\n      SolidCore.Solidity.Source.wordEq (state.loadSlot 0) 1\n  | _ => false)",
+      "expect": "true"
+     },
+     {
+      "label": "unnamedReturnCallsLibrary",
+      "expr": "(match SolidCore.Solidity.TypeCheck.CheckedInput.callContract 64 SolidCore.Solidity.SolcAstImport.LibraryUnnamedBinder.importedSourceUnit \"UnnamedBinder\" (SolidCore.Solidity.Source.CallTarget.name \"runReturn\") SolidCore.Solidity.Source.State.empty [] with\n  | Except.ok (SolidCore.Solidity.Source.CallResult.returned state _) =>\n      SolidCore.Solidity.Source.wordEq (state.loadSlot 0) 3\n  | _ => false)",
+      "expect": "true"
+     }
+    ]
+   }
+  },
+  {
+   "name": "library-unnamed-modifier",
+   "description": "Lane 278 (re-review of aed285548): the same for an unnamed parameter of a library modifier, whose placeholder was _mod0. The caller declares no _mod0: the model's type checker refuses a library private function that shares its name with a function of the calling contract (sent to lane 235). Forge: runModifier leaves 5. Lean imports the same source and must match.",
+   "forge": {
+    "root": "tests/forge-harness/library-unnamed-modifier",
+    "match_contract": "LibraryUnnamedModifierForgeTest",
+    "match_test": "test*",
+    "quiet": true
+   },
+   "solc_import": {
+    "source": "tests/forge-harness/library-unnamed-modifier/src/LibraryUnnamedModifier.sol",
+    "contract": "UnnamedModifierBinder",
+    "namespace": "SolidCore.Solidity.SolcAstImport.LibraryUnnamedModifier"
+   },
+   "lean": {
+    "imports": [
+     "SolidCore.Solidity.Checked",
+     "SolidCore.Witness.Checked"
+    ],
+    "evals": [
+     {
+      "label": "importedContractAccepted",
+      "expr": "SolidCore.Solidity.SolcAstImport.LibraryUnnamedModifier.importedContractAccepted",
+      "expect": "true"
+     },
+     {
+      "label": "unnamedModifierParameterCallsLibrary",
+      "expr": "(match SolidCore.Solidity.TypeCheck.CheckedInput.callContract 64 SolidCore.Solidity.SolcAstImport.LibraryUnnamedModifier.importedSourceUnit \"UnnamedModifierBinder\" (SolidCore.Solidity.Source.CallTarget.name \"runModifier\") SolidCore.Solidity.Source.State.empty [] with\n  | Except.ok (SolidCore.Solidity.Source.CallResult.returned state _) =>\n      SolidCore.Solidity.Source.wordEq (state.loadSlot 0) 5\n  | _ => false)",
+      "expect": "true"
+     }
+    ]
+   }
   }
  ]
 }

@@ -11837,7 +11837,9 @@ def Expr.rewriteLibraryInternalCallsFuel (libraryName : Name)
           let args' := args.map rewriteArg
           -- A callee the lexical scope binds (a parameter or local, such as
           -- a local function pointer) is that binding, which shadows the
-          -- library's function of the same name: leave the call alone.
+          -- library's function of the same name: leave the call alone. An
+          -- unnamed binding's placeholder (`#arg0`, `libraryRewritePlaceholder`)
+          -- matches no callee.
           match TypeEnv.lookup? env name with
           | some _ => Expr.call (Expr.ident name) args'
           | none =>
@@ -11997,7 +11999,7 @@ def Stmt.rewriteLibraryInternalCallsFuel (libraryName : Name)
         -- The returns bind over the success block.
         (Stmt.rewriteLibraryInternalCallsFuel
           libraryName libraryFunctions
-          (Parameters.extendTypeEnv "_try" env returns) fuel success)
+          (Parameters.extendTypeEnv "#try" env returns) fuel success)
         (clauses.map
           (CatchClause.rewriteLibraryInternalCallsFuel
             libraryName libraryFunctions env fuel))
@@ -12036,15 +12038,29 @@ def CatchClause.rewriteLibraryInternalCallsFuel (libraryName : Name)
       CatchClause.clause name params
         (Stmt.rewriteLibraryInternalCallsFuel
           libraryName libraryFunctions
-          (Parameters.extendTypeEnv "_catch" env params) fuel body)
+          (Parameters.extendTypeEnv "#catch" env params) fuel body)
 termination_by fuel _ => fuel
 
 end
 
+/-- The placeholder prefix the library-call rewrite gives an unnamed parameter,
+return or catch binding in its scope environment. The rewrite's scope guard
+(`Expr.rewriteLibraryInternalCallsFuel`) reads a hit in that environment as a
+source binding of the callee; an unnamed binding declares no identifier, so its
+placeholder carries `#`, which no Solidity identifier contains, and can never
+match a callee (`FunctionDecl.typeEnv`'s `_arg0` would shadow a library
+function named `_arg0`). Overload selection reads only names the arguments
+use, so placeholders do not affect it. -/
+def libraryRewritePlaceholder (kind : String) : String :=
+  "#" ++ kind
+
 def FunctionDecl.rewriteLibraryInternalCalls
     (libraryName : Name) (libraryFunctions : List FunctionDecl)
     (decl : FunctionDecl) : FunctionDecl :=
-  let env := FunctionDecl.typeEnv [] decl
+  let env :=
+    Parameters.extendTypeEnv (libraryRewritePlaceholder "ret")
+      (Parameters.extendTypeEnv (libraryRewritePlaceholder "arg") [] decl.params)
+      decl.returns
   { decl with
     body := decl.body.map
       (Stmt.rewriteLibraryInternalCallsFuel
@@ -12056,7 +12072,7 @@ the modifier's parameters typing the arguments for overload selection. -/
 def ModifierDecl.rewriteLibraryInternalCalls
     (libraryName : Name) (libraryFunctions : List FunctionDecl)
     (decl : SourceModifierDecl) : SourceModifierDecl :=
-  let env := Parameters.extendTypeEnv "_mod" [] decl.params
+  let env := Parameters.extendTypeEnv (libraryRewritePlaceholder "mod") [] decl.params
   { decl with
     body := decl.body.map
       (Stmt.rewriteLibraryInternalCallsFuel
