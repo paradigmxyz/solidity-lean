@@ -9899,6 +9899,103 @@ termination_by structural fuel _ => fuel
 
 def defaultAnfPreprocessFuel : Nat := 1024
 
+mutual
+
+/-- Every identifier an expression names, with repeats (a fuel-bounded walk; at
+fuel 0 it names nothing, so callers pass the default fuel below). -/
+def Expr.identNamesFuel : Nat -> Expr -> List Name
+  | 0, _ => []
+  | fuel + 1, expr =>
+      let go := Expr.identNamesFuel fuel
+      let goArg := Arg.identNamesFuel fuel
+      let goOption := CallOption.identNamesFuel fuel
+      let goItem := TupleItem.identNamesFuel fuel
+      match expr with
+      | Expr.literal _ => []
+      | Expr.ident name => [name]
+      | Expr.typeName _ => []
+      | Expr.member base _ => go base
+      | Expr.index base index => go base ++ go index
+      | Expr.slice base start stop =>
+          go base ++ (start.map go).getD [] ++ (stop.map go).getD []
+      | Expr.call fn args => go fn ++ (args.map goArg).flatten
+      | Expr.callWithOptions fn options args =>
+          go fn ++ (options.map goOption).flatten ++ (args.map goArg).flatten
+      | Expr.newExpr _ args => (args.map goArg).flatten
+      | Expr.tuple items => (items.map goItem).flatten
+      | Expr.array exprs => (exprs.map go).flatten
+      | Expr.enumFromUInt _ inner => go inner
+      | Expr.unary _ inner => go inner
+      | Expr.binary _ lhs rhs => go lhs ++ go rhs
+      | Expr.ternary cond thenExpr elseExpr =>
+          go cond ++ go thenExpr ++ go elseExpr
+      | Expr.assign lhs _ rhs => go lhs ++ go rhs
+      | Expr.payableConversion inner => go inner
+termination_by fuel _ => fuel
+
+def Arg.identNamesFuel : Nat -> Arg -> List Name
+  | 0, _ => []
+  | fuel + 1, Arg.positional expr => Expr.identNamesFuel fuel expr
+  | fuel + 1, Arg.named _ expr => Expr.identNamesFuel fuel expr
+termination_by fuel _ => fuel
+
+def CallOption.identNamesFuel : Nat -> CallOption -> List Name
+  | 0, _ => []
+  | fuel + 1, CallOption.named _ expr => Expr.identNamesFuel fuel expr
+termination_by fuel _ => fuel
+
+def TupleItem.identNamesFuel : Nat -> TupleItem -> List Name
+  | 0, _ => []
+  | _ + 1, TupleItem.hole => []
+  | fuel + 1, TupleItem.value expr => Expr.identNamesFuel fuel expr
+termination_by fuel _ => fuel
+
+end
+
+/-- The ANF counter of a generated hoist temporary's name (`_sol_hoist_<n>`),
+or none for any other name. -/
+def anfHoistIndex? (name : Name) : Option Nat :=
+  if name.startsWith "_sol_hoist_" then
+    (String.ofList (name.toList.drop "_sol_hoist_".length)).toNat?
+  else
+    none
+
+/-- The first ANF counter whose temporaries (`_sol_hoist_<n>` for every n at or
+above it) none of NAMES can be. -/
+def anfFreshHoistStart (names : List Name) : Nat :=
+  names.foldl
+    (fun acc name =>
+      match anfHoistIndex? name with
+      | some index => max acc (index + 1)
+      | none => acc)
+    0
+
+/-- ANF for a modifier's argument bindings: each binding's call operands are
+hoisted into temporaries, numbered on from START across the whole prefix, so a
+temporary never repeats and never shares a name with START's caller-side
+names; the bindings stay in order. A storage binding is left alone, as
+`Stmt.anfPreprocess` leaves it. Returns the statements and whether any
+temporary was introduced. -/
+def modifierPrefixHoist
+    (functions freeFunctions : List FunctionDecl) (env : TypeEnv)
+    (externalCallKindEnv : ExternalCallKindEnv) (storageNames : List Name)
+    (start : Nat) (stmts : List Stmt) : List Stmt × Bool :=
+  let step := fun (acc : Nat × List Stmt × Bool) (stmt : Stmt) =>
+    let (counter, out, hoisted) := acc
+    match stmt with
+    | Stmt.varDecl bindings (some expr) =>
+        if bindings.any (fun b => b.location == some DataLocation.storage) then
+          (counter, out ++ [stmt], hoisted)
+        else
+          let (counter', pre, expr') :=
+            Expr.anfHoist functions freeFunctions env externalCallKindEnv
+              storageNames anfHoistFuel counter expr
+          (counter', out ++ pre ++ [Stmt.varDecl bindings (some expr')],
+            hoisted || !pre.isEmpty)
+    | _ => (counter, out ++ [stmt], hoisted)
+  let (_, out, hoisted) := stmts.foldl step (start, [], false)
+  (out, hoisted)
+
 def modifierApplyToCoreWithInternalCalls? (internalFuel : Nat)
     (storageRefEnv : StorageRefEnv) (env : TypeEnv)
     (externalCallKindEnv : ExternalCallKindEnv)
@@ -9913,18 +10010,30 @@ def modifierApplyToCoreWithInternalCalls? (internalFuel : Nat)
   let body := ModifierDecl.aliasParamsInBody decl body
   let prefixStmts ← modifierParamBindingsWithArgs? decl invocation.args
   -- The arguments run in the modified function's scope, before the modifier
-  -- body: give their bindings the ABI annotation and the ANF pass the function
-  -- body and the modifier body get (below), in the function's environment, so
-  -- an argument that encodes or hashes memory
-  -- (`abi.encode(..)`, `keccak256(abi.encode(..))`) is scheduled as it is
-  -- anywhere else. The block only carries the bindings through both passes:
-  -- its statements stay siblings, in the same scope as before.
+  -- body, so their bindings get, in the function's environment, the ANF and
+  -- ABI annotation the function body and the modifier body get (below): an
+  -- argument that calls (`record(seven(), p)`), encodes or hashes memory
+  -- (`abi.encode(..)`) lowers as it does anywhere else. The bindings stay
+  -- siblings in the modifier's block, which also encloses the later arguments
+  -- and the function body, so every name they declare is fresh there:
+  -- - hoist temporaries are numbered past every `_sol_hoist_<n>` the caller's
+  --   scope or the arguments name (`anfFreshHoistStart`);
+  -- - the fixed `_sol_mod_arg<i>` and `_sol_mod_param<i>` bindings refuse a
+  --   caller scope or argument that uses the `_sol_mod_` prefix.
+  let callerNames :=
+    env.map Prod.fst ++
+      (invocation.args.map (Arg.identNamesFuel anfHoistFuel)).flatten
+  guard (!callerNames.any (fun name => name.startsWith "_sol_mod_"))
+  let (prefixStmts, hoisted) :=
+    modifierPrefixHoist functions freeFunctions env externalCallKindEnv
+      storageNames (anfFreshHoistStart callerNames) prefixStmts
+  -- As `Stmt.anfNormalizeSelf?` does after hoisting: re-resolve structs so a
+  -- struct-typed temporary's member accesses resolve.
+  let prefixBlock :=
+    if hoisted then Stmt.resolveStructs structEnv env (Stmt.block prefixStmts)
+    else Stmt.block prefixStmts
   let prefixStmts :=
-    match
-      Stmt.anfPreprocess structEnv internalFuel storageRefEnv env
-        externalCallKindEnv storageNames available functions freeFunctions
-        returnTys eventIndexedEnv defaultAnfPreprocessFuel
-        (Stmt.annotateAbi env (Stmt.block prefixStmts)) with
+    match Stmt.annotateAbi env prefixBlock with
     | Stmt.block ss => ss
     | other => [other]
   let prefixCore ←
@@ -11726,21 +11835,30 @@ def Expr.rewriteLibraryInternalCallsFuel (libraryName : Name)
           Expr.slice (rewrite base) (start.map rewrite) (stop.map rewrite)
       | Expr.call (Expr.ident name) args =>
           let args' := args.map rewriteArg
-          match
-              libraryInternalHelperCall?
-                libraryName libraryFunctions env name args' with
-          | some helper => Expr.call helper args'
-          | none => Expr.call (Expr.ident name) args'
+          -- A callee the lexical scope binds (a parameter or local, such as
+          -- a local function pointer) is that binding, which shadows the
+          -- library's function of the same name: leave the call alone.
+          match TypeEnv.lookup? env name with
+          | some _ => Expr.call (Expr.ident name) args'
+          | none =>
+            match
+                libraryInternalHelperCall?
+                  libraryName libraryFunctions env name args' with
+            | some helper => Expr.call helper args'
+            | none => Expr.call (Expr.ident name) args'
       | Expr.call fn args => Expr.call (rewrite fn) (args.map rewriteArg)
       | Expr.callWithOptions (Expr.ident name) options args =>
           let options' := options.map rewriteOption
           let args' := args.map rewriteArg
-          match
-              libraryInternalHelperCall?
-                libraryName libraryFunctions env name args' with
-          | some helper =>
-              Expr.callWithOptions helper options' args'
-          | none => Expr.callWithOptions (Expr.ident name) options' args'
+          match TypeEnv.lookup? env name with
+          | some _ => Expr.callWithOptions (Expr.ident name) options' args'
+          | none =>
+            match
+                libraryInternalHelperCall?
+                  libraryName libraryFunctions env name args' with
+            | some helper =>
+                Expr.callWithOptions helper options' args'
+            | none => Expr.callWithOptions (Expr.ident name) options' args'
       | Expr.callWithOptions fn options args =>
           Expr.callWithOptions (rewrite fn)
             (options.map rewriteOption) (args.map rewriteArg)
@@ -11876,8 +11994,10 @@ def Stmt.rewriteLibraryInternalCallsFuel (libraryName : Name)
         (Expr.rewriteLibraryInternalCallsFuel
           libraryName libraryFunctions env fuel expr)
         returns
+        -- The returns bind over the success block.
         (Stmt.rewriteLibraryInternalCallsFuel
-          libraryName libraryFunctions env fuel success)
+          libraryName libraryFunctions
+          (Parameters.extendTypeEnv "_try" env returns) fuel success)
         (clauses.map
           (CatchClause.rewriteLibraryInternalCallsFuel
             libraryName libraryFunctions env fuel))
@@ -11912,9 +12032,11 @@ def CatchClause.rewriteLibraryInternalCallsFuel (libraryName : Name)
     Nat -> CatchClause -> CatchClause
   | 0, clause => clause
   | fuel + 1, CatchClause.clause name params body =>
+      -- The clause's parameters bind over its body.
       CatchClause.clause name params
         (Stmt.rewriteLibraryInternalCallsFuel
-          libraryName libraryFunctions env fuel body)
+          libraryName libraryFunctions
+          (Parameters.extendTypeEnv "_catch" env params) fuel body)
 termination_by fuel _ => fuel
 
 end

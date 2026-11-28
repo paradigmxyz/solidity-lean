@@ -15114,6 +15114,92 @@
      }
     ]
    }
+  },
+  {
+   "name": "modifier-arg-scope",
+   "description": "Lane 278 (review of 1b5b7cb11): modifier arguments are evaluated in the modified function's scope, and the names the model declares in the modifier's block must not capture a caller parameter. Hoist temporaries for the argument bindings are numbered past every _sol_hoist_<n> the caller's scope or the arguments name; a caller scope or argument that uses the _sol_mod_ prefix of the fixed argument bindings is refused. Forge: PrefixScopeProbe.run(5) leaves 75 (an ANF temporary numbered from 0 would make it 77), PrefixTwoHoists.run(5, 4) leaves 7575, ModArgNameClash.run(5) leaves 15. Lean matches the first two and refuses ModArgNameClash (the parent 97e776c0b computed 11 there).",
+   "forge": {
+    "root": "tests/forge-harness/modifier-arg-scope",
+    "match_contract": "ModifierArgScopeForgeTest",
+    "match_test": "test*",
+    "quiet": true
+   },
+   "solc_import": {
+    "source": "tests/forge-harness/modifier-arg-scope/src/ModifierArgScope.sol",
+    "contract": "PrefixScopeProbe",
+    "namespace": "SolidCore.Solidity.SolcAstImport.ModifierArgScope"
+   },
+   "lean": {
+    "imports": [
+     "SolidCore.Solidity.Checked",
+     "SolidCore.Witness.Checked"
+    ],
+    "evals": [
+     {
+      "label": "importedContractAccepted",
+      "expr": "SolidCore.Solidity.SolcAstImport.ModifierArgScope.importedContractAccepted",
+      "expect": "true"
+     },
+     {
+      "label": "hoistNamedParameter",
+      "expr": "(match SolidCore.Solidity.TypeCheck.CheckedInput.callContract 64 SolidCore.Solidity.SolcAstImport.ModifierArgScope.importedSourceUnit \"PrefixScopeProbe\" (SolidCore.Solidity.Source.CallTarget.name \"run\") SolidCore.Solidity.Source.State.empty [SolidCore.Solidity.Source.Value.word 5] with\n  | Except.ok (SolidCore.Solidity.Source.CallResult.returned state _) =>\n      SolidCore.Solidity.Source.wordEq (state.loadSlot 0) 75\n  | _ => false)",
+      "expect": "true"
+     },
+     {
+      "label": "twoHoistsNamedParameters",
+      "expr": "(match SolidCore.Solidity.TypeCheck.CheckedInput.callContract 64 SolidCore.Solidity.SolcAstImport.ModifierArgScope.importedSourceUnit \"PrefixTwoHoists\" (SolidCore.Solidity.Source.CallTarget.name \"run\") SolidCore.Solidity.Source.State.empty [SolidCore.Solidity.Source.Value.word 5, SolidCore.Solidity.Source.Value.word 4] with\n  | Except.ok (SolidCore.Solidity.Source.CallResult.returned state _) =>\n      SolidCore.Solidity.Source.wordEq (state.loadSlot 0) 7575\n  | _ => false)",
+      "expect": "true"
+     },
+     {
+      "label": "modArgNamedParameterFailsClosed",
+      "expr": "(match SolidCore.Solidity.TypeCheck.CheckedInput.contract SolidCore.Solidity.SolcAstImport.ModifierArgScope.importedSourceUnit \"ModArgNameClash\" with\n  | Except.error _ => true\n  | Except.ok _ => false)",
+      "expect": "true"
+     }
+    ]
+   }
+  },
+  {
+   "name": "library-local-callee",
+   "description": "Lane 278 (review of 1b5b7cb11): the rewrite of library code's unqualified calls to the library's helpers resolves the callee by scope: a callee a parameter or local binds (here a local function pointer named update, set to chosen) is left alone, in a library modifier body and in a library function body alike, instead of being redirected to the private library function update. Forge: both paths write 2. Lean: the rewritten modifier and helper bodies still call the local update, not the library helper; the contract itself still does not translate (local function pointers in inlined library code), so the model fails closed rather than computing 1.",
+   "forge": {
+    "root": "tests/forge-harness/library-local-callee",
+    "match_contract": "LibraryLocalCalleeForgeTest",
+    "match_test": "test*",
+    "quiet": true
+   },
+   "solc_import": {
+    "source": "tests/forge-harness/library-local-callee/src/LibraryLocalCallee.sol",
+    "contract": "LibraryLocalCallee",
+    "namespace": "SolidCore.Solidity.SolcAstImport.LibraryLocalCallee"
+   },
+   "lean": {
+    "imports": [
+     "SolidCore.Solidity.Checked",
+     "SolidCore.Witness.Checked"
+    ],
+    "evals": [
+     {
+      "label": "importedContractAccepted",
+      "expr": "SolidCore.Solidity.SolcAstImport.LibraryLocalCallee.importedContractAccepted",
+      "expect": "true"
+     },
+     {
+      "label": "modifierKeepsLocalCallee",
+      "expr": "(let h := SolidCore.Solidity.Executable.libraryHelperNameForIndex \"LocalCalleeLib\" \"update\" 0\n  let r := ((SolidCore.Solidity.Executable.ContractDecls.libraryModifiers SolidCore.Solidity.SolcAstImport.LibraryLocalCallee.importedContracts).filter (fun m => m.name == \"applyUpdate\")).map (fun m => reprStr m.body)\n  r.length > 0 && r.all (fun s => (s.splitOn h).length == 1 && (s.splitOn \"Expr.ident \\\"update\\\"\").length > 1))",
+      "expect": "true"
+     },
+     {
+      "label": "helperKeepsLocalCallee",
+      "expr": "(let h := SolidCore.Solidity.Executable.libraryHelperNameForIndex \"LocalCalleeLib\" \"update\" 0\n  let r := ((SolidCore.Solidity.Executable.ContractDecl.libraryHelperFunctions [] SolidCore.Solidity.SolcAstImport.LibraryLocalCallee.importedContracts).filter (fun f => f.name == some (SolidCore.Solidity.Executable.libraryHelperNameForIndex \"LocalCalleeLib\" \"applyInBody\" 0))).map (fun f => reprStr f.body)\n  r.length > 0 && r.all (fun s => (s.splitOn h).length == 1 && (s.splitOn \"Expr.ident \\\"update\\\"\").length > 1))",
+      "expect": "true"
+     },
+     {
+      "label": "contractFailsClosed",
+      "expr": "(match SolidCore.Solidity.TypeCheck.CheckedInput.contract SolidCore.Solidity.SolcAstImport.LibraryLocalCallee.importedSourceUnit \"LibraryLocalCallee\" with\n  | Except.error _ => true\n  | Except.ok _ => false)",
+      "expect": "true"
+     }
+    ]
+   }
   }
  ]
 }
