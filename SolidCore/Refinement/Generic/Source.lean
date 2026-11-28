@@ -2882,6 +2882,78 @@ theorem eval_encTupHash {ρ : Val} {fields : List StorageField} {ctx : Context} 
     EvmCompiler.Simulation.Interaction.pure]
   exact (Nat.mod_eq_of_lt (by simpa [solHash, storageWordBytes, wordBytes] using solHash_lt (w.eval ρ) (v.eval ρ))).symm
 
+/-! ## The hash of one word -/
+
+theorem beBytes_eq : ∀ (n v : Nat), beBytes n v = wordToBytesBE n v
+  | 0, _ => rfl
+  | n + 1, v => by
+    simp only [beBytes, wordToBytesBE, beBytes_eq n (v / 256)]
+    rfl
+
+/-- SolidCore's Keccak-256 of the 32 bytes of a word is `hashWord` of it. -/
+theorem keccakWord_hashWord (a : Nat) : keccakWord (storageWordBytes a) = hashWord a % wordSize := by
+  simp only [keccakWord, storageWordBytes, hashWord, ← beBytes_eq, bytesToWordBE,
+    SolidCore.Solidity.Shared.norm, modulus_eq]
+  rfl
+
+/-- The ABI encoding of a memory array of one `uint256` word is its 32 bytes. -/
+theorem encode_arr1 (a : Nat) :
+    abiEncodeValues? [.fixedArray 1 .uint256] [.fixedArray [.word a]] = some (storageWordBytes a) := by
+  simp [abiEncodeValues?, Ty.listAbiHeadWords?, Ty.abiHeadWords?, abiEncodeValuesAux?, Ty.isDynamicAbi,
+    Ty.staticAbiHeadWords?, abiEncodeStaticValue?, abiEncodeStaticValueList?, abiStaticBytes?,
+    storageWordBytes]
+
+/-- `keccak256(abi.encode(a))` of a memory array `a` of one word, a `bytes32`: the hash of the
+array's word, read when the encoder runs (`WExpr.hash1`). -/
+def encHash1? (S : SymState) : Expr → Option WExpr
+  | .keccak256 (.encode .plain none [] [.fixedArray 1 .uint256] [.var p]) => do
+    let id ← S.mref? p
+    let ws ← S.mem.lookup id
+    if ws.length = 1 then some (.hash1 (ws.headD (.lit 0))) else none
+  | _ => none
+
+theorem encHash1?_spec {S : SymState} {e : Expr} {h : WExpr} (he : encHash1? S e = some h) :
+    ∃ p id w, e = .keccak256 (.encode .plain none [] [.fixedArray 1 .uint256] [.var p]) ∧
+      S.mref? p = some id ∧ S.mem.lookup id = some [w] ∧ h = .hash1 w := by
+  unfold encHash1? at he
+  split at he
+  · rename_i p
+    simp only [Option.bind_eq_bind, Option.bind_eq_some_iff] at he
+    obtain ⟨id, hid, ws, hws, he⟩ := he
+    split at he
+    · rename_i hl
+      rcases ws with _ | ⟨w, _ | ⟨_, _⟩⟩
+      · simp at hl
+      · simp only [Option.some.injEq, List.headD_cons] at he
+        exact ⟨p, id, w, rfl, hid, hws, he.symm⟩
+      · simp at hl
+    · simp at he
+  · simp at he
+
+/-- SolidCore evaluates `keccak256(abi.encode(a))` of `encHash1?` to the `bytes32` of the hash of
+the array's word. -/
+theorem eval_encHash1 {ρ : Val} {fields : List StorageField} {ctx : Context} {rt : Runtime}
+    {S : SymState} (hrel : ExprRel ρ fields ctx rt S) {e : Expr} {h : WExpr}
+    (he : encHash1? S e = some h) {fuel : Nat} (hf : Expr.orderFuel e < fuel) :
+    Expr.evalFuel fuel ctx rt e = .done (.ok (.fixedBytes 32 (h.eval ρ), rt)) := by
+  obtain ⟨p, id, w, rfl, hid, hws, rfl⟩ := encHash1?_spec he
+  have hl := hrel.mrefs p id hid
+  have hm := hrel.mem id [w] hws
+  have hbase : rt.lookupStorageBase? p = none := by
+    simp [Runtime.lookupStorageBase?, hl]
+  obtain ⟨n, rfl⟩ : ∃ n, fuel = n + 4 :=
+    ⟨fuel - 4, by simp [Expr.orderFuel, Expr.listEvalFuel] at hf; omega⟩
+  simp only [Expr.evalFuel, Expr.evalListFuel]
+  simp only [hbase, hl, Runtime.derefMemoryValue, Runtime.loadMemory?] at hm ⊢
+  simp only [hm, liftM, monadLift, MonadLift.monadLift, SolI.ofExcept, pure,
+    EvmCompiler.Simulation.Interaction.pure, bind, EvmCompiler.Simulation.Interaction.bind]
+  simp only [memArr, List.map_cons, List.map_nil]
+  simp [Runtime.materializeForValueUseList, Runtime.materializeForValueUse,
+    Runtime.materializeForValueUseFuel, Runtime.materializeForValueUseListFuel, encode_arr1,
+    Value.asBytes?, WExpr.eval, Except.bind, bind]
+  refine ⟨rfl, ?_⟩
+  rw [storageWordBytes, normByte_wordToBytesBE, ← storageWordBytes, keccakWord_hashWord]
+
 /-! ## Hashes of byte strings and of a `bytes32` and a word -/
 
 /-- An argument of a two-word `abi.encode` of the fragment as its word: a `uint256` expression with
@@ -2988,6 +3060,9 @@ def eraseB32 (fields : List StorageField) (S : SymState) (e : Expr) : Option WEx
     match encHash? fields S e with
     | some v => some v
     | none =>
+      match encHash1? S e with
+      | some v => some v
+      | none =>
       match encTupHash? fields S e with
       | some v => some v
       | none => encHashW? fields S e
@@ -3004,6 +3079,10 @@ theorem eraseB32_keccak {fields : List StorageField} {S : SymState} {e : Expr} {
       obtain ⟨p, y, id, w, v, rfl, -⟩ := encHash?_spec hv
       exact ⟨_, rfl⟩
     · split at he
+      · rename_i v hv
+        obtain ⟨p, id, w, rfl, -⟩ := encHash1?_spec hv
+        exact ⟨_, rfl⟩
+      split at he
       · rename_i v hv
         obtain ⟨p, y, id, w, k, v, rfl, -⟩ := encTupHash?_spec hv
         exact ⟨_, rfl⟩
@@ -3029,6 +3108,11 @@ theorem eval_eraseB32 {ρ : Val} {fields : List StorageField} {ctx : Context} {r
       subst he
       exact eval_encHash hrel hv hf
     · split at he
+      · rename_i v hv
+        simp only [Option.some.injEq] at he
+        subst he
+        exact eval_encHash1 hrel hv hf
+      split at he
       · rename_i v hv
         simp only [Option.some.injEq] at he
         subst he

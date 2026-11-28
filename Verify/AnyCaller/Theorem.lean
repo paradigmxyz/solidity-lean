@@ -58,6 +58,7 @@ theorem fromOk_of_okAt {a : Nat} (ha : a < 2 ^ 160) {o : Machine.Oracle}
     (h : AssembleLoop.OracleOkAt a o) : FromOk a o where
   caller := by rw [h.1]; exact Assemble.address_toNat ha
   hash := fun x y _ _ => by rw [h.2]; exact Keccak.ethKeccak_twoWords x y
+  hash1 := fun x _ => by rw [h.2]; exact Keccak.ethKeccak_oneWord x
 
 /-- **A caller of 160 bits or more fails closed**: no oracle has it as its caller, so no stage, and
 no statement, is about it. -/

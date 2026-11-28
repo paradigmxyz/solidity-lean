@@ -35,7 +35,8 @@ open SolidCore.Refinement.Solar SolidCore.Solidity
 /-- An oracle whose caller and Keccak-256 are EthLib's is one every generic source stage takes. -/
 theorem sourceEnvOk_of {o : Machine.Oracle} (h : Assemble.OracleOk o) : Generic.SourceEnvOk o :=
   ⟨by unfold Generic.CallerOk; rw [h.1]; exact callerAddress_word,
-    fun a b _ _ => by rw [h.2]; exact Keccak.ethKeccak_twoWords a b⟩
+    fun a b _ _ => by rw [h.2]; exact Keccak.ethKeccak_twoWords a b,
+    fun a _ => by rw [h.2]; exact Keccak.ethKeccak_oneWord a⟩
 
 /-- **The functional shape through the context checker.** -/
 theorem functional_ctx {fuel mirFuel : Nat} {c : TypeCheck.CheckedContract} {d : Source.State}

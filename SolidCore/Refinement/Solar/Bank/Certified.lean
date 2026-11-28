@@ -66,7 +66,8 @@ theorem callerOk_of (o : SolarTV.Machine.Oracle) (ho : Assemble.OracleOk o) : Ge
 SolidCore's Keccak-256 agree on two words. -/
 theorem sourceEnvOk_of (o : SolarTV.Machine.Oracle) (ho : Assemble.OracleOk o)
     (hk : EthKeccakAgree) : Generic.SourceEnvOk o :=
-  ⟨callerOk_of o ho, fun a b ha hb => by rw [ho.2]; exact hk a b ha hb⟩
+  ⟨callerOk_of o ho, fun a b ha hb => by rw [ho.2]; exact hk a b ha hb,
+    fun a _ => by rw [ho.2]; exact Keccak.ethKeccak_oneWord a⟩
 
 /-- **Bank from SolidCore to solar's bytecode**: every result SolidCore's `Bank` gives on a
 call of `deposit`, `depositFor` and `balanceOf` on any argument words, no value, from any storage, the bytecode gives under

@@ -128,7 +128,8 @@ theorem callerAddress_word :
 /-- It is an oracle every generic source stage takes, whatever its environment flags. -/
 theorem oracle_sourceEnvOk : Generic.SourceEnvOk oracle :=
   ⟨by unfold Generic.CallerOk; rw [oracle_ok.1.1]; exact callerAddress_word,
-    fun a b _ _ => by rw [oracle_ok.1.2]; exact Keccak.ethKeccak_twoWords a b⟩
+    fun a b _ _ => by rw [oracle_ok.1.2]; exact Keccak.ethKeccak_twoWords a b,
+    fun a _ => by rw [oracle_ok.1.2]; exact Keccak.ethKeccak_oneWord a⟩
 
 /-! ## The composition -/
 

@@ -200,6 +200,11 @@ def symEffect (ev : EnvFlags) (cv : SV) (n : Nat) : Effect → List SV → SStat
       match memWord st.mem (off % wordSize), memWord st.mem (off % wordSize + 32) with
       | some a, some b => some (some (.w (.hash a b)), st)
       | _, _ => none
+    -- 32 bytes at a constant offset whose memory holds a word: the hash of the word
+    else if ev.hash = true ∧ size % wordSize = 32 then
+      match memWord st.mem (off % wordSize) with
+      | some a => some (some (.w (.hash1 a)), st)
+      | none => none
     else none
   | .log k, .w (.lit off) :: .w (.lit size) :: topics, st =>
     if topics.length = k then

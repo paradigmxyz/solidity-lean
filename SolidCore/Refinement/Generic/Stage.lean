@@ -134,28 +134,37 @@ hash of the same bytes. -/
 def HashOk (o : Oracle) : Prop :=
   ∀ a b, a < 2 ^ 256 → b < 2 ^ 256 → (o.keccak (wordBytes a ++ wordBytes b)).toNat = solHash a b % 2 ^ 256
 
-/-- What the stages with the environment flag ask of the oracle: `CallerOk` and `HashOk`. -/
+/-- The oracle's Keccak-256 of the 32 bytes of a word is `hashWord` of it, SolidCore's hash of the
+same bytes. -/
+def Hash1Ok (o : Oracle) : Prop :=
+  ∀ a, a < 2 ^ 256 → (o.keccak (wordBytes a)).toNat = hashWord a % 2 ^ 256
+
+/-- What the stages with the environment flag ask of the oracle: `CallerOk`, `HashOk` and
+`Hash1Ok`. -/
 structure SourceEnvOk (o : Oracle) : Prop where
   caller : CallerOk o
   hash : HashOk o
+  hash1 : Hash1Ok o
 
 /-- What the flags `env` ask of the oracle: SolidCore's caller when they read the caller, and
 SolidCore's hash of two words when they hash. -/
 structure SourceAsk (env : EnvFlags) (o : Oracle) : Prop where
   caller : env.caller = true → CallerOk o
   hash : env.hash = true → HashOk o
+  hash1 : env.hash = true → Hash1Ok o
 
 /-- The flags off ask nothing. -/
 theorem SourceAsk.off {o : Oracle} : SourceAsk .off o :=
-  ⟨fun h => by simp [EnvFlags.off] at h, fun h => by simp [EnvFlags.off] at h⟩
+  ⟨fun h => by simp [EnvFlags.off] at h, fun h => by simp [EnvFlags.off] at h,
+    fun h => by simp [EnvFlags.off] at h⟩
 
 /-- An oracle `SourceEnvOk` describes gives every flag what it asks. -/
 theorem SourceEnvOk.ask {o : Oracle} (h : SourceEnvOk o) {env : EnvFlags} : SourceAsk env o :=
-  ⟨fun _ => h.caller, fun _ => h.hash⟩
+  ⟨fun _ => h.caller, fun _ => h.hash, fun _ => h.hash1⟩
 
 /-- An oracle with SolidCore's caller gives the caller-only flags what they ask. -/
 theorem CallerOk.ask {o : Oracle} (h : CallerOk o) : SourceAsk .callerOnly o :=
-  ⟨fun _ => h, fun h => by simp [EnvFlags.callerOnly] at h⟩
+  ⟨fun _ => h, fun h => by simp [EnvFlags.callerOnly] at h, fun h => by simp [EnvFlags.callerOnly] at h⟩
 
 /-- What the flags ask of the oracle, for the symbolic run on a call whose hash is `solHash`. -/
 theorem SourceAsk.envAsk {env : EnvFlags} {o : Oracle} (h : SourceAsk env o) (args : List Nat)
@@ -163,7 +172,8 @@ theorem SourceAsk.envAsk {env : EnvFlags} {o : Oracle} (h : SourceAsk env o) (ar
   ⟨fun hc => by
     have := h.caller hc
     unfold CallerOk at this
-    unfold EnvFlags.callerExpr; split <;> simp [WExpr.eval, this, callerWord] <;> rfl, h.hash⟩
+    unfold EnvFlags.callerExpr; split <;> simp [WExpr.eval, this, callerWord] <;> rfl, h.hash,
+    h.hash1⟩
 
 /-! ## The check and the stage -/
 

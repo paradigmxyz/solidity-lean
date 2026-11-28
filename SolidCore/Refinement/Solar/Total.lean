@@ -43,7 +43,7 @@ def ethOracle : SolarTV.Machine.Oracle :=
 words is SolidCore's slot hash. So the source stages' oracle hypothesis is satisfiable. -/
 theorem ethOracle_sourceEnvOk : Generic.SourceEnvOk ethOracle :=
   ⟨by unfold Generic.CallerOk; decide +kernel,
-    fun a b _ _ => Keccak.ethKeccak_twoWords a b⟩
+    fun a b _ _ => Keccak.ethKeccak_twoWords a b, fun a _ => Keccak.ethKeccak_oneWord a⟩
 
 theorem sourceEnvOk_exists : ∃ o, Generic.SourceEnvOk o := ⟨ethOracle, ethOracle_sourceEnvOk⟩
 

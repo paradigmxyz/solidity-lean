@@ -256,13 +256,14 @@ words is SolidCore's slot hash (`HashOk`). -/
 structure FromOk (a : Nat) (o : Oracle) : Prop where
   caller : (o.caller.setWidth 256).toNat = a
   hash : HashOk o
+  hash1 : Hash1Ok o
 
 theorem FromOk.envAsk {a : Nat} {o : Oracle} (h : FromOk a o) (ha : a < 2 ^ 160) (args : List Nat)
     (store : Nat → Nat) : EnvAsk .allSym o ⟨args, store, solHash, a⟩ :=
   ⟨fun _ => by
     have : a < wordSize := Nat.lt_of_lt_of_le ha (by decide)
     simp [EnvFlags.callerExpr, EnvFlags.allSym, WExpr.eval, h.caller, Nat.mod_eq_of_lt this],
-   fun _ => h.hash⟩
+   fun _ => h.hash, fun _ => h.hash1⟩
 
 /-- The call facts do not read the caller. -/
 theorem callFactsFrom (sel : Nat) (hsel : sel < 2 ^ 32) (args : List Nat)

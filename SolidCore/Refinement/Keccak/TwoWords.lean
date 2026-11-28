@@ -1,4 +1,5 @@
 import SolidCore.Refinement.Keccak.Agree
+import SolidCore.Refinement.Keccak.Agree32
 import SolidCore.Refinement.Generic.Event
 import SolidCore.Refinement.Generic.MirRun
 import EthLib.Execution.Evm.Instructions.Keccak
@@ -49,5 +50,26 @@ theorem ethKeccak_twoWords (a b : Nat) :
   exact fromBeBytes_toNat _
 
 #print axioms ethKeccak_twoWords
+
+/-- The bytes of a word, as EthLib's memory holds them, are SolidCore's storage bytes. -/
+theorem oneWord_bytes (a : Nat) :
+    ((Generic.wordBytes a).map UInt8.ofBitVec).map UInt8.toNat = storageWordBytes a := by
+  have h (v : BitVec 8) : (UInt8.ofBitVec v).toNat = v.toNat := rfl
+  simp [Generic.wordBytes, storageWordBytes, Generic.evWordToBytesBE_eq, wordBytes, Function.comp_def, h]
+
+/-- **EthLib's Keccak-256 of the 32 bytes of a word is SolidCore's hash of one word**
+(`Generic.hashWord`). -/
+theorem ethKeccak_oneWord (a : Nat) :
+    (EthLib.Execution.Evm.keccak ⟨((Generic.wordBytes a).map UInt8.ofBitVec).toArray⟩).toNat =
+      Generic.hashWord a % 2 ^ 256 := by
+  have hlen : ((Generic.wordBytes a).map UInt8.ofBitVec).length = 32 := by
+    simp [Generic.wordBytes]
+  rw [show Generic.hashWord a % 2 ^ 256 = keccakWord (storageWordBytes a) from
+      (Generic.keccakWord_hashWord a).symm, keccakWord, ← oneWord_bytes,
+    show Keccak.keccak256Bytes = EvmYul.SpongeHash.Keccak256.keccak256Bytes from rfl, keccak256_32 _ hlen,
+    bytesToWordBE_map, EthLib.Execution.Evm.keccak]
+  exact fromBeBytes_toNat _
+
+#print axioms ethKeccak_oneWord
 
 end SolidCore.Refinement.Keccak
