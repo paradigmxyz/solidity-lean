@@ -1540,7 +1540,8 @@ YUL_BUILTINS = {
     "eq": "eq", "iszero": "iszero", "and": "and", "or": "or", "xor": "xor", "not": "not",
     "shl": "shl", "shr": "shr", "byte": "byte", "sload": "sload", "sstore": "sstore",
     "mload": "mload", "mstore": "mstore", "keccak256": "keccak256",
-    "calldataload": "calldataload", "caller": "caller",
+    "calldataload": "calldataload", "caller": "caller", "sdiv": "sdiv", "smod": "smod",
+    "slt": "slt", "sgt": "sgt", "sar": "sar", "signextend": "signextend",
 }
 YUL_STATEMENT_NAMES = {
     "YulFunctionDefinition": "a Yul function definition",

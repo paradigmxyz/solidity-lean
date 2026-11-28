@@ -9,7 +9,7 @@ AST, `Source.Stmt.yul` in the core; the core's semantics is `Source.Yul.execList
 * the Solidity names the block reads and writes, by their index in the block's reference list
   (`ext i`, solc's `externalReferences`): a local, a constant, or a state variable's or storage
   pointer's slot (`x.slot`), which the lowering turns into a core expression each;
-* the builtins of `Op`: the word operations, `sload`/`sstore` on the contract's storage,
+* the builtins of `Op`: the word operations (signed ones included), `sload`/`sstore` on the contract's storage,
   `mload`/`mstore`/`keccak256` on the 64 bytes of scratch memory (`0x00` to `0x3f`) the block
   wrote itself, `calldataload` and `caller`;
 * `if`, `switch`, `for` with `break` and `continue`, and nested blocks.
@@ -27,6 +27,7 @@ namespace Yul
 inductive Op where
   | add | sub | mul | div | mod | lt | gt | eq | iszero | and | or | xor | not | shl | shr | byte
   | sload | sstore | mload | mstore | keccak256 | calldataload | caller
+  | sdiv | smod | slt | sgt | sar | signextend
   deriving DecidableEq, Repr, Inhabited
 
 /-- The builtin's Yul name. -/
@@ -36,7 +37,8 @@ def Op.name : Op → String
   | .or => "or" | .xor => "xor" | .not => "not" | .shl => "shl" | .shr => "shr"
   | .byte => "byte" | .sload => "sload" | .sstore => "sstore" | .mload => "mload"
   | .mstore => "mstore" | .keccak256 => "keccak256" | .calldataload => "calldataload"
-  | .caller => "caller"
+  | .caller => "caller" | .sdiv => "sdiv" | .smod => "smod" | .slt => "slt" | .sgt => "sgt"
+  | .sar => "sar" | .signextend => "signextend"
 
 /-- The number of arguments the builtin takes. -/
 def Op.arity : Op → Nat

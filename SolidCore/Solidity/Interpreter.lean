@@ -8839,7 +8839,9 @@ def yulOp1 : YOp → Word → Word
   | _, _ => 0
 
 /-- A binary word operation of the fragment, on words below `2 ^ 256`, as the EVM computes
-it: `shl s v`, `shr s v` and `byte i v` take the shift or the byte index first. -/
+it: `shl s v`, `shr s v`, `sar s v`, `byte i v` and `signextend b v` take the shift or the byte
+index first; the signed ones are the shared EVM words' (`Shared.sdivWord` and the rest, EvmYul's
+`UInt256` operations). -/
 def yulOp2 : YOp → Word → Word → Word
   | .add, a, b => (a + b) % wordModulus
   | .sub, a, b => (a + (wordModulus - b)) % wordModulus
@@ -8855,12 +8857,18 @@ def yulOp2 : YOp → Word → Word → Word
   | .shl, a, b => if a < 256 then b * 2 ^ a % wordModulus else 0
   | .shr, a, b => if a < 256 then b / 2 ^ a else 0
   | .byte, a, b => if a < 32 then b / 256 ^ (31 - a) % 256 else 0
+  | .sdiv, a, b => SolidCore.Solidity.Shared.sdivWord a b
+  | .smod, a, b => SolidCore.Solidity.Shared.smodWord a b
+  | .slt, a, b => SolidCore.Solidity.Shared.sltWord a b
+  | .sgt, a, b => SolidCore.Solidity.Shared.sgtWord a b
+  | .sar, a, b => SolidCore.Solidity.Shared.sarWord a b
+  | .signextend, a, b => SolidCore.Solidity.Shared.signextendWord a b
   | _, _, _ => 0
 
 /-- Whether `op` is one of `yulOp2`'s word operations. -/
 def yulBinary : YOp → Bool
   | .add | .sub | .mul | .div | .mod | .lt | .gt | .eq | .and | .or | .xor | .shl | .shr
-  | .byte => true
+  | .byte | .sdiv | .smod | .slt | .sgt | .sar | .signextend => true
   | _ => false
 
 /-- The 32 bytes of calldata from `offset`, zero past its end (`CALLDATALOAD`). -/
