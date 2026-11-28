@@ -126,6 +126,10 @@ theorem eraseStmt_mono (E : EraseEnv) : ∀ (n m : Nat), n ≤ m →
       simp only [Option.bind_eq_bind, Option.bind_eq_some_iff] at h ⊢
       obtain ⟨b0, h0, hb⟩ := h
       exact ⟨b0, ih _ _ _ h0, hb⟩
+    case h_21 =>
+      simp only [Option.map_eq_some_iff] at h ⊢
+      obtain ⟨S', hS', rfl⟩ := h
+      exact ⟨S', eraseYul_mono (by omega) hS', rfl⟩
     -- An `unchecked` block: its erasure needs fuel 2 and does not recurse.
     all_goals
       split at h
