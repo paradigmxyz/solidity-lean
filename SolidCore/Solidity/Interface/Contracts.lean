@@ -602,7 +602,23 @@ def ContractDecls.libraryModifiers (contracts : List ContractDecl) :
   concatMapList
     (fun decl =>
       if ContractDecl.isLibrary decl then
-        ContractDecl.directModifiersStamped decl
+        -- A library modifier's body is library code: an unqualified internal
+        -- call in it names the library's own function, as in the library's
+        -- function bodies (`FunctionDecl.asLibraryHelper?`). Rewrite those
+        -- calls to the library's helpers, with the same function list
+        -- `ContractDecl.libraryHelperFunctions` numbers the helpers by, before
+        -- the modifier is expanded into a calling contract where the bare name
+        -- resolves to nothing (or to the contract's own function).
+        let functions := ContractDecl.directOrdinaryFunctions decl
+        let usingDecls := ContractDecl.directUsingDecls decl
+        let usingFunctionScope :=
+          concatMapList ContractDecl.directOrdinaryFunctions contracts
+        let functions :=
+          functions.map
+            (FunctionDecl.expandUsingSurface
+              contracts usingFunctionScope usingDecls [] (some decl.name))
+        (ContractDecl.directModifiersStamped decl).map
+          (ModifierDecl.rewriteLibraryInternalCalls decl.name functions)
       else
         [])
     contracts

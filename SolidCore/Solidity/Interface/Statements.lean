@@ -9912,6 +9912,21 @@ def modifierApplyToCoreWithInternalCalls? (internalFuel : Nat)
   let body ← decl.body
   let body := ModifierDecl.aliasParamsInBody decl body
   let prefixStmts ← modifierParamBindingsWithArgs? decl invocation.args
+  -- The arguments run in the modified function's scope, before the modifier
+  -- body: give their bindings the ABI annotation and the ANF pass the function
+  -- body and the modifier body get (below), in the function's environment, so
+  -- an argument that encodes or hashes memory
+  -- (`abi.encode(..)`, `keccak256(abi.encode(..))`) is scheduled as it is
+  -- anywhere else. The block only carries the bindings through both passes:
+  -- its statements stay siblings, in the same scope as before.
+  let prefixStmts :=
+    match
+      Stmt.anfPreprocess structEnv internalFuel storageRefEnv env
+        externalCallKindEnv storageNames available functions freeFunctions
+        returnTys eventIndexedEnv defaultAnfPreprocessFuel
+        (Stmt.annotateAbi env (Stmt.block prefixStmts)) with
+    | Stmt.block ss => ss
+    | other => [other]
   let prefixCore ←
     Stmt.listToCoreWithInternalCallsWithRefs?
       internalFuel storageRefEnv env externalCallKindEnv storageNames available functions
@@ -11908,6 +11923,18 @@ def FunctionDecl.rewriteLibraryInternalCalls
     (libraryName : Name) (libraryFunctions : List FunctionDecl)
     (decl : FunctionDecl) : FunctionDecl :=
   let env := FunctionDecl.typeEnv [] decl
+  { decl with
+    body := decl.body.map
+      (Stmt.rewriteLibraryInternalCallsFuel
+        libraryName libraryFunctions env defaultExpandUsingFuel) }
+
+/-- `FunctionDecl.rewriteLibraryInternalCalls` for a library's modifier: the
+body's unqualified calls of the library's functions go to their helpers, with
+the modifier's parameters typing the arguments for overload selection. -/
+def ModifierDecl.rewriteLibraryInternalCalls
+    (libraryName : Name) (libraryFunctions : List FunctionDecl)
+    (decl : SourceModifierDecl) : SourceModifierDecl :=
+  let env := Parameters.extendTypeEnv "_mod" [] decl.params
   { decl with
     body := decl.body.map
       (Stmt.rewriteLibraryInternalCallsFuel

@@ -14975,6 +14975,87 @@
      }
     ]
    }
+  },
+  {
+   "name": "library-modifier-scope",
+   "description": "Lane 278: a library modifier's body is library code, so its unqualified calls (LmsSteps._bump, LmsSteps._check) name the library's own private functions wherever the modified library function is inlined, and the calling contract's same-named modifier (LibraryModifierScope.touch, taking a word) does not capture the library's. Before the fix the checked contract was refused (the inlined modifier's calls resolved to nothing). Forge: stepped(5) leaves out == 6006 (touch bumped a[0] before the body read it), guarded(3) leaves out == 4, guarded(7) reverts 'seven'. Lean imports the same source and must match.",
+   "forge": {
+    "root": "tests/forge-harness/library-modifier-scope",
+    "match_contract": "LibraryModifierScopeForgeTest",
+    "match_test": "test*",
+    "quiet": true
+   },
+   "solc_import": {
+    "source": "tests/forge-harness/library-modifier-scope/src/LibraryModifierScope.sol",
+    "contract": "LibraryModifierScope",
+    "namespace": "SolidCore.Solidity.SolcAstImport.LibraryModifierScope"
+   },
+   "lean": {
+    "imports": [
+     "SolidCore.Solidity.Checked",
+     "SolidCore.Witness.Checked"
+    ],
+    "evals": [
+     {
+      "label": "importedContractAccepted",
+      "expr": "SolidCore.Solidity.SolcAstImport.LibraryModifierScope.importedContractAccepted",
+      "expect": "true"
+     },
+     {
+      "label": "steppedBumpsBeforeBody",
+      "expr": "(match SolidCore.Solidity.TypeCheck.CheckedInput.callContract 64 SolidCore.Solidity.SolcAstImport.LibraryModifierScope.importedSourceUnit \"LibraryModifierScope\" (SolidCore.Solidity.Source.CallTarget.name \"stepped\") SolidCore.Solidity.Source.State.empty [SolidCore.Solidity.Source.Value.word 5] with\n  | Except.ok (SolidCore.Solidity.Source.CallResult.returned state _) =>\n      SolidCore.Solidity.Source.wordEq (state.loadSlot 0) 6006\n  | _ => false)",
+      "expect": "true"
+     },
+     {
+      "label": "guardedRunsLibraryCheck",
+      "expr": "(match SolidCore.Solidity.TypeCheck.CheckedInput.callContract 64 SolidCore.Solidity.SolcAstImport.LibraryModifierScope.importedSourceUnit \"LibraryModifierScope\" (SolidCore.Solidity.Source.CallTarget.name \"guarded\") SolidCore.Solidity.Source.State.empty [SolidCore.Solidity.Source.Value.word 3] with\n  | Except.ok (SolidCore.Solidity.Source.CallResult.returned state _) =>\n      SolidCore.Solidity.Source.wordEq (state.loadSlot 0) 4\n  | _ => false)",
+      "expect": "true"
+     },
+     {
+      "label": "guardedSevenReverts",
+      "expr": "(match SolidCore.Solidity.TypeCheck.CheckedInput.callContract 64 SolidCore.Solidity.SolcAstImport.LibraryModifierScope.importedSourceUnit \"LibraryModifierScope\" (SolidCore.Solidity.Source.CallTarget.name \"guarded\") SolidCore.Solidity.Source.State.empty [SolidCore.Solidity.Source.Value.word 7] with\n  | Except.ok (SolidCore.Solidity.Source.CallResult.reverted _ _) => true\n  | _ => false)",
+      "expect": "true"
+     }
+    ]
+   }
+  },
+  {
+   "name": "modifier-arg-alloc",
+   "description": "Lane 278: modifier arguments that allocate or hash memory (abi.encode(x, x), keccak256(abi.encode(x))) are evaluated in the modified function's scope, with the ANF pass every other expression gets, before the modifier body. Before the fix the checked contract was refused (the argument bindings skipped that pass). Forge: f(5) leaves seen == 69 (64 encoded bytes, then the body adds 5), g(5) leaves h == keccak256(abi.encode(5)). Lean imports the same source and must match.",
+   "forge": {
+    "root": "tests/forge-harness/modifier-arg-alloc",
+    "match_contract": "ModifierArgAllocForgeTest",
+    "match_test": "test*",
+    "quiet": true
+   },
+   "solc_import": {
+    "source": "tests/forge-harness/modifier-arg-alloc/src/ModifierArgAlloc.sol",
+    "contract": "ModifierArgAlloc",
+    "namespace": "SolidCore.Solidity.SolcAstImport.ModifierArgAlloc"
+   },
+   "lean": {
+    "imports": [
+     "SolidCore.Solidity.Checked",
+     "SolidCore.Witness.Checked"
+    ],
+    "evals": [
+     {
+      "label": "importedContractAccepted",
+      "expr": "SolidCore.Solidity.SolcAstImport.ModifierArgAlloc.importedContractAccepted",
+      "expect": "true"
+     },
+     {
+      "label": "encodedArgumentLength",
+      "expr": "(match SolidCore.Solidity.TypeCheck.CheckedInput.callContract 64 SolidCore.Solidity.SolcAstImport.ModifierArgAlloc.importedSourceUnit \"ModifierArgAlloc\" (SolidCore.Solidity.Source.CallTarget.name \"f\") SolidCore.Solidity.Source.State.empty [SolidCore.Solidity.Source.Value.word 5] with\n  | Except.ok (SolidCore.Solidity.Source.CallResult.returned state _) =>\n      SolidCore.Solidity.Source.wordEq (state.loadSlot 0) 69\n  | _ => false)",
+      "expect": "true"
+     },
+     {
+      "label": "hashedArgument",
+      "expr": "(match SolidCore.Solidity.TypeCheck.CheckedInput.callContract 64 SolidCore.Solidity.SolcAstImport.ModifierArgAlloc.importedSourceUnit \"ModifierArgAlloc\" (SolidCore.Solidity.Source.CallTarget.name \"g\") SolidCore.Solidity.Source.State.empty [SolidCore.Solidity.Source.Value.word 5] with\n  | Except.ok (SolidCore.Solidity.Source.CallResult.returned state _) =>\n      SolidCore.Solidity.Source.wordEq (state.loadSlot 1) 1546678032441257452667456735582814959992782782816731922691272282333561699760\n  | _ => false)",
+      "expect": "true"
+     }
+    ]
+   }
   }
  ]
 }
