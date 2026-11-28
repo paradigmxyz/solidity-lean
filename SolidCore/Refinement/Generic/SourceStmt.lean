@@ -368,11 +368,12 @@ def yulSlotOf? (fields : List StorageField) (x : String) : Option Nat :=
   | some f => if f.slot < wordSize then some f.slot else none
   | none => none
 
-/-- The word of the block's `i`-th reference: a local's, a literal's, or a state variable's slot. -/
+/-- The word of the block's `i`-th reference: a local's (a word, a signed word's two's complement
+or a `bytes32`, which Yul reads as they are), a literal's, or a state variable's slot. -/
 def yulRefWord (fields : List StorageField) (refs : List Expr) (S : SymState) (i : Nat) :
     Option WExpr :=
   match refs[i]? with
-  | some (.var y) => S.word? y
+  | some (.var y) => Scopes.get? S.scopes y
   | some (.word n) => some (.lit n)
   | some (.storageSlot x) => (yulSlotOf? fields x).map .lit
   | _ => none
@@ -2247,8 +2248,12 @@ theorem yulEval_erase (ρ : Val) (E : EraseEnv) (ctx : Context) (refs : List Exp
       simp only [eraseYulExpr, yulRefWord] at h
       split at h
       · rename_i y hi
-        have hl := lookup_word hrel.frames h
-        simp [yulEval, yulExt, hi, hl, Value.expectWord, norm_lt (v.eval_lt ρ)]
+        have hl : st.runtime.lookupLocal? y = some ((S.tags.get y).val (v.eval ρ)) := by
+          simp [Runtime.lookupLocal?, hrel.frames, envT_lookup, h]
+        have hv := norm_lt (v.eval_lt ρ)
+        cases ht : S.tags.get y <;> rw [ht] at hl <;>
+          simp [yulEval, yulExt, hi, hl, yulWordOf, yulWordOfForced, Tag.val, Value.expectWord, hv,
+            wordModulus_eq, Nat.mod_eq_of_lt (v.eval_lt ρ)]
       · rename_i n hi
         simp only [Option.some.injEq] at h
         subst h
@@ -2466,7 +2471,10 @@ theorem yulExec_erase (ρ : Val) (E : EraseEnv) (ctx : Context) (refs : List Exp
             · rename_i z hz
               simp only [Option.some.injEq] at hy'
               subst hy'
-              simp [yulAssign, hz, ha]
+              obtain ⟨old, hold⟩ := Scopes.get?_of_set hset
+              have hlk := lookup_word hrel.frames (show S.word? z = some old by
+                simp [SymState.word?, hx, hold])
+              simp [yulAssign, hz, hlk, yulValueLike, ha]
             · simp at hy'
         refine ⟨_, by simp only [yulExec, hw, bind, Except.bind, hassign], hy.locals L⟩
       | expr e =>

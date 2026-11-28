@@ -8912,14 +8912,46 @@ def yulConsts (context : Context) (runtime : Runtime) : List Expr → SolI (List
       let ws ← yulConsts context runtime rest
       pure (w :: ws)
 
-/-- The block's `i`-th reference as a word: a local's word (`Value.expectWord`; the type checker
-    admits `uint256`, `address` and `bool` locals), or its word from `yulConsts`. -/
+/-- The word Yul sees of a Solidity value that is not lazily decoded: an integer's word (a
+    signed one's two's complement), and a `bytesN` value's `n` bytes left-aligned, as the EVM holds
+    them on the stack (SolidCore keeps them right-aligned). Only for a full-word type is that the
+    word assembly sees whatever code made the value; the type checker admits only those
+    (`TypeCheck.yulWordTy`: `uint256`, `int256`, `bytes32`). -/
+def yulWordOfForced : Value → Except RevertData Word
+  | Value.int w => .ok (SolidCore.Solidity.Shared.norm w)
+  | Value.fixedBytes n w =>
+      if n ≤ 32 then .ok (SolidCore.Solidity.Shared.norm w * 2 ^ (8 * (32 - n)) % wordModulus)
+      else .error RevertData.typeMismatch
+  | v => v.expectWord
+
+/-- The word Yul sees of a Solidity value (`yulWordOfForced`, a lazily decoded one decoded). -/
+def yulWordOf : Value → Except RevertData Word
+  | Value.abiLazy cleanup v => do
+      let forced ← cleanup.forceValue v
+      yulWordOfForced forced
+  | v => yulWordOfForced v
+
+/-- The Solidity value the Yul word `w` writes to a local that holds `old`: a signed word for a
+    signed integer, the `n` high bytes of the word for a `bytesN` (the bytes Solidity reads of
+    it, right-aligned as SolidCore keeps them), the word otherwise. The type checker admits
+    assignments only to `uint256`, `int256` and `bytes32` locals, which every word is. -/
+def yulValueLike : Value → Word → Value
+  | Value.int _, w => Value.int w
+  | Value.fixedBytes n _, w =>
+      if n ≤ 32 then Value.fixedBytes n (w / 2 ^ (8 * (32 - n))) else Value.word w
+  | Value.abiLazy _ (Value.int _), w => Value.int w
+  | Value.abiLazy _ (Value.fixedBytes n _), w =>
+      if n ≤ 32 then Value.fixedBytes n (w / 2 ^ (8 * (32 - n))) else Value.word w
+  | _, w => Value.word w
+
+/-- The block's `i`-th reference as a word: a local's word (`yulWordOf`; the type checker admits
+    `uint256`, `int256` and `bytes32` locals), or its word from `yulConsts`. -/
 def yulExt (refs : List Expr) (consts : List Word) (runtime : Runtime) (i : Nat) :
     Except RevertData Word :=
   match refs[i]? with
   | some (Expr.var x) =>
       match runtime.lookupLocal? x with
-      | some v => v.expectWord
+      | some v => yulWordOf v
       | none => .error RevertData.typeMismatch
   | some _ =>
       match consts[i]? with
@@ -8992,19 +9024,23 @@ def yulWord (context : Context) (refs : List Expr) (consts : List Word) (st : Yu
   | .ok w => .ok w
   | .error err => .error (SolidityFailure.revert err)
 
-/-- Write the word `w` to the assignment's target: a Yul variable, or the referenced local. -/
+/-- Write the word `w` to the assignment's target: a Yul variable, or the referenced local as
+    the value of its type (`yulValueLike`). -/
 def yulAssign (refs : List Expr) (st : YulState) (t : YTarget) (w : Word) :
     Except SolidityFailure YulState :=
-  let name? : Option String :=
+  let target? : Option (String × Value) :=
     match t with
-    | .var x => some (SolidCore.Solidity.Yul.varKey x)
+    | .var x => some (SolidCore.Solidity.Yul.varKey x, Value.word w)
     | .ext i =>
         match refs[i]? with
-        | some (Expr.var y) => some y
+        | some (Expr.var y) =>
+            match st.runtime.lookupLocal? y with
+            | some old => some (y, yulValueLike old w)
+            | none => none
         | _ => none
-  match name? with
-  | some name =>
-      match st.runtime.assignLocal? name (Value.word w) with
+  match target? with
+  | some (name, v) =>
+      match st.runtime.assignLocal? name v with
       | some runtime => .ok { st with runtime }
       | none => .error (SolidityFailure.revert RevertData.typeMismatch)
   | none => .error (SolidityFailure.revert RevertData.typeMismatch)

@@ -2238,9 +2238,10 @@ def checkAssemblyCreate2 (env : CheckEnv) (target value code salt : Solidity.Exp
 
 `checkYul` admits an inline assembly block (`Stmt.yul refs body`) whose Yul code SolidCore's
 semantics covers exactly (`Source.yulExecList`), and refuses every other with a message naming
-what it reaches. A reference is a local `uint256`, `address` or `bool` (read; only a `uint256`
-local is assigned, since Yul writes it an unchecked word), a number literal or `uint256` constant,
-or the slot (`x.slot`) of a state variable or a storage pointer local. Memory is the scratch
+what it reaches. A reference is a local of a full-word type, `uint256`, `int256` or `bytes32`
+(`yulWordTy`: read and assigned as its stack word, a signed one's two's complement), a number
+literal or `uint256` constant, or the slot (`x.slot`) of a state variable or a storage pointer
+local. Memory is the scratch
 space: `mstore`, `mload` and `keccak256` take literal offsets and lengths inside `0x00` to `0x3f`,
 and a read reaches only bytes the block certainly wrote before it (in its straight-line code: a
 write in an `if`, `switch` or `for` body counts only inside that body), since the EVM keeps
@@ -2261,6 +2262,18 @@ def yulRefLiteral? : Solidity.Expr -> Option Nat
       | none => none
   | _ => none
 
+/-- The types of the locals a block reads and assigns: the full-word types `uint256`, `int256`
+(its two's complement) and `bytes32`, whose stack word is the value. A narrower type (`address`,
+`bool`, `uintN`, `intN`, `bytesN` below 32 bytes) is refused: assembly sees the raw stack word,
+whose unused bits solc leaves dirty or cleans depending on the code generator (legacy solc 0.8.35
+exposes `address(uint160(x))`'s high bits of `x`, via-IR cleans them; lane 275's
+`AddressWord` witness), so no clean Solidity value is that word. -/
+def yulWordTy : Ty -> Bool
+  | .uint 256 => true
+  | .int 256 => true
+  | .bytesN 32 => true
+  | _ => false
+
 /-- A reference of an inline assembly block: what the block reads and writes through it. -/
 def checkYulRef (env : CheckEnv) : Solidity.Expr × Bool -> Except TypeError Unit
   | (.ident name, true) =>
@@ -2278,10 +2291,8 @@ def checkYulRef (env : CheckEnv) : Solidity.Expr × Bool -> Except TypeError Uni
             require (ty == Ty.uint 256)
               (TypeError.unsupported s!"inline assembly: constant {name}, which is not a uint256")
           else
-            require (env.isLocalName name && !env.isLocalStorageRef name &&
-                (ty == Ty.uint 256 || ty == Ty.address false || ty == Ty.address true ||
-                  ty == Ty.bool))
-              (TypeError.unsupported s!"inline assembly: Solidity name {name}, which is not a uint256, address or bool local")
+            require (env.isLocalName name && !env.isLocalStorageRef name && yulWordTy ty)
+              (TypeError.unsupported s!"inline assembly: Solidity name {name}, which is not a uint256, int256 or bytes32 local (a narrower value's stack word may carry dirty bits)")
       | none => Except.error (TypeError.unknownIdentifier name)
   | (e, false) =>
       match yulRefLiteral? e with
@@ -2325,11 +2336,11 @@ def checkYulArgs (env : CheckEnv) (refs : List (Solidity.Expr × Bool)) (written
 
 end
 
-/-- Whether the reference may be assigned: a `uint256` local. -/
+/-- Whether the reference may be assigned: a `uint256`, `int256` or `bytes32` local. -/
 def yulAssignableRef (env : CheckEnv) : Option (Solidity.Expr × Bool) -> Bool
   | some (.ident name, false) =>
       env.isLocalName name && !env.isLocalStorageRef name && !env.isConstantName name &&
-        env.lookupVar? name == some (Ty.uint 256)
+        (match env.lookupVar? name with | some ty => yulWordTy ty | none => false)
   | _ => false
 
 mutual
@@ -2351,7 +2362,7 @@ def checkYulStmt (env : CheckEnv) (refs : List (Solidity.Expr × Bool)) :
       | .assign (.ext i) e => do
           checkYulExpr env refs written e
           require (yulAssignableRef env refs[i]?)
-            (TypeError.unsupported "inline assembly: an assignment to a Solidity name that is not a uint256 local")
+            (TypeError.unsupported "inline assembly: an assignment to a Solidity name that is not a uint256, int256 or bytes32 local")
           Except.ok written
       | .expr (.call .sstore [k, v]) => do
           requireStateWriteAllowed env
