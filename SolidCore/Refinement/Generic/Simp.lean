@@ -761,4 +761,124 @@ theorem Tree.eval_canon (ρ : Val) (T : Tree) : T.canon.eval ρ = T.eval ρ := b
   rw [Tree.canon, Tree.eval_simp (fun _ h => absurd h (List.not_mem_nil)), Tree.eval_splitNeg,
     Tree.eval_simp (fun _ h => absurd h (List.not_mem_nil)), Tree.eval_split, Tree.eval_norm]
 
+/-! ## Commutative operands in one order
+
+The two sides spell a commutative operation's operands in either order: the source erases
+`xor(v, shl(8, and(v, 0xff)))` as written, while solar's MIR may hold `xor(shl(…), v)`.
+`WExpr.comm` orders the operands of `add`, `mul`, `and`, `or`, `xor` and `eq` by a stable key,
+bottom up: the operand whose prefix code (`WExpr.code`, which no two different words share) is
+smaller in the lexicographic order comes first. `Tree.comm` does it to every word of a tree, and
+`Tree.eval_comm` keeps the tree's result, since each of those operations is commutative on words
+(`BinOp.eval_comm`). `Tree.agree` (CanonCmp.lean) compares the canonical forms with their operands
+so ordered when the forms as they are differ. -/
+
+/-- The index of a binary operation, for the code of a word. -/
+def BinOp.idx : BinOp → Nat
+  | .add => 0 | .sub => 1 | .mul => 2 | .div => 3 | .lt => 4 | .gt => 5 | .eq => 6 | .and => 7
+  | .or => 8 | .xor => 9 | .shl => 10 | .shr => 11 | .byte => 12
+
+/-- The index of a unary operation, for the code of a word. -/
+def UnOp.idx : UnOp → Nat
+  | .iszero => 0
+  | .not => 1
+
+/-- A prefix code of a word: its constructor's index, its fields, then its operands' codes. -/
+def WExpr.code : WExpr → List Nat
+  | .lit n => [0, n]
+  | .arg i => [1, i]
+  | .init s => [2, s]
+  | .un op a => 3 :: op.idx :: a.code
+  | .bin op a b => 4 :: op.idx :: (a.code ++ b.code)
+  | .sinit k => 5 :: k.code
+  | .sel c a b => 6 :: (c.code ++ a.code ++ b.code)
+  | .hash a b => 7 :: (a.code ++ b.code)
+  | .caller => [8]
+
+/-- The lexicographic order of codes. -/
+def codeLt : List Nat → List Nat → Bool
+  | [], [] => false
+  | [], _ :: _ => true
+  | _ :: _, [] => false
+  | x :: xs, y :: ys => if x < y then true else if x = y then codeLt xs ys else false
+
+/-- The commutative operations of words. -/
+def BinOp.comm : BinOp → Bool
+  | .add | .mul | .and | .or | .xor | .eq => true
+  | _ => false
+
+theorem BinOp.eval_comm {op : BinOp} (h : op.comm = true) (a b : Nat) :
+    op.eval a b = op.eval b a := by
+  cases op <;> simp only [BinOp.comm, Bool.false_eq_true] at h <;> simp only [BinOp.eval]
+  · rw [Nat.add_comm]
+  · rw [Nat.mul_comm]
+  · by_cases hab : a = b
+    · subst hab; rfl
+    · simp [hab, Ne.symm hab]
+  · exact Nat.and_comm a b
+  · exact Nat.or_comm a b
+  · exact Nat.xor_comm a b
+
+/-- A word with the operands of every commutative operation in code order, bottom up. -/
+def WExpr.comm : WExpr → WExpr
+  | .bin op a b =>
+    if op.comm && codeLt b.comm.code a.comm.code then .bin op b.comm a.comm
+    else .bin op a.comm b.comm
+  | .un op a => .un op a.comm
+  | .sinit k => .sinit k.comm
+  | .sel c a b => .sel c.comm a.comm b.comm
+  | .hash a b => .hash a.comm b.comm
+  | e => e
+
+theorem WExpr.eval_comm (ρ : Val) : ∀ e : WExpr, e.comm.eval ρ = e.eval ρ
+  | .bin op a b => by
+    have ha := WExpr.eval_comm ρ a
+    have hb := WExpr.eval_comm ρ b
+    simp only [WExpr.comm]
+    split
+    · rename_i h
+      have hc : op.comm = true := by simp only [Bool.and_eq_true] at h; exact h.1
+      simp only [WExpr.eval, ha, hb, BinOp.eval_comm hc]
+    · simp only [WExpr.eval, ha, hb]
+  | .un op a => by simp only [WExpr.comm, WExpr.eval, WExpr.eval_comm ρ a]
+  | .sinit k => by simp only [WExpr.comm, WExpr.eval, WExpr.eval_comm ρ k]
+  | .sel c a b => by
+    simp only [WExpr.comm, WExpr.eval, WExpr.eval_comm ρ c, WExpr.eval_comm ρ a,
+      WExpr.eval_comm ρ b]
+  | .hash a b => by simp only [WExpr.comm, WExpr.eval, WExpr.eval_comm ρ a, WExpr.eval_comm ρ b]
+  | .lit _ | .arg _ | .init _ | .caller => rfl
+
+/-- A byte of output, its word's operands ordered. -/
+def OByte.comm : OByte → OByte
+  | .lit b => .lit b
+  | .byteOf e i => .byteOf e.comm i
+
+theorem OByte.eval_comm (ρ : Val) (b : OByte) : b.comm.eval ρ = b.eval ρ := by
+  cases b with
+  | lit b => rfl
+  | byteOf e i => simp only [OByte.comm, OByte.eval, WExpr.eval_comm ρ e]
+
+/-- A tree with the operands of every commutative operation of its words in code order. -/
+def Tree.comm : Tree → Tree
+  | .halt ok out ws ls =>
+    .halt ok (out.map OByte.comm) (ws.mapW WExpr.comm) (ls.map (Log.mapL WExpr.comm OByte.comm))
+  | .ite c t e => .ite c.comm t.comm e.comm
+
+theorem Tree.eval_comm (ρ : Val) : ∀ T : Tree, T.comm.eval ρ = T.eval ρ
+  | .halt ok out ws ls => by
+    simp only [Tree.comm, Tree.eval, List.map_map, Writes.store_mapW ρ _ (WExpr.eval_comm ρ)]
+    congr 2
+    · funext b
+      exact OByte.eval_comm ρ b
+    · congr 1
+      funext l
+      exact Log.eval_mapL ρ _ _ (WExpr.eval_comm ρ) (OByte.eval_comm ρ) l
+  | .ite c t e => by
+    simp only [Tree.comm, Tree.eval, WExpr.eval_comm ρ c, Tree.eval_comm ρ t, Tree.eval_comm ρ e]
+
+/-- **The canonical form with commutative operands in one order.** -/
+def Tree.canonComm (T : Tree) : Tree := T.canon.comm
+
+theorem Tree.eval_canonComm (ρ : Val) (T : Tree) : T.canonComm.eval ρ = T.eval ρ := by
+  rw [Tree.canonComm, Tree.eval_comm, Tree.eval_canon]
+
 end SolidCore.Refinement.Generic

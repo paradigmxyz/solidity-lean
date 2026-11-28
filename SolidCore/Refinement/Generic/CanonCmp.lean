@@ -414,21 +414,32 @@ def Tree.canonArith (T : Tree) : Tree := T.canonCmp.arith.unsel.canon
 theorem Tree.eval_canonArith (ρ : Val) (T : Tree) : T.canonArith.eval ρ = T.eval ρ := by
   rw [Tree.canonArith, Tree.eval_canon, Tree.eval_unsel, Tree.eval_arith, Tree.eval_canonCmp]
 
+/-- The arithmetic form (`canonArith`) with commutative operands in one order (`Tree.comm`). -/
+def Tree.canonArithComm (T : Tree) : Tree := T.canonArith.comm
+
+theorem Tree.eval_canonArithComm (ρ : Val) (T : Tree) : T.canonArithComm.eval ρ = T.eval ρ := by
+  rw [Tree.canonArithComm, Tree.eval_comm, Tree.eval_canonArith]
+
 /-- Two trees agree: their canonical forms are equal, or, failing that, the forms with their
 comparisons in one spelling are, or, failing that, the forms with their arithmetic in one spelling
-and their selects as branches are. -/
+and their selects as branches are; failing those, the canonical or arithmetic forms are equal once
+the operands of every commutative operation are in one order (`Tree.comm`, a last pass, so the
+passes before it see the operands as written). -/
 def Tree.agree (t1 t2 : Tree) : Bool :=
-  t1.canon.beq t2.canon || t1.canonCmp.beq t2.canonCmp || t1.canonArith.beq t2.canonArith
+  t1.canon.beq t2.canon || t1.canonCmp.beq t2.canonCmp || t1.canonArith.beq t2.canonArith ||
+    t1.canonComm.beq t2.canonComm || t1.canonArithComm.beq t2.canonArithComm
 
 /-- **Agreeing trees are equal on every call.** -/
 theorem Tree.eval_of_agree {t1 t2 : Tree} (h : Tree.agree t1 t2 = true) (ρ : Val) :
     t1.eval ρ = t2.eval ρ := by
   unfold Tree.agree at h
-  rcases Bool.or_eq_true_iff.mp h with h | h
-  · rcases Bool.or_eq_true_iff.mp h with h | h
-    · rw [← Tree.eval_canon ρ t1, Tree.eq_of_beq h, Tree.eval_canon]
-    · rw [← Tree.eval_canonCmp ρ t1, Tree.eq_of_beq h, Tree.eval_canonCmp]
+  simp only [Bool.or_eq_true] at h
+  rcases h with (((h | h) | h) | h) | h
+  · rw [← Tree.eval_canon ρ t1, Tree.eq_of_beq h, Tree.eval_canon]
+  · rw [← Tree.eval_canonCmp ρ t1, Tree.eq_of_beq h, Tree.eval_canonCmp]
   · rw [← Tree.eval_canonArith ρ t1, Tree.eq_of_beq h, Tree.eval_canonArith]
+  · rw [← Tree.eval_canonComm ρ t1, Tree.eq_of_beq h, Tree.eval_canonComm]
+  · rw [← Tree.eval_canonArithComm ρ t1, Tree.eq_of_beq h, Tree.eval_canonArithComm]
 
 /-- What the old comparison accepts, `agree` accepts. -/
 theorem Tree.agree_of_beq {t1 t2 : Tree} (h : t1.canon.beq t2.canon = true) :
