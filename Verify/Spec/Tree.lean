@@ -230,7 +230,10 @@ def treeMeetsSteps (ds : Lean.Syntax.TSepArray `Lean.Parser.Tactic.simpLemma ","
     ← `(tactic| simp only [List.mem_cons, List.not_mem_nil, or_false, forall_eq_or_imp, forall_eq,
       IsEmpty.forall_iff, implies_true, and_true] at hargs ham hai),
     ← `(tactic| simp only [$ds,*, List.head, List.getElem_cons_zero, List.getElem_cons_succ, decodeWords,
-      Ty.ofWord, hargs, ite_true, bind, pure, Option.bind, Option.some.injEq] at hdec),
+      Ty.ofWord, wordMod, Nat.reduceSub, Nat.reducePow, hargs, ite_true, and_true, bind, pure, Option.bind,
+      Option.some.injEq] at hdec),
+    ← `(tactic| (try split_ifs at hdec)),
+    ← `(tactic| (try simp only [bind, pure, Option.bind, Option.some.injEq, reduceCtorEq] at hdec)),
     ← `(tactic| subst hdec),
     ← `(tactic| refine ⟨fun hsucc => ?_, fun hne => ?_⟩),
     ← `(tactic| first
