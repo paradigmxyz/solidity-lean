@@ -1,0 +1,6 @@
+[profile.default]
+src = "src"
+test = "test"
+out = "../../.foundry-suites/nested-type-scope/out"
+cache_path = "../../.foundry-suites/nested-type-scope/cache"
+evm_version = "cancun"

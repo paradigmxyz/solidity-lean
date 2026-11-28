@@ -15056,6 +15056,64 @@
      }
     ]
    }
+  },
+  {
+   "name": "nested-type-scope",
+   "description": "Lane 278: nested enums, structs and user value types are scoped per contract in the executable lowering, as solc scopes them. Outside INested's hierarchy the bare names W, S and U are the file-level contract W, the two-field struct S and the uint128 value type U, never INested.W, INested.S or INested.U; inside NestedTypeScopeDerived (is INested) they are INested's. Before the fix one environment held every contract's nested types under bare names, so W resolved to the enum INested.W and NestedTypeScope did not translate. Forge: asContract(0x1234) leaves out == 0x1234 (an enum would reject it), asStruct(3, 4) leaves 7, asUdvt(300) leaves 300, asEnum(2) leaves 2, Derived.asNested(2) leaves 702 and asNested(3) reverts. Lean imports the same source and must match.",
+   "forge": {
+    "root": "tests/forge-harness/nested-type-scope",
+    "match_contract": "NestedTypeScopeForgeTest",
+    "match_test": "test*",
+    "quiet": true
+   },
+   "solc_import": {
+    "source": "tests/forge-harness/nested-type-scope/src/NestedTypeScope.sol",
+    "contract": "NestedTypeScope",
+    "namespace": "SolidCore.Solidity.SolcAstImport.NestedTypeScope"
+   },
+   "lean": {
+    "imports": [
+     "SolidCore.Solidity.Checked",
+     "SolidCore.Witness.Checked"
+    ],
+    "evals": [
+     {
+      "label": "importedContractAccepted",
+      "expr": "SolidCore.Solidity.SolcAstImport.NestedTypeScope.importedContractAccepted",
+      "expect": "true"
+     },
+     {
+      "label": "bareWIsTheContract",
+      "expr": "(match SolidCore.Solidity.TypeCheck.CheckedInput.callContract 64 SolidCore.Solidity.SolcAstImport.NestedTypeScope.importedSourceUnit \"NestedTypeScope\" (SolidCore.Solidity.Source.CallTarget.name \"asContract\") SolidCore.Solidity.Source.State.empty [SolidCore.Solidity.Source.Value.word 4660] with\n  | Except.ok (SolidCore.Solidity.Source.CallResult.returned state _) =>\n      SolidCore.Solidity.Source.wordEq (state.loadSlot 0) 4660\n  | _ => false)",
+      "expect": "true"
+     },
+     {
+      "label": "bareSIsTheFileStruct",
+      "expr": "(match SolidCore.Solidity.TypeCheck.CheckedInput.callContract 64 SolidCore.Solidity.SolcAstImport.NestedTypeScope.importedSourceUnit \"NestedTypeScope\" (SolidCore.Solidity.Source.CallTarget.name \"asStruct\") SolidCore.Solidity.Source.State.empty [SolidCore.Solidity.Source.Value.word 3, SolidCore.Solidity.Source.Value.word 4] with\n  | Except.ok (SolidCore.Solidity.Source.CallResult.returned state _) =>\n      SolidCore.Solidity.Source.wordEq (state.loadSlot 0) 7\n  | _ => false)",
+      "expect": "true"
+     },
+     {
+      "label": "bareUIsTheFileValueType",
+      "expr": "(match SolidCore.Solidity.TypeCheck.CheckedInput.callContract 64 SolidCore.Solidity.SolcAstImport.NestedTypeScope.importedSourceUnit \"NestedTypeScope\" (SolidCore.Solidity.Source.CallTarget.name \"asUdvt\") SolidCore.Solidity.Source.State.empty [SolidCore.Solidity.Source.Value.word 300] with\n  | Except.ok (SolidCore.Solidity.Source.CallResult.returned state _) =>\n      SolidCore.Solidity.Source.wordEq (state.loadSlot 0) 300\n  | _ => false)",
+      "expect": "true"
+     },
+     {
+      "label": "qualifiedEnum",
+      "expr": "(match SolidCore.Solidity.TypeCheck.CheckedInput.callContract 64 SolidCore.Solidity.SolcAstImport.NestedTypeScope.importedSourceUnit \"NestedTypeScope\" (SolidCore.Solidity.Source.CallTarget.name \"asEnum\") SolidCore.Solidity.Source.State.empty [SolidCore.Solidity.Source.Value.word 2] with\n  | Except.ok (SolidCore.Solidity.Source.CallResult.returned state _) =>\n      SolidCore.Solidity.Source.wordEq (state.loadSlot 0) 2\n  | _ => false)",
+      "expect": "true"
+     },
+     {
+      "label": "derivedSeesNestedTypes",
+      "expr": "(match SolidCore.Solidity.TypeCheck.CheckedInput.callContract 64 SolidCore.Solidity.SolcAstImport.NestedTypeScope.importedSourceUnit \"NestedTypeScopeDerived\" (SolidCore.Solidity.Source.CallTarget.name \"asNested\") SolidCore.Solidity.Source.State.empty [SolidCore.Solidity.Source.Value.word 2] with\n  | Except.ok (SolidCore.Solidity.Source.CallResult.returned state _) =>\n      SolidCore.Solidity.Source.wordEq (state.loadSlot 0) 702\n  | _ => false)",
+      "expect": "true"
+     },
+     {
+      "label": "derivedEnumRangeFromCalldata",
+      "expr": "(match (do\n  let program \u2190 SolidCore.Solidity.TypeCheck.CheckedInput.program SolidCore.Solidity.SolcAstImport.NestedTypeScope.importedSourceUnit\n  let derived \u2190 SolidCore.Solidity.TypeCheck.CheckedProgram.contract program \"NestedTypeScopeDerived\"\n  let cd \u2190 SolidCore.Solidity.TypeCheck.CheckedContract.functionCalldata derived \"asNested\" [SolidCore.Solidity.Source.Value.word 3]\n  SolidCore.Solidity.TypeCheck.CheckedContract.callCalldataFrom 64 derived SolidCore.Solidity.Source.State.empty 0xAA 0 cd) with\n  | Except.ok r => !r.success\n  | _ => false)",
+      "expect": "true"
+     }
+    ]
+   }
   }
  ]
 }

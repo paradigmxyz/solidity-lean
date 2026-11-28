@@ -794,6 +794,70 @@ def ContractDecl.structEnvWithQualifiedContracts (env : StructEnv)
     (fun env decl => StructEnv.extendContractQualifiedDecls env decl)
     env
 
+/-- The contracts whose nested enums, structs and user value types DECL's own
+code names by bare name: DECL's C3 linearization (most derived first), as solc
+scopes them. A declaration that does not linearize keeps the earlier scope,
+every contract of the unit. -/
+def ContractDecl.bareTypeScope (contracts : List ContractDecl)
+    (decl : ContractDecl) : List ContractDecl :=
+  (ContractDecl.dispatchOrder? contracts decl).getD contracts
+
+/-- The bare names of the nested types (structs, enums, user value types) the
+contracts of SCOPE declare, each with the contract declaring it; with SCOPE
+most derived first, the first entry of a name is the one solc binds. -/
+def ContractDecls.nestedTypeOwners (scope : List ContractDecl) :
+    List (Name × Name) :=
+  scope.foldr
+    (fun decl acc =>
+      (((ContractDecl.directStructs decl).map StructDecl.name ++
+          (ContractDecl.directEnums decl).map EnumDecl.name ++
+          (ContractDecl.directUserValueTypes decl).map UserValueTypeDecl.name).map
+        (fun name => (name, decl.name))) ++ acc)
+    []
+
+/-- TY with each bare name OWNERS lists qualified by its declaring contract. -/
+def Ty.qualifyNestedFuel (owners : List (Name × Name)) : Nat -> Ty -> Ty
+  | 0, ty => ty
+  | fuel + 1, ty =>
+      let go := Ty.qualifyNestedFuel owners fuel
+      match ty with
+      | Ty.user path =>
+          match path.segments with
+          | [name] =>
+              match owners.lookup name with
+              | some owner => Ty.user (qualifiedPath owner name)
+              | none => ty
+          | _ => ty
+      | Ty.array element size => Ty.array (go element) size
+      | Ty.mapping key value => Ty.mapping (go key) (go value)
+      | Ty.tuple tys => Ty.tuple (tys.map go)
+      | Ty.struct path tys => Ty.struct path (tys.map go)
+      | Ty.functionWithLocations params paramLocations returns returnLocations
+          mutability visibility =>
+          Ty.functionWithLocations (params.map go) paramLocations
+            (returns.map go) returnLocations mutability visibility
+      | other => other
+
+/-- DECL with the bare nested-type names in its own structs' field types
+qualified by the contract of SCOPE (DECL's linearization) that declares them.
+A struct is resolved, field by field, wherever its type is named; qualified
+fields resolve there as in the struct's own contract (`L.Set` for library L's
+`struct AddressSet { Set _inner; }` read as `L.AddressSet` from a contract). -/
+def ContractDecl.qualifyNestedStructFields (scope : List ContractDecl)
+    (decl : ContractDecl) : ContractDecl :=
+  let owners := ContractDecls.nestedTypeOwners scope
+  { decl with
+    items := decl.items.map (fun item =>
+      match item with
+      | ContractItem.structDecl structDecl =>
+          ContractItem.structDecl
+            { structDecl with
+              fields := structDecl.fields.map (fun field =>
+                { field with
+                  ty := Ty.qualifyNestedFuel owners defaultResolveUserTypesFuel
+                    field.ty }) }
+      | other => other) }
+
 def ModifierInvocation.targetsContract? (contracts : List ContractDecl)
     (invocation : ModifierInvocation) : Bool :=
   match pathLast? invocation.target with
@@ -2607,18 +2671,34 @@ def ContractDecl.fromOrdersCtx? (allContracts : List ContractDecl)
   let allContracts :=
     appendUniqueContracts allContracts
       (appendUniqueContracts storageOrder dispatchOrder)
+  -- Nested types are scoped per contract, as solc scopes them: a contract's
+  -- code sees the nested enums, structs and user value types of its own
+  -- linearization by bare name, and file-level code sees none of them. The
+  -- shared environments hold only file-level and qualified (`C.T`) entries;
+  -- each contract is resolved with its own bare-name entries in front. (One
+  -- environment with every contract's nested types under bare names let an
+  -- interface's `enum W` capture a file-level `contract W`.)
+  let scopeContracts := allContracts
+  let qualifyFields := fun (decl : ContractDecl) =>
+    ContractDecl.qualifyNestedStructFields
+      (ContractDecl.bareTypeScope scopeContracts decl) decl
+  let allContracts := allContracts.map qualifyFields
+  let storageOrder := storageOrder.map qualifyFields
+  let dispatchOrder := dispatchOrder.map qualifyFields
   let userEnv :=
-    let freeEnv := UserTypeEnv.extendDecls [] sourceUserValueTypes
-    ContractDecl.userTypeEnvFromContractsInScope
-      (ContractDecl.userTypeEnvWithQualifiedContracts freeEnv allContracts)
-      allContracts
+    ContractDecl.userTypeEnvWithQualifiedContracts
+      (UserTypeEnv.extendDecls [] sourceUserValueTypes) allContracts
+  let userEnvFor := fun (decl : ContractDecl) =>
+    ContractDecl.userTypeEnvFromContractsInScope userEnv
+      (ContractDecl.bareTypeScope scopeContracts decl)
   let enumEnv :=
-    let freeEnv := EnumEnv.extendDecls [] sourceEnums
-    ContractDecl.enumEnvFromContractsInScope
-      (ContractDecl.enumEnvWithQualifiedContracts freeEnv allContracts)
-      allContracts
+    ContractDecl.enumEnvWithQualifiedContracts
+      (EnumEnv.extendDecls [] sourceEnums) allContracts
+  let enumEnvFor := fun (decl : ContractDecl) =>
+    ContractDecl.enumEnvFromContractsInScope enumEnv
+      (ContractDecl.bareTypeScope scopeContracts decl)
   let allContracts :=
-    allContracts.map (ContractDecl.resolveEnums enumEnv)
+    allContracts.map (fun decl => ContractDecl.resolveEnums (enumEnvFor decl) decl)
   let sourceUsingDecls :=
     sourceUsingDecls.map (UsingDecl.resolveEnums enumEnv)
   let sourceFunctions :=
@@ -2636,14 +2716,18 @@ def ContractDecl.fromOrdersCtx? (allContracts : List ContractDecl)
   let sourceStructs :=
     sourceStructs.map (StructDecl.resolveEnums enumEnv)
   let storageOrder :=
-    storageOrder.map (ContractDecl.resolveEnums enumEnv)
+    storageOrder.map (fun decl => ContractDecl.resolveEnums (enumEnvFor decl) decl)
   let dispatchOrder :=
-    dispatchOrder.map (ContractDecl.resolveEnums enumEnv)
+    dispatchOrder.map (fun decl => ContractDecl.resolveEnums (enumEnvFor decl) decl)
+  -- The contracts as their enums resolved them, so that each struct a bare
+  -- name finds carries resolved field types.
+  let structScopeContracts := allContracts
   let structEnv :=
-    let freeEnv := StructEnv.extendDecls [] sourceStructs
-    ContractDecl.structEnvFromContractsInScope
-      (ContractDecl.structEnvWithQualifiedContracts freeEnv allContracts)
-      allContracts
+    ContractDecl.structEnvWithQualifiedContracts
+      (StructEnv.extendDecls [] sourceStructs) allContracts
+  let structEnvFor := fun (decl : ContractDecl) =>
+    ContractDecl.structEnvFromContractsInScope structEnv
+      (ContractDecl.bareTypeScope structScopeContracts decl)
   let usingContracts := allContracts
   let usingFreeFunctions :=
     sourceFunctions ++
@@ -2669,7 +2753,9 @@ def ContractDecl.fromOrdersCtx? (allContracts : List ContractDecl)
   let structHierarchy := allContracts
   let allContracts :=
     allContracts.map
-      (ContractDecl.resolveStructsInHierarchy structEnv structHierarchy)
+      (fun decl =>
+        ContractDecl.resolveStructsInHierarchy (structEnvFor decl)
+          structHierarchy decl)
   let sourceUsingDecls := sourceUsingDecls.map (UsingDecl.resolveStructs structEnv)
   let sourceFunctions := sourceFunctions.map (FunctionDecl.resolveStructs structEnv)
   let sourceEvents := sourceEvents.map (EventDecl.resolveStructs structEnv)
@@ -2678,10 +2764,14 @@ def ContractDecl.fromOrdersCtx? (allContracts : List ContractDecl)
     sourceConstants.map (StateVarDecl.resolveStructs structEnv)
   let storageOrder :=
     storageOrder.map
-      (ContractDecl.resolveStructsInHierarchy structEnv structHierarchy)
+      (fun decl =>
+        ContractDecl.resolveStructsInHierarchy (structEnvFor decl)
+          structHierarchy decl)
   let dispatchOrder :=
     dispatchOrder.map
-      (ContractDecl.resolveStructsInHierarchy structEnv structHierarchy)
+      (fun decl =>
+        ContractDecl.resolveStructsInHierarchy (structEnvFor decl)
+          structHierarchy decl)
   let postStructUsingContracts := allContracts
   let postStructUsingSourceDecls :=
     usingSourceDecls.map (UsingDecl.resolveStructs structEnv)
@@ -2703,15 +2793,15 @@ def ContractDecl.fromOrdersCtx? (allContracts : List ContractDecl)
       (ContractDecl.expandUsingSurface
         postStructUsingContracts postStructUsingFreeFunctions
         postStructUsingSourceDecls)
-  let allContracts := allContracts.map (ContractDecl.resolveUserTypes userEnv)
+  let allContracts := allContracts.map (fun decl => ContractDecl.resolveUserTypes (userEnvFor decl) decl)
   let sourceUsingDecls := sourceUsingDecls.map (UsingDecl.resolveUserTypes userEnv)
   let sourceFunctions := sourceFunctions.map (FunctionDecl.resolveUserTypes userEnv)
   let sourceEvents := sourceEvents.map (EventDecl.resolveUserTypes userEnv)
   let sourceErrors := sourceErrors.map (ErrorDecl.resolveUserTypes userEnv)
   let sourceConstants :=
     sourceConstants.map (StateVarDecl.resolveUserTypes userEnv)
-  let storageOrder := storageOrder.map (ContractDecl.resolveUserTypes userEnv)
-  let dispatchOrder := dispatchOrder.map (ContractDecl.resolveUserTypes userEnv)
+  let storageOrder := storageOrder.map (fun decl => ContractDecl.resolveUserTypes (userEnvFor decl) decl)
+  let dispatchOrder := dispatchOrder.map (fun decl => ContractDecl.resolveUserTypes (userEnvFor decl) decl)
   let interfaceIdEnv ← ContractDecls.interfaceIdEnv allContracts
   let allContracts := allContracts.map (ContractDecl.resolveInterfaceIds interfaceIdEnv)
   let sourceFunctions := sourceFunctions.map (FunctionDecl.resolveInterfaceIds interfaceIdEnv)
@@ -2780,7 +2870,7 @@ def ContractDecl.fromOrdersCtx? (allContracts : List ContractDecl)
         -- library-qualified selector (`isOff(Lib.Mode)`), not the
         -- external-ABI one. Contract entries are unchanged.
         if decl.kind == ContractKind.library then
-          FunctionDecls.libraryQualifiedSelectorEntries structEnv decl.name
+          FunctionDecls.libraryQualifiedSelectorEntries (structEnvFor decl) decl.name
             (ContractDecl.directOrdinaryFunctions decl)
         else
           FunctionDecls.qualifiedSelectorEntries decl.name
@@ -3026,7 +3116,14 @@ def ContractDecl.fromOrdersCtx? (allContracts : List ContractDecl)
       sourceUsingDecls := sourceUsingDecls,
       sourceFunctions := sourceFunctions,
       dispatchOrder := dispatchOrder,
-      structEnv := structEnv,
+      -- For the lowering's own struct lookups: the target's linearization's
+      -- bare names first, then every contract's (the earlier, unscoped
+      -- environment), so a lookup that found a struct before still does.
+      structEnv :=
+        ContractDecl.structEnvFromContractsInScope
+          (ContractDecl.structEnvFromContractsInScope structEnv
+            structScopeContracts)
+          dispatchOrder,
       stateVars := stateVars,
       constants := constants,
       storageStateVars := storageStateVars,
@@ -3333,22 +3430,38 @@ def ContractDecl.constructorFunctionFromOrders?
   let allContracts :=
     appendUniqueContracts allContracts
       (appendUniqueContracts storageOrder dispatchOrder)
+  -- Nested types are scoped per contract, as solc scopes them: a contract's
+  -- code sees the nested enums, structs and user value types of its own
+  -- linearization by bare name, and file-level code sees none of them. The
+  -- shared environments hold only file-level and qualified (`C.T`) entries;
+  -- each contract is resolved with its own bare-name entries in front. (One
+  -- environment with every contract's nested types under bare names let an
+  -- interface's `enum W` capture a file-level `contract W`.)
+  let scopeContracts := allContracts
+  let qualifyFields := fun (decl : ContractDecl) =>
+    ContractDecl.qualifyNestedStructFields
+      (ContractDecl.bareTypeScope scopeContracts decl) decl
+  let allContracts := allContracts.map qualifyFields
+  let storageOrder := storageOrder.map qualifyFields
+  let dispatchOrder := dispatchOrder.map qualifyFields
   let userEnv :=
-    let freeEnv := UserTypeEnv.extendDecls [] sourceUserValueTypes
-    ContractDecl.userTypeEnvFromContractsInScope
-      (ContractDecl.userTypeEnvWithQualifiedContracts freeEnv allContracts)
-      allContracts
+    ContractDecl.userTypeEnvWithQualifiedContracts
+      (UserTypeEnv.extendDecls [] sourceUserValueTypes) allContracts
+  let userEnvFor := fun (decl : ContractDecl) =>
+    ContractDecl.userTypeEnvFromContractsInScope userEnv
+      (ContractDecl.bareTypeScope scopeContracts decl)
   let enumEnv :=
-    let freeEnv := EnumEnv.extendDecls [] sourceEnums
-    ContractDecl.enumEnvFromContractsInScope
-      (ContractDecl.enumEnvWithQualifiedContracts freeEnv allContracts)
-      allContracts
+    ContractDecl.enumEnvWithQualifiedContracts
+      (EnumEnv.extendDecls [] sourceEnums) allContracts
+  let enumEnvFor := fun (decl : ContractDecl) =>
+    ContractDecl.enumEnvFromContractsInScope enumEnv
+      (ContractDecl.bareTypeScope scopeContracts decl)
   let allContracts :=
-    allContracts.map (ContractDecl.resolveEnums enumEnv)
+    allContracts.map (fun decl => ContractDecl.resolveEnums (enumEnvFor decl) decl)
   let storageOrder :=
-    storageOrder.map (ContractDecl.resolveEnums enumEnv)
+    storageOrder.map (fun decl => ContractDecl.resolveEnums (enumEnvFor decl) decl)
   let dispatchOrder :=
-    dispatchOrder.map (ContractDecl.resolveEnums enumEnv)
+    dispatchOrder.map (fun decl => ContractDecl.resolveEnums (enumEnvFor decl) decl)
   let sourceUsingDecls :=
     sourceUsingDecls.map (UsingDecl.resolveEnums enumEnv)
   let sourceFunctions :=
@@ -3361,11 +3474,15 @@ def ContractDecl.constructorFunctionFromOrders?
     sourceConstants.map (StateVarDecl.resolveEnums enumEnv)
   let sourceStructs :=
     sourceStructs.map (StructDecl.resolveEnums enumEnv)
+  -- The contracts as their enums resolved them, so that each struct a bare
+  -- name finds carries resolved field types.
+  let structScopeContracts := allContracts
   let structEnv :=
-    let freeEnv := StructEnv.extendDecls [] sourceStructs
-    ContractDecl.structEnvFromContractsInScope
-      (ContractDecl.structEnvWithQualifiedContracts freeEnv allContracts)
-      allContracts
+    ContractDecl.structEnvWithQualifiedContracts
+      (StructEnv.extendDecls [] sourceStructs) allContracts
+  let structEnvFor := fun (decl : ContractDecl) =>
+    ContractDecl.structEnvFromContractsInScope structEnv
+      (ContractDecl.bareTypeScope structScopeContracts decl)
   let usingContracts := allContracts
   let usingFreeFunctions :=
     sourceFunctions ++
@@ -3392,7 +3509,9 @@ def ContractDecl.constructorFunctionFromOrders?
   let structHierarchy := allContracts
   let allContracts :=
     allContracts.map
-      (ContractDecl.resolveStructsInHierarchy structEnv structHierarchy)
+      (fun decl =>
+        ContractDecl.resolveStructsInHierarchy (structEnvFor decl)
+          structHierarchy decl)
   let constructorUsingDecls :=
     constructorUsingDecls.map (UsingDecl.resolveStructs structEnv)
   let sourceUsingDecls := sourceUsingDecls.map (UsingDecl.resolveStructs structEnv)
@@ -3403,10 +3522,14 @@ def ContractDecl.constructorFunctionFromOrders?
     sourceConstants.map (StateVarDecl.resolveStructs structEnv)
   let storageOrder :=
     storageOrder.map
-      (ContractDecl.resolveStructsInHierarchy structEnv structHierarchy)
+      (fun decl =>
+        ContractDecl.resolveStructsInHierarchy (structEnvFor decl)
+          structHierarchy decl)
   let dispatchOrder :=
     dispatchOrder.map
-      (ContractDecl.resolveStructsInHierarchy structEnv structHierarchy)
+      (fun decl =>
+        ContractDecl.resolveStructsInHierarchy (structEnvFor decl)
+          structHierarchy decl)
   let postStructUsingContracts := allContracts
   let postStructUsingSourceDecls :=
     usingSourceDecls.map (UsingDecl.resolveStructs structEnv)
@@ -3428,7 +3551,7 @@ def ContractDecl.constructorFunctionFromOrders?
       (ContractDecl.expandUsingSurface
         postStructUsingContracts postStructUsingFreeFunctions
         postStructUsingSourceDecls)
-  let allContracts := allContracts.map (ContractDecl.resolveUserTypes userEnv)
+  let allContracts := allContracts.map (fun decl => ContractDecl.resolveUserTypes (userEnvFor decl) decl)
   let constructorUsingDecls :=
     constructorUsingDecls.map (UsingDecl.resolveUserTypes userEnv)
   let sourceUsingDecls := sourceUsingDecls.map (UsingDecl.resolveUserTypes userEnv)
@@ -3437,8 +3560,8 @@ def ContractDecl.constructorFunctionFromOrders?
   let sourceErrors := sourceErrors.map (ErrorDecl.resolveUserTypes userEnv)
   let sourceConstants :=
     sourceConstants.map (StateVarDecl.resolveUserTypes userEnv)
-  let storageOrder := storageOrder.map (ContractDecl.resolveUserTypes userEnv)
-  let dispatchOrder := dispatchOrder.map (ContractDecl.resolveUserTypes userEnv)
+  let storageOrder := storageOrder.map (fun decl => ContractDecl.resolveUserTypes (userEnvFor decl) decl)
+  let dispatchOrder := dispatchOrder.map (fun decl => ContractDecl.resolveUserTypes (userEnvFor decl) decl)
   let interfaceIdEnv ← ContractDecls.interfaceIdEnv allContracts
   let allContracts := allContracts.map (ContractDecl.resolveInterfaceIds interfaceIdEnv)
   let sourceFunctions := sourceFunctions.map (FunctionDecl.resolveInterfaceIds interfaceIdEnv)
@@ -3507,7 +3630,7 @@ def ContractDecl.constructorFunctionFromOrders?
         -- library-qualified selector (`isOff(Lib.Mode)`), not the
         -- external-ABI one. Contract entries are unchanged.
         if decl.kind == ContractKind.library then
-          FunctionDecls.libraryQualifiedSelectorEntries structEnv decl.name
+          FunctionDecls.libraryQualifiedSelectorEntries (structEnvFor decl) decl.name
             (ContractDecl.directOrdinaryFunctions decl)
         else
           FunctionDecls.qualifiedSelectorEntries decl.name
@@ -3736,7 +3859,8 @@ def ContractDecl.constructorFunctionFromOrders?
           some SolidCore.Solidity.Source.AbiCleanup.none
         else do
           let cleanup ←
-            Ty.toCoreAbiCleanup? (Ty.resolveStructs structEnv param.ty)
+            Ty.toCoreAbiCleanup?
+              (Ty.resolveStructs (structEnvFor targetDecl) param.ty)
           if param.location == some DataLocation.memory then
             some (SolidCore.Solidity.Source.AbiCleanup.memoryEager cleanup)
           else
