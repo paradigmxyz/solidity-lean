@@ -1529,14 +1529,181 @@ def yul_create2_assignment(node: dict[str, Any]) -> tuple[str, str, str, str] | 
     return (f"Expr.ident {lean_string(target)}", value, f"Expr.ident {lean_string(code)}", salt)
 
 
+# Inline assembly of the Yul fragment (SolidCore/Solidity/Yul.lean): a block whose Yul code uses
+# only let, assignment, if, switch, for (with break and continue), nested blocks and the builtins
+# of YUL_BUILTINS, and reaches Solidity names only as solc's externalReferences: a local or
+# constant read as its word, or x.slot of a state variable or storage pointer. It translates to
+# Stmt.yul refs body, which TypeCheck.checkYul checks further (types, memory) and the core runs
+# (Source.yulExecList). Every other block is refused with the first part it cannot translate.
+YUL_BUILTINS = {
+    "add": "add", "sub": "sub", "mul": "mul", "div": "div", "mod": "mod", "lt": "lt", "gt": "gt",
+    "eq": "eq", "iszero": "iszero", "and": "and", "or": "or", "xor": "xor", "not": "not",
+    "shl": "shl", "shr": "shr", "byte": "byte", "sload": "sload", "sstore": "sstore",
+    "mload": "mload", "mstore": "mstore", "keccak256": "keccak256",
+    "calldataload": "calldataload", "caller": "caller",
+}
+YUL_STATEMENT_NAMES = {
+    "YulFunctionDefinition": "a Yul function definition",
+    "YulLeave": "leave",
+}
+
+
+class YulRefused(Exception):
+    pass
+
+
+def yul_fragment(node: dict[str, Any]) -> tuple[str, str]:
+    """The Lean (refs, body) of Stmt.yul for an inline assembly block of the Yul fragment; raises
+    YulRefused naming the first part outside it."""
+    if node.get("flags"):
+        raise YulRefused("inline assembly flags " + ", ".join(map(str, node.get("flags"))))
+    block = node.get("AST")
+    if not isinstance(block, dict) or block.get("nodeType") != "YulBlock":
+        raise YulRefused("inline assembly without a Yul block")
+    by_src: dict[Any, dict[str, Any]] = {}
+    for reference in node.get("externalReferences") or []:
+        if not isinstance(reference, dict):
+            raise YulRefused("a malformed external reference")
+        by_src[reference.get("src")] = reference
+    refs: list[tuple[str, bool]] = []
+
+    def ref_index(item: dict[str, Any]) -> int:
+        reference = by_src.get(item.get("src"))
+        name = item.get("name", "")
+        if reference is None:
+            raise YulRefused(f"Yul identifier {name} that names no Solidity declaration")
+        suffix = reference.get("suffix")
+        if reference.get("isOffset") or suffix == "offset":
+            raise YulRefused(f"{name}: .offset is outside the Yul fragment")
+        slot = bool(reference.get("isSlot")) or suffix == "slot"
+        if suffix not in (None, "", "slot"):
+            raise YulRefused(f"{name}: .{suffix} is outside the Yul fragment")
+        if reference.get("valueSize", 1) != 1:
+            raise YulRefused(f"{name}: a Solidity reference of more than one stack slot")
+        declaration = DECLARATION_BY_ID.get(reference.get("declaration"))
+        if declaration is None or not isinstance(declaration.get("name"), str):
+            raise YulRefused(f"{name}: a reference to something other than a variable")
+        key = (declaration["name"], slot)
+        if key not in refs:
+            refs.append(key)
+        return refs.index(key)
+
+    def literal(item: dict[str, Any]) -> int:
+        kind = item.get("kind")
+        if kind == "bool":
+            return 1 if item.get("value") == "true" else 0
+        if kind != "number":
+            raise YulRefused(f"a Yul {kind} literal")
+        try:
+            value = int(item.get("value"), 0)
+        except (TypeError, ValueError):
+            raise YulRefused(f"the Yul literal {item.get('value')!r}")
+        if not 0 <= value < 2 ** 256:
+            raise YulRefused(f"the Yul literal {value}, which is not a word")
+        return value
+
+    def expr(item: Any) -> str:
+        if not isinstance(item, dict):
+            raise YulRefused("a malformed Yul expression")
+        kind = item.get("nodeType")
+        if kind == "YulLiteral":
+            return f"(SolidCore.Solidity.Yul.Expr.lit {literal(item)})"
+        if kind == "YulIdentifier":
+            if item.get("src") in by_src:
+                return f"(SolidCore.Solidity.Yul.Expr.ext {ref_index(item)})"
+            return f"(SolidCore.Solidity.Yul.Expr.var {lean_string(item.get('name', ''))})"
+        if kind == "YulFunctionCall":
+            name = (item.get("functionName") or {}).get("name")
+            if name not in YUL_BUILTINS:
+                raise YulRefused(f"the Yul builtin {name}, which is outside the Yul fragment")
+            args = ", ".join(expr(a) for a in item.get("arguments") or [])
+            return f"(SolidCore.Solidity.Yul.Expr.call SolidCore.Solidity.Yul.Op.{YUL_BUILTINS[name]} [{args}])"
+        raise YulRefused(f"the Yul expression {kind}")
+
+    def stmts(items: Any) -> str:
+        return "[" + ", ".join(stmt(s) for s in items or []) + "]"
+
+    def body(item: Any) -> str:
+        if not isinstance(item, dict) or item.get("nodeType") != "YulBlock":
+            raise YulRefused("a malformed Yul block")
+        return stmts(item.get("statements"))
+
+    def stmt(item: Any) -> str:
+        if not isinstance(item, dict):
+            raise YulRefused("a malformed Yul statement")
+        kind = item.get("nodeType")
+        if kind in YUL_STATEMENT_NAMES:
+            raise YulRefused(YUL_STATEMENT_NAMES[kind] + ", which is outside the Yul fragment")
+        if kind == "YulVariableDeclaration":
+            names = item.get("variables") or []
+            if len(names) != 1:
+                raise YulRefused("a Yul let of several variables")
+            name = lean_string(names[0].get("name", ""))
+            value = item.get("value")
+            init = "none" if value is None else f"(some {expr(value)})"
+            return f"(SolidCore.Solidity.Yul.Stmt.letVar {name} {init})"
+        if kind == "YulAssignment":
+            targets = item.get("variableNames") or []
+            if len(targets) != 1:
+                raise YulRefused("a Yul assignment to several variables")
+            target = targets[0]
+            if target.get("src") in by_src:
+                t = f"(SolidCore.Solidity.Yul.Target.ext {ref_index(target)})"
+                if refs[ref_index(target)][1]:
+                    raise YulRefused(f"an assignment to {target.get('name')}")
+            else:
+                t = f"(SolidCore.Solidity.Yul.Target.var {lean_string(target.get('name', ''))})"
+            return f"(SolidCore.Solidity.Yul.Stmt.assign {t} {expr(item.get('value'))})"
+        if kind == "YulExpressionStatement":
+            return f"(SolidCore.Solidity.Yul.Stmt.expr {expr(item.get('expression'))})"
+        if kind == "YulBlock":
+            return f"(SolidCore.Solidity.Yul.Stmt.block {stmts(item.get('statements'))})"
+        if kind == "YulIf":
+            return f"(SolidCore.Solidity.Yul.Stmt.ifStmt {expr(item.get('condition'))} {body(item.get('body'))})"
+        if kind == "YulSwitch":
+            cases, default = [], "none"
+            for case in item.get("cases") or []:
+                if case.get("value") == "default":
+                    default = f"(some {body(case.get('body'))})"
+                else:
+                    cases.append(f"({literal(case.get('value'))}, {body(case.get('body'))})")
+            return (f"(SolidCore.Solidity.Yul.Stmt.switch {expr(item.get('expression'))} "
+                    f"[{', '.join(cases)}] {default})")
+        if kind == "YulForLoop":
+            return (f"(SolidCore.Solidity.Yul.Stmt.forLoop {body(item.get('pre'))} {expr(item.get('condition'))} "
+                    f"{body(item.get('post'))} {body(item.get('body'))})")
+        if kind == "YulBreak":
+            return "SolidCore.Solidity.Yul.Stmt.brk"
+        if kind == "YulContinue":
+            return "SolidCore.Solidity.Yul.Stmt.cont"
+        raise YulRefused(f"the Yul statement {kind}")
+
+    body_lean = body(block)
+    refs_lean = "[" + ", ".join(f"(Expr.ident {lean_string(n)}, {'true' if s else 'false'})" for n, s in refs) + "]"
+    return refs_lean, body_lean
+
+
+def yul_fragment_problem(node: dict[str, Any]) -> str | None:
+    """Why an inline assembly block is outside the Yul fragment, or None when it is inside."""
+    try:
+        yul_fragment(node)
+    except YulRefused as refused:
+        return str(refused)
+    return None
+
 def without_create2_assembly(value: Any) -> Any:
-    """The AST with every inline assembly block of the covered create2 shape left out, so the
-    node guard rejects every other block."""
+    """The AST with every inline assembly block of the covered create2 shape, or of the Yul
+    fragment, left out, so the node guard rejects every other block. A block of neither is
+    refused here with the first part of it outside the Yul fragment."""
     if isinstance(value, dict):
+        if value.get("nodeType") == "InlineAssembly" and yul_create2_assignment(value) is None:
+            problem = yul_fragment_problem(value)
+            if problem is not None:
+                fail("inline assembly outside the Yul fragment: " + problem)
         return {key: without_create2_assembly(child) for key, child in value.items()}
     if isinstance(value, list):
         return [without_create2_assembly(child) for child in value
-                if not (isinstance(child, dict) and yul_create2_assignment(child) is not None)]
+                if not (isinstance(child, dict) and child.get("nodeType") == "InlineAssembly")]
     return value
 
 
@@ -1685,9 +1852,13 @@ def stmt_from_node(node: dict[str, Any]) -> str:
         return "Stmt.modifierPlaceholder"
     if node_type == "InlineAssembly":
         create2 = yul_create2_assignment(node)
-        if create2 is None:
-            fail("inline assembly other than one create2 assignment is out of scope")
-        return "Stmt.assemblyCreate2 " + " ".join(f"({part})" for part in create2)
+        if create2 is not None:
+            return "Stmt.assemblyCreate2 " + " ".join(f"({part})" for part in create2)
+        try:
+            refs, body = yul_fragment(node)
+        except YulRefused as refused:
+            fail("inline assembly outside the Yul fragment: " + str(refused))
+        return f"Stmt.yul {refs} {body}"
     fail(f"unsupported statement node {node_type!r}")
 
 

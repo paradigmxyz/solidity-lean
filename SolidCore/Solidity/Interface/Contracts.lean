@@ -1123,6 +1123,7 @@ def Stmt.mentionedNamesFuel : Nat -> Stmt -> List Name
       | Stmt.unchecked body => go body
       | Stmt.inlineAssembly _ => []
       | Stmt.assemblyCreate2 t v c s => goExpr t ++ goExpr v ++ goExpr c ++ goExpr s
+      | Stmt.yul refs body => refs.flatMap (fun r => goExpr r.1)
       | Stmt.modifierPlaceholder => []
 
 def Ty.mentionedNames (ty : Ty) : List Name :=

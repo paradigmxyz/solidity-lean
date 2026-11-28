@@ -1,4 +1,5 @@
 import SolidCore.Solidity.Checked
+import SolidCore.Solidity.YulFuel
 
 /-!
 # Fuel extension for the source interpreter, along every path
@@ -241,7 +242,7 @@ set_option maxHeartbeats 1600000 in
 /-- One fuel layer of `Stmt.eval`, given monotonicity of the whole cluster at
     the previous fuel. One `case` per fuel-dependent statement arm; every
     fuel-free arm is discharged by the unfolding `simp` itself. -/
-private theorem eval_ext_step (n m : Nat)
+private theorem eval_ext_step (n m : Nat) (hnm : n ≤ m)
     (hEval : ∀ (table : FunctionTable) (context : Context) (runtime : Runtime)
       (stmt : Stmt),
       SolI.Ext (Stmt.eval n table context runtime stmt) (Stmt.eval m table context runtime stmt))
@@ -264,6 +265,19 @@ private theorem eval_ext_step (n m : Nat)
   cases stmt <;> simp only [Stmt.eval] <;> try exact SolI.Ext.refl _
   case block body =>
     ext_close (hList _ _ _ _)
+  case yul refs body =>
+    refine SolI.Ext.bind (SolI.Ext.refl _) ?_
+    intro v
+    cases v with
+    | error err => exact SolI.Ext.refl _
+    | ok consts =>
+      try simp only []
+      by_cases hoof : yulExecList n context refs consts { runtime := runtime.pushScope } body =
+          .error .outOfFuel
+      · simp only [hoof]
+        exact SolI.Ext.stop _
+      · rw [(yulExec_fuel_mono n m hnm).2.1 _ _ _ _ _ hoof]
+        exact SolI.Ext.refl _
   case captureReturn returnNames body =>
     ext_close (hEval _ _ _ _)
   case internalCall targets callee args =>
@@ -536,7 +550,7 @@ private theorem fuelExtAll (n : Nat) :
       | zero => exact absurd hm (Nat.not_succ_le_zero n)
       | succ m' =>
         have hm' : n ≤ m' := Nat.le_of_succ_le_succ hm
-        exact eval_ext_step n m'
+        exact eval_ext_step n m' hm'
           (fun tb c r s => ihEval m' hm' tb c r s)
           (fun tb c r ss => ihList m' hm' tb c r ss)
           (fun tb c r cd bd => ihWhile m' hm' tb c r cd bd)

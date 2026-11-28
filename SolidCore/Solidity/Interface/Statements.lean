@@ -3644,6 +3644,19 @@ def Expr.assemblyWordCore? : Expr -> Option CoreExpr
       if value < 2 ^ 256 then some (SolidCore.Solidity.Source.Expr.word value) else none
   | _ => none
 
+/-- A reference of an inline assembly block (`Stmt.yul`) as a core expression: a local as itself
+    (read and written by name), a literal as its word, a state variable's slot as
+    `storageSlot`, and a storage pointer local's slot as `storageRefSlot`. -/
+def Expr.yulRefCore? (storageNames : List Name) : Expr × Bool -> Option CoreExpr
+  | (Expr.ident name, false) => some (SolidCore.Solidity.Source.Expr.var name)
+  | (Expr.literal (Literal.number text), false) => do
+      let value ← parseNumberNat? text
+      if value < 2 ^ 256 then some (SolidCore.Solidity.Source.Expr.word value) else none
+  | (Expr.ident name, true) =>
+      if nameIn name storageNames then some (SolidCore.Solidity.Source.Expr.storageSlot name)
+      else some (SolidCore.Solidity.Source.Expr.storageRefSlot name [])
+  | _ => none
+
 def Stmt.lowerCore? (internalFuel : Nat) (ctx? : Option StmtLoweringCtx)
     (storageNames : List Name) (stmt : Stmt) : Option CoreStmt :=
   -- ITEM-2 (§3c collapse, phase 1): statements whose lowering is IDENTICAL
@@ -3661,6 +3674,11 @@ def Stmt.lowerCore? (internalFuel : Nat) (ctx? : Option StmtLoweringCtx)
   match stmt with
   | Stmt.empty => some SolidCore.Solidity.Source.Stmt.skip
   | Stmt.inlineAssembly "" => some SolidCore.Solidity.Source.Stmt.skip
+  -- An inline assembly block of the Yul fragment (checked by `checkYul`): its references as core
+  -- expressions, its Yul statements as they are.
+  | Stmt.yul refs body => do
+      let coreRefs ← refs.mapM (Expr.yulRefCore? storageNames)
+      some (SolidCore.Solidity.Source.Stmt.yul coreRefs body)
   -- Inline assembly `target := create2(value, add(code, 32), mload(code), salt)` over locals
   -- (checked by `checkAssemblyCreate2`): a Yul assignment writes the local's word as it is.
   | Stmt.assemblyCreate2 (Expr.ident target) value (Expr.ident code) salt => do
@@ -11594,6 +11612,8 @@ def Stmt.expandUsingInSeqFuel :
       | Stmt.inlineAssembly code => (Stmt.inlineAssembly code, env)
       | Stmt.assemblyCreate2 t v c s =>
           (Stmt.assemblyCreate2 (expandExpr t) (expandExpr v) (expandExpr c) (expandExpr s), env)
+      | Stmt.yul refs body =>
+          (Stmt.yul (refs.map (fun r => (expandExpr r.1, r.2))) body, env)
       | Stmt.modifierPlaceholder => (Stmt.modifierPlaceholder, env)
 
 def Stmt.expandUsing (contracts : List ContractDecl)
@@ -11889,6 +11909,9 @@ def Stmt.rewriteLibraryInternalCallsFuel (libraryName : Name)
   | fuel + 1, Stmt.assemblyCreate2 t v c s =>
       let go := Expr.rewriteLibraryInternalCallsFuel libraryName libraryFunctions env fuel
       Stmt.assemblyCreate2 (go t) (go v) (go c) (go s)
+  | fuel + 1, Stmt.yul refs body =>
+      let go := Expr.rewriteLibraryInternalCallsFuel libraryName libraryFunctions env fuel
+      Stmt.yul (refs.map (fun r => (go r.1, r.2))) body
   | _ + 1, Stmt.modifierPlaceholder => Stmt.modifierPlaceholder
 termination_by fuel _ => fuel
 
