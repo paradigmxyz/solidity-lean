@@ -507,7 +507,7 @@ theorem boolish_le (ρ : Val) : ∀ v : WExpr, boolish v = true → v.eval ρ �
     generalize b.eval ρ = y at *
     rcases (show x = 0 ∨ x = 1 by omega) with rfl | rfl <;>
       rcases (show y = 0 ∨ y = 1 by omega) with rfl | rfl <;> decide
-  | .lit _, h | .arg _, h | .init _, h | .sinit _, h | .sel _ _ _, h | .hash _ _, h | .caller, h
+  | .lit _, h | .arg _, h | .init _, h | .sinit _, h | .sel _ _ _, h | .hash _ _, h | .hash1 _, h | .caller, h
   | .un .not _, h | .bin .add _ _, h | .bin .sub _ _, h | .bin .mul _ _, h | .bin .div _ _, h
   | .bin .xor _ _, h | .bin .shl _ _, h | .bin .shr _ _, h | .bin .byte _ _, h => by
     simp [boolish] at h

@@ -45,6 +45,7 @@ def closedW : WExpr → Bool
   | .sinit _ => false
   | .sel c a b => closedW c && closedW a && closedW b
   | .hash _ _ => false
+  | .hash1 a => closedW a
   | .caller => false
 
 /-- **A closed word has one value.** -/
@@ -62,6 +63,7 @@ theorem eval_closedW {e : WExpr} (h : closedW e = true) (ρ ρ' : Val) : e.eval 
     simp only [closedW, Bool.and_eq_true] at h
     simp only [WExpr.eval, ihc h.1.1, iha h.1.2, ihb h.2]
   | hash _ _ => simp [closedW] at h
+  | hash1 a ih => simp only [closedW] at h; simp only [WExpr.eval, ih h]
   | caller => simp [closedW] at h
 
 /-- The valuation the erasure evaluates a closed condition at (any other gives the same value). -/

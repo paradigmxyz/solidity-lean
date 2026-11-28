@@ -123,6 +123,7 @@ theorem sub_eval {n : Nat} {σ : Val} (hl : n ≤ σ.args.length) (hs : List WEx
   | .sinit k => by simp only [sub, WExpr.eval, sub_eval hl hs k]; rfl
   | .sel c a b => by simp only [sub, WExpr.eval, sub_eval hl hs c, sub_eval hl hs a, sub_eval hl hs b]
   | .hash a b => by simp only [sub, WExpr.eval, sub_eval hl hs a, sub_eval hl hs b]; rfl
+  | .hash1 a => by simp only [sub, WExpr.eval, sub_eval hl hs a]
   | .caller => rfl
 
 theorem F.sub_holds {n : Nat} {σ : Val} (hl : n ≤ σ.args.length) (hs : List WExpr) :

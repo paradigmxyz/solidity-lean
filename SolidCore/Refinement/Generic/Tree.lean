@@ -1,3 +1,4 @@
+import EvmYul.SpongeHash.Keccak256
 import SolarTV.Sem
 
 /-!
@@ -89,6 +90,8 @@ inductive WExpr where
   | sel (c a b : WExpr)
   /-- The hash of the 64 bytes of the two words, big-endian (`Val.hash`). -/
   | hash (a b : WExpr)
+  /-- The hash of the 32 bytes of the word, big-endian (`hashWord`). -/
+  | hash1 (a : WExpr)
   /-- The account that sent the call (`msg.sender`), symbolic: `Val.caller`. -/
   | caller
   deriving DecidableEq, Repr
@@ -103,6 +106,17 @@ structure Val where
   /-- The caller's address, the value of `WExpr.caller`. -/
   caller : Nat
 
+/-- The bytes of the `n` low bytes of a number, big-endian. -/
+def beBytes : Nat → Nat → List Nat
+  | 0, _ => []
+  | n + 1, v => beBytes n (v / 256) ++ [v % 256]
+
+/-- Keccak-256 of the 32 bytes of a word, big-endian, read as a big-endian number:
+`keccak256(abi.encode(a))` of a word `a`, the hash of one word on both sides (SolidCore's
+Keccak-256 is this one; the oracle's agrees under `Hash1Ok`). -/
+def hashWord (a : Nat) : Nat :=
+  (EvmYul.SpongeHash.Keccak256.keccak256Bytes (beBytes 32 a)).foldl (fun acc b => acc * 256 + b % 256) 0
+
 /-- The value of a word of the call, below `2 ^ 256`. -/
 def WExpr.eval (ρ : Val) : WExpr → Nat
   | .lit n => n % wordSize
@@ -113,6 +127,7 @@ def WExpr.eval (ρ : Val) : WExpr → Nat
   | .sinit k => ρ.store (k.eval ρ) % wordSize
   | .sel c a b => if c.eval ρ = 0 then b.eval ρ else a.eval ρ
   | .hash a b => ρ.hash (a.eval ρ) (b.eval ρ) % wordSize
+  | .hash1 a => hashWord (a.eval ρ) % wordSize
   | .caller => ρ.caller % wordSize
 
 theorem WExpr.eval_lt (ρ : Val) : ∀ e : WExpr, e.eval ρ < wordSize
@@ -121,7 +136,7 @@ theorem WExpr.eval_lt (ρ : Val) : ∀ e : WExpr, e.eval ρ < wordSize
     split
     · exact WExpr.eval_lt ρ b
     · exact WExpr.eval_lt ρ a
-  | .lit _ | .arg _ | .init _ | .un _ _ | .bin _ _ _ | .sinit _ | .hash _ _ | .caller =>
+  | .lit _ | .arg _ | .init _ | .un _ _ | .bin _ _ _ | .sinit _ | .hash _ _ | .hash1 _ | .caller =>
     Nat.mod_lt _ (by decide)
 
 theorem eval_bin (ρ : Val) (op : BinOp) (a b : WExpr) :
@@ -400,6 +415,7 @@ def WExpr.norm : WExpr → WExpr
   | .sinit k => .sinit k.norm
   | .sel c a b => mkSel c.norm a.norm b.norm
   | .hash a b => .hash a.norm b.norm
+  | .hash1 a => .hash1 a.norm
   | .caller => .caller
 
 theorem WExpr.eval_norm (ρ : Val) : ∀ e : WExpr, e.norm.eval ρ = e.eval ρ
@@ -414,6 +430,7 @@ theorem WExpr.eval_norm (ρ : Val) : ∀ e : WExpr, e.norm.eval ρ = e.eval ρ
     rw [WExpr.norm, eval_mkSel]
     simp only [WExpr.eval, WExpr.eval_norm ρ c, WExpr.eval_norm ρ a, WExpr.eval_norm ρ b]
   | .hash a b => by simp only [WExpr.norm, WExpr.eval, WExpr.eval_norm ρ a, WExpr.eval_norm ρ b]
+  | .hash1 a => by simp only [WExpr.norm, WExpr.eval, WExpr.eval_norm ρ a]
   | .caller => rfl
 
 /-- A byte of output, a literal when its word is a constant. -/

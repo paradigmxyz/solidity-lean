@@ -156,6 +156,7 @@ def simpW : WExpr → WExpr
     if simpW c = .bin .lt (.lit 0) (simpW a) ∧ simpW b = .lit 0 then simpW a
     else .sel (simpW c) (simpW a) (simpW b)
   | .hash a b => .hash (simpW a) (simpW b)
+  | .hash1 a => .hash1 (simpW a)
   | e => e
 
 theorem eval_simpW (ρ : Val) : ∀ e : WExpr, (simpW e).eval ρ = e.eval ρ
@@ -197,6 +198,7 @@ theorem eval_simpW (ρ : Val) : ∀ e : WExpr, (simpW e).eval ρ = e.eval ρ
       · rfl
     · simp only [WExpr.eval, hc, ha, hb]
   | .hash a b => by simp only [simpW, WExpr.eval, eval_simpW ρ a, eval_simpW ρ b]
+  | .hash1 a => by simp only [simpW, WExpr.eval, eval_simpW ρ a]
 
 /-- An output byte with `simpW` applied to its word. -/
 def simpO : OByte → OByte

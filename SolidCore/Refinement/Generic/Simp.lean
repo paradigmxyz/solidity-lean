@@ -218,6 +218,7 @@ def bound (K : Facts) : WExpr → Nat
   | .sinit k => K.bound (.sinit k)
   | .sel _ a b => max (bound K a) (bound K b)
   | .hash a b => K.bound (.hash a b)
+  | .hash1 a => K.bound (.hash1 a)
   | .caller => K.bound .caller
 
 theorem orBound_sound {a b x y : Nat} (ha : a ≤ x) (hb : b ≤ y) {f : Nat → Nat → Nat}
@@ -313,6 +314,7 @@ theorem bound_sound {ρ : Val} {K : Facts} (h : K.Hold ρ) : ∀ e : WExpr, e.ev
       binBound_sound h op a b _ _ (bound_sound h a) (bound_sound h b)⟩
   | .sinit k => Facts.bound_sound h _
   | .hash a b => Facts.bound_sound h _
+  | .hash1 a => Facts.bound_sound h _
   | .caller => Facts.bound_sound h _
   | .sel c a b => by
     simp only [bound, WExpr.eval]
@@ -407,6 +409,7 @@ def WExpr.simp (K : Facts) : WExpr → WExpr
       | some false => b.simp K
       | none => .sel (c.simp K) (a.simp K) (b.simp K)
   | .hash a b => .hash (a.simp K) (b.simp K)
+  | .hash1 a => .hash1 (a.simp K)
   | .caller => .caller
 
 theorem eval_sAndLit {ρ : Val} {K : Facts} (h : K.Hold ρ) (a : WExpr) {m : Nat}
@@ -610,6 +613,7 @@ theorem WExpr.eval_simp {ρ : Val} {K : Facts} (h : K.Hold ρ) : ∀ e : WExpr, 
     simp only [WExpr.eval, WExpr.eval_simp h a, WExpr.eval_simp h b]
   | .sinit k => by simp only [WExpr.simp, WExpr.eval, WExpr.eval_simp h k]
   | .hash a b => by simp only [WExpr.simp, WExpr.eval, WExpr.eval_simp h a, WExpr.eval_simp h b]
+  | .hash1 a => by simp only [WExpr.simp, WExpr.eval, WExpr.eval_simp h a]
   | .caller => rfl
   | .sel c a b => by
     have hc := WExpr.eval_simp h c

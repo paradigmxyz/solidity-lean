@@ -127,6 +127,7 @@ def wj : WExpr → String
   | .sinit k => s!"[\"sinit\",{wj k}]"
   | .sel c a b => s!"[\"sel\",{wj c},{wj a},{wj b}]"
   | .hash a b => s!"[\"hash\",{wj a},{wj b}]"
+  | .hash1 a => s!"[\"hash1\",{wj a}]"
   | .caller => "[\"caller\"]"
 
 def arr (xs : List String) : String := "[" ++ String.intercalate "," xs ++ "]"

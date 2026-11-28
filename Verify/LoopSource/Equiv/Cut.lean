@@ -174,6 +174,7 @@ def argsBelow (n : Nat) : WExpr → Bool
   | .sinit k => argsBelow n k
   | .sel c a b => argsBelow n c && argsBelow n a && argsBelow n b
   | .hash a b => argsBelow n a && argsBelow n b
+  | .hash1 a => argsBelow n a
   | .caller => true
 
 /-- A slot's word: header word `k` is argument `n + k` of a header valuation. -/
