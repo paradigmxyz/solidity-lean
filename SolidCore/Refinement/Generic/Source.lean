@@ -657,6 +657,9 @@ def eraseExpr (fields : List StorageField) (S : SymState) : Expr → Option (Lis
   | .unary .logicalNot e => do
     let (gs, v) ← eraseExpr fields S e
     some (gs, .un .iszero v)
+  | .unary .bitNot e => do
+    let (gs, v) ← eraseExpr fields S e
+    some (gs, .un .not v)
   | .storageRead .header x [] =>
     match fieldOf? fields x with
     | some (k, off, bytes) => some ([], readField (S.writes.read (.lit k)) off bytes)
@@ -925,6 +928,21 @@ theorem apply_le (a b : Nat) (ha : a < wordSize) (hb : b < wordSize) :
   simp [BinaryOp.apply, Value.forceAbiLazy, BinaryOp.applyWord, bind, Except.bind, Functor.map,
     Except.map, gtWord_eq, Nat.mod_eq_of_lt ha, Nat.mod_eq_of_lt hb, boolWord, wordTruthy, h,
     SolidCore.Solidity.Shared.norm, modulus_eq]
+
+open SolidCore.Solidity.Shared in
+theorem notWord_eq (a : Nat) (ha : a < wordSize) : notWord a = wordSize - 1 - a := by
+  have hsub : ∀ x y : EvmYul.UInt256, x - y = x.sub y := fun _ _ => rfl
+  have h1 : (wordSize - 1) % wordSize = wordSize - 1 := Nat.mod_eq_of_lt (by omega)
+  have e : wordSize - a + (wordSize - 1) = (wordSize - 1 - a) + wordSize := by omega
+  simp only [notWord, liftEvmUnary, ofEvmWord, toEvmWord, EvmYul.UInt256.lnot]
+  rw [hsub, toNat_sub_u256, toNat_ofNat_u256, toNat_ofNat_u256, norm_lt ha, Nat.mod_eq_of_lt ha,
+    size_eq, h1, e, Nat.add_mod_right, Nat.mod_eq_of_lt (show wordSize - 1 - a < wordSize by omega),
+    norm_lt (show wordSize - 1 - a < wordSize by omega)]
+
+/-- SolidCore's `~` on a word is its complement, `UnOp.not`. -/
+theorem apply_bitNot (c : Bool) (a : Nat) (ha : a < wordSize) :
+    UnaryOp.apply c .bitNot (.word a) = .ok (.word (wordSize - 1 - a)) := by
+  simp [UnaryOp.apply, notWord_eq a ha]
 
 /-- SolidCore's `!` on a word is `iszero`. -/
 theorem apply_not (a : Nat) (ha : a < wordSize) :
@@ -2326,6 +2344,23 @@ theorem eval_erase (ρ : Val) (fields : List StorageField) (ctx : Context) (rt :
         MonadLift.monadLift, apply_not _ (v0.eval_lt ρ), SolI.ofExcept, pure,
         EvmCompiler.Simulation.Interaction.pure, WExpr.eval, UnOp.eval]
       split <;> rfl
+    case bitNot =>
+      cases he : eraseExpr fields S e with
+      | none => simp [eraseExpr, he] at h
+      | some p =>
+      obtain ⟨gs0, v0⟩ := p
+      simp only [eraseExpr, he, Option.bind_eq_bind, Option.bind_some, Option.some.injEq,
+        Prod.mk.injEq] at h
+      obtain ⟨rfl, rfl⟩ := h
+      have ih := eval_erase ρ fields ctx rt S hrel e gs0 v0 n he
+        (by simp [Expr.orderFuel] at hf; omega)
+      have hv := v0.eval_lt ρ
+      simp only [Expr.evalFuel, ih, hrel.checked]
+      refine exprResult_bind ?_
+      simp only [bind, EvmCompiler.Simulation.Interaction.bind, liftM, monadLift,
+        MonadLift.monadLift, apply_bitNot _ _ hv, SolI.ofExcept, pure,
+        EvmCompiler.Simulation.Interaction.pure, WExpr.eval, UnOp.eval,
+        Nat.mod_eq_of_lt (show wordSize - 1 - v0.eval ρ < wordSize by omega)]
     all_goals simp [eraseExpr] at h
   | caller =>
     simp only [eraseExpr, Option.some.injEq, Prod.mk.injEq] at h
