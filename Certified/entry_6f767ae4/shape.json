@@ -1,0 +1,37 @@
+{
+  "kind": "compiled",
+  "contract": "Certified.entry_6f767ae4.Lowering.contract?",
+  "fuel": "Certified.entry_6f767ae4.Lowering.fuel",
+  "valid": "SolidCore.Refinement.Shapes.genericValid (Certified.entry_6f767ae4.Lowering.fns) (Certified.entry_6f767ae4.Lowering.storageLit)",
+  "gas": "fun _ => 1458603",
+  "env": [],
+  "spec": "none: no specification requested",
+  "spec_modules": [
+    "entry_6f767ae4.Lowering",
+    "Verify.ShapeGeneric"
+  ],
+  "proof_module": "entry_6f767ae4.Shape",
+  "proof": "Certified.entry_6f767ae4.Shape.published",
+  "export_ns": "SolarTV.Export.entry_6f767ae4.Entry",
+  "generic": {
+    "lowering": "entry_6f767ae4.Lowering",
+    "ns": "Certified.entry_6f767ae4.Lowering",
+    "style": "core",
+    "check": "check_stage0",
+    "check_value": "checkValue_stage0",
+    "fns": "Certified.entry_6f767ae4.Lowering.fns",
+    "storage": "Certified.entry_6f767ae4.Lowering.storageLit"
+  },
+  "excluded": [
+    "deployment: the init code is not covered; the statement is about the runtime bytecode from any storage that holds the slots the constructor writes, as SolidCore's constructor run with no arguments leaves them",
+    "source model trusted: SolidCore's checked contract (the solc AST through scripts/solc_ast_to_lean_source.py and the type checker) is the meaning of the source (frontend trust boundary)",
+    "calls: one frame, caller 0x2000, contract at 0x1000, the block and transaction of Target.message; no external calls, GAS reads or return data in the code (the loop checker's fragment)",
+    "gas: the bound is the loop checker's (22100 per item times the final EVM IR's block fuel, plus memory), coarse; below it the bytecode may fail without effects, which equivalence admits",
+    "valid calls: echo(bool,uint256) ABI-encoded with clean argument words, any value below 2^256 (no function is payable: the value reverts on both sides), any storage covering the constructor's slots; other call data is outside the statement; payable functions not exercised"
+  ],
+  "source_ast": {
+    "file": "Certified/entry_6f767ae4/Source.lean",
+    "namespace": "Certified.entry_6f767ae4.Src",
+    "contract": "Entry"
+  }
+}

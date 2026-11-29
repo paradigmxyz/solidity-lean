@@ -775,3 +775,10 @@ proved from its replacement. Nothing imports them. -/
 lean_lib OracleAccepted where
   roots := #[`OracleAccepted.Bump, `OracleAccepted.VCCounter, `OracleAccepted.VCToken,
     `OracleAccepted.Assemble]
+
+-- entry_6f767ae4: the stages of Certified/entry_6f767ae4/entry_6f767ae4.sol's Entry and their kernel proofs, which
+-- solar's scripts/certify writes.
+lean_lib «entry_6f767ae4» where
+  srcDir := "Certified"
+  roots := #[`entry_6f767ae4.Proofs]
+  globs := #[.submodules `entry_6f767ae4]
