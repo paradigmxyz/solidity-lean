@@ -14975,6 +14975,302 @@
      }
     ]
    }
+  },
+  {
+   "name": "library-modifier-scope",
+   "description": "Lane 278: a library modifier's body is library code, so its unqualified calls (LmsSteps._bump, LmsSteps._check) name the library's own private functions wherever the modified library function is inlined, and the calling contract's same-named modifier (LibraryModifierScope.touch, taking a word) does not capture the library's. Before the fix the checked contract was refused (the inlined modifier's calls resolved to nothing). Forge: stepped(5) leaves out == 6006 (touch bumped a[0] before the body read it), guarded(3) leaves out == 4, guarded(7) reverts 'seven'. Lean imports the same source and must match.",
+   "forge": {
+    "root": "tests/forge-harness/library-modifier-scope",
+    "match_contract": "LibraryModifierScopeForgeTest",
+    "match_test": "test*",
+    "quiet": true
+   },
+   "solc_import": {
+    "source": "tests/forge-harness/library-modifier-scope/src/LibraryModifierScope.sol",
+    "contract": "LibraryModifierScope",
+    "namespace": "SolidCore.Solidity.SolcAstImport.LibraryModifierScope"
+   },
+   "lean": {
+    "imports": [
+     "SolidCore.Solidity.Checked",
+     "SolidCore.Witness.Checked"
+    ],
+    "evals": [
+     {
+      "label": "importedContractAccepted",
+      "expr": "SolidCore.Solidity.SolcAstImport.LibraryModifierScope.importedContractAccepted",
+      "expect": "true"
+     },
+     {
+      "label": "steppedBumpsBeforeBody",
+      "expr": "(match SolidCore.Solidity.TypeCheck.CheckedInput.callContract 64 SolidCore.Solidity.SolcAstImport.LibraryModifierScope.importedSourceUnit \"LibraryModifierScope\" (SolidCore.Solidity.Source.CallTarget.name \"stepped\") SolidCore.Solidity.Source.State.empty [SolidCore.Solidity.Source.Value.word 5] with\n  | Except.ok (SolidCore.Solidity.Source.CallResult.returned state _) =>\n      SolidCore.Solidity.Source.wordEq (state.loadSlot 0) 6006\n  | _ => false)",
+      "expect": "true"
+     },
+     {
+      "label": "guardedRunsLibraryCheck",
+      "expr": "(match SolidCore.Solidity.TypeCheck.CheckedInput.callContract 64 SolidCore.Solidity.SolcAstImport.LibraryModifierScope.importedSourceUnit \"LibraryModifierScope\" (SolidCore.Solidity.Source.CallTarget.name \"guarded\") SolidCore.Solidity.Source.State.empty [SolidCore.Solidity.Source.Value.word 3] with\n  | Except.ok (SolidCore.Solidity.Source.CallResult.returned state _) =>\n      SolidCore.Solidity.Source.wordEq (state.loadSlot 0) 4\n  | _ => false)",
+      "expect": "true"
+     },
+     {
+      "label": "guardedSevenReverts",
+      "expr": "(match SolidCore.Solidity.TypeCheck.CheckedInput.callContract 64 SolidCore.Solidity.SolcAstImport.LibraryModifierScope.importedSourceUnit \"LibraryModifierScope\" (SolidCore.Solidity.Source.CallTarget.name \"guarded\") SolidCore.Solidity.Source.State.empty [SolidCore.Solidity.Source.Value.word 7] with\n  | Except.ok (SolidCore.Solidity.Source.CallResult.reverted _ _) => true\n  | _ => false)",
+      "expect": "true"
+     }
+    ]
+   }
+  },
+  {
+   "name": "modifier-arg-alloc",
+   "description": "Lane 278: modifier arguments that allocate or hash memory (abi.encode(x, x), keccak256(abi.encode(x))) are evaluated in the modified function's scope, with the ANF pass every other expression gets, before the modifier body. Before the fix the checked contract was refused (the argument bindings skipped that pass). Forge: f(5) leaves seen == 69 (64 encoded bytes, then the body adds 5), g(5) leaves h == keccak256(abi.encode(5)). Lean imports the same source and must match.",
+   "forge": {
+    "root": "tests/forge-harness/modifier-arg-alloc",
+    "match_contract": "ModifierArgAllocForgeTest",
+    "match_test": "test*",
+    "quiet": true
+   },
+   "solc_import": {
+    "source": "tests/forge-harness/modifier-arg-alloc/src/ModifierArgAlloc.sol",
+    "contract": "ModifierArgAlloc",
+    "namespace": "SolidCore.Solidity.SolcAstImport.ModifierArgAlloc"
+   },
+   "lean": {
+    "imports": [
+     "SolidCore.Solidity.Checked",
+     "SolidCore.Witness.Checked"
+    ],
+    "evals": [
+     {
+      "label": "importedContractAccepted",
+      "expr": "SolidCore.Solidity.SolcAstImport.ModifierArgAlloc.importedContractAccepted",
+      "expect": "true"
+     },
+     {
+      "label": "encodedArgumentLength",
+      "expr": "(match SolidCore.Solidity.TypeCheck.CheckedInput.callContract 64 SolidCore.Solidity.SolcAstImport.ModifierArgAlloc.importedSourceUnit \"ModifierArgAlloc\" (SolidCore.Solidity.Source.CallTarget.name \"f\") SolidCore.Solidity.Source.State.empty [SolidCore.Solidity.Source.Value.word 5] with\n  | Except.ok (SolidCore.Solidity.Source.CallResult.returned state _) =>\n      SolidCore.Solidity.Source.wordEq (state.loadSlot 0) 69\n  | _ => false)",
+      "expect": "true"
+     },
+     {
+      "label": "hashedArgument",
+      "expr": "(match SolidCore.Solidity.TypeCheck.CheckedInput.callContract 64 SolidCore.Solidity.SolcAstImport.ModifierArgAlloc.importedSourceUnit \"ModifierArgAlloc\" (SolidCore.Solidity.Source.CallTarget.name \"g\") SolidCore.Solidity.Source.State.empty [SolidCore.Solidity.Source.Value.word 5] with\n  | Except.ok (SolidCore.Solidity.Source.CallResult.returned state _) =>\n      SolidCore.Solidity.Source.wordEq (state.loadSlot 1) 1546678032441257452667456735582814959992782782816731922691272282333561699760\n  | _ => false)",
+      "expect": "true"
+     }
+    ]
+   }
+  },
+  {
+   "name": "nested-type-scope",
+   "description": "Lane 278: nested enums, structs and user value types are scoped per contract in the executable lowering, as solc scopes them. Outside INested's hierarchy the bare names W, S and U are the file-level contract W, the two-field struct S and the uint128 value type U, never INested.W, INested.S or INested.U; inside NestedTypeScopeDerived (is INested) they are INested's. Before the fix one environment held every contract's nested types under bare names, so W resolved to the enum INested.W and NestedTypeScope did not translate. Forge: asContract(0x1234) leaves out == 0x1234 (an enum would reject it), asStruct(3, 4) leaves 7, asUdvt(300) leaves 300, asEnum(2) leaves 2, Derived.asNested(2) leaves 702 and asNested(3) reverts. Lean imports the same source and must match.",
+   "forge": {
+    "root": "tests/forge-harness/nested-type-scope",
+    "match_contract": "NestedTypeScopeForgeTest",
+    "match_test": "test*",
+    "quiet": true
+   },
+   "solc_import": {
+    "source": "tests/forge-harness/nested-type-scope/src/NestedTypeScope.sol",
+    "contract": "NestedTypeScope",
+    "namespace": "SolidCore.Solidity.SolcAstImport.NestedTypeScope"
+   },
+   "lean": {
+    "imports": [
+     "SolidCore.Solidity.Checked",
+     "SolidCore.Witness.Checked"
+    ],
+    "evals": [
+     {
+      "label": "importedContractAccepted",
+      "expr": "SolidCore.Solidity.SolcAstImport.NestedTypeScope.importedContractAccepted",
+      "expect": "true"
+     },
+     {
+      "label": "bareWIsTheContract",
+      "expr": "(match SolidCore.Solidity.TypeCheck.CheckedInput.callContract 64 SolidCore.Solidity.SolcAstImport.NestedTypeScope.importedSourceUnit \"NestedTypeScope\" (SolidCore.Solidity.Source.CallTarget.name \"asContract\") SolidCore.Solidity.Source.State.empty [SolidCore.Solidity.Source.Value.word 4660] with\n  | Except.ok (SolidCore.Solidity.Source.CallResult.returned state _) =>\n      SolidCore.Solidity.Source.wordEq (state.loadSlot 0) 4660\n  | _ => false)",
+      "expect": "true"
+     },
+     {
+      "label": "bareSIsTheFileStruct",
+      "expr": "(match SolidCore.Solidity.TypeCheck.CheckedInput.callContract 64 SolidCore.Solidity.SolcAstImport.NestedTypeScope.importedSourceUnit \"NestedTypeScope\" (SolidCore.Solidity.Source.CallTarget.name \"asStruct\") SolidCore.Solidity.Source.State.empty [SolidCore.Solidity.Source.Value.word 3, SolidCore.Solidity.Source.Value.word 4] with\n  | Except.ok (SolidCore.Solidity.Source.CallResult.returned state _) =>\n      SolidCore.Solidity.Source.wordEq (state.loadSlot 0) 7\n  | _ => false)",
+      "expect": "true"
+     },
+     {
+      "label": "bareUIsTheFileValueType",
+      "expr": "(match SolidCore.Solidity.TypeCheck.CheckedInput.callContract 64 SolidCore.Solidity.SolcAstImport.NestedTypeScope.importedSourceUnit \"NestedTypeScope\" (SolidCore.Solidity.Source.CallTarget.name \"asUdvt\") SolidCore.Solidity.Source.State.empty [SolidCore.Solidity.Source.Value.word 300] with\n  | Except.ok (SolidCore.Solidity.Source.CallResult.returned state _) =>\n      SolidCore.Solidity.Source.wordEq (state.loadSlot 0) 300\n  | _ => false)",
+      "expect": "true"
+     },
+     {
+      "label": "qualifiedEnum",
+      "expr": "(match SolidCore.Solidity.TypeCheck.CheckedInput.callContract 64 SolidCore.Solidity.SolcAstImport.NestedTypeScope.importedSourceUnit \"NestedTypeScope\" (SolidCore.Solidity.Source.CallTarget.name \"asEnum\") SolidCore.Solidity.Source.State.empty [SolidCore.Solidity.Source.Value.word 2] with\n  | Except.ok (SolidCore.Solidity.Source.CallResult.returned state _) =>\n      SolidCore.Solidity.Source.wordEq (state.loadSlot 0) 2\n  | _ => false)",
+      "expect": "true"
+     },
+     {
+      "label": "derivedSeesNestedTypes",
+      "expr": "(match SolidCore.Solidity.TypeCheck.CheckedInput.callContract 64 SolidCore.Solidity.SolcAstImport.NestedTypeScope.importedSourceUnit \"NestedTypeScopeDerived\" (SolidCore.Solidity.Source.CallTarget.name \"asNested\") SolidCore.Solidity.Source.State.empty [SolidCore.Solidity.Source.Value.word 2] with\n  | Except.ok (SolidCore.Solidity.Source.CallResult.returned state _) =>\n      SolidCore.Solidity.Source.wordEq (state.loadSlot 0) 702\n  | _ => false)",
+      "expect": "true"
+     },
+     {
+      "label": "derivedEnumRangeFromCalldata",
+      "expr": "(match (do\n  let program \u2190 SolidCore.Solidity.TypeCheck.CheckedInput.program SolidCore.Solidity.SolcAstImport.NestedTypeScope.importedSourceUnit\n  let derived \u2190 SolidCore.Solidity.TypeCheck.CheckedProgram.contract program \"NestedTypeScopeDerived\"\n  let cd \u2190 SolidCore.Solidity.TypeCheck.CheckedContract.functionCalldata derived \"asNested\" [SolidCore.Solidity.Source.Value.word 3]\n  SolidCore.Solidity.TypeCheck.CheckedContract.callCalldataFrom 64 derived SolidCore.Solidity.Source.State.empty 0xAA 0 cd) with\n  | Except.ok r => !r.success\n  | _ => false)",
+      "expect": "true"
+     }
+    ]
+   }
+  },
+  {
+   "name": "modifier-arg-scope",
+   "description": "Lane 278 (review of 1b5b7cb11): modifier arguments are evaluated in the modified function's scope, and the names the model declares in the modifier's block must not capture a caller parameter. Hoist temporaries for the argument bindings are numbered past every _sol_hoist_<n> the caller's scope or the arguments name; a caller scope or argument that uses the _sol_mod_ prefix of the fixed argument bindings is refused. Forge: PrefixScopeProbe.run(5) leaves 75 (an ANF temporary numbered from 0 would make it 77), PrefixTwoHoists.run(5, 4) leaves 7575, ModArgNameClash.run(5) leaves 15. Lean matches the first two and refuses ModArgNameClash (the parent 97e776c0b computed 11 there).",
+   "forge": {
+    "root": "tests/forge-harness/modifier-arg-scope",
+    "match_contract": "ModifierArgScopeForgeTest",
+    "match_test": "test*",
+    "quiet": true
+   },
+   "solc_import": {
+    "source": "tests/forge-harness/modifier-arg-scope/src/ModifierArgScope.sol",
+    "contract": "PrefixScopeProbe",
+    "namespace": "SolidCore.Solidity.SolcAstImport.ModifierArgScope"
+   },
+   "lean": {
+    "imports": [
+     "SolidCore.Solidity.Checked",
+     "SolidCore.Witness.Checked"
+    ],
+    "evals": [
+     {
+      "label": "importedContractAccepted",
+      "expr": "SolidCore.Solidity.SolcAstImport.ModifierArgScope.importedContractAccepted",
+      "expect": "true"
+     },
+     {
+      "label": "hoistNamedParameter",
+      "expr": "(match SolidCore.Solidity.TypeCheck.CheckedInput.callContract 64 SolidCore.Solidity.SolcAstImport.ModifierArgScope.importedSourceUnit \"PrefixScopeProbe\" (SolidCore.Solidity.Source.CallTarget.name \"run\") SolidCore.Solidity.Source.State.empty [SolidCore.Solidity.Source.Value.word 5] with\n  | Except.ok (SolidCore.Solidity.Source.CallResult.returned state _) =>\n      SolidCore.Solidity.Source.wordEq (state.loadSlot 0) 75\n  | _ => false)",
+      "expect": "true"
+     },
+     {
+      "label": "twoHoistsNamedParameters",
+      "expr": "(match SolidCore.Solidity.TypeCheck.CheckedInput.callContract 64 SolidCore.Solidity.SolcAstImport.ModifierArgScope.importedSourceUnit \"PrefixTwoHoists\" (SolidCore.Solidity.Source.CallTarget.name \"run\") SolidCore.Solidity.Source.State.empty [SolidCore.Solidity.Source.Value.word 5, SolidCore.Solidity.Source.Value.word 4] with\n  | Except.ok (SolidCore.Solidity.Source.CallResult.returned state _) =>\n      SolidCore.Solidity.Source.wordEq (state.loadSlot 0) 7575\n  | _ => false)",
+      "expect": "true"
+     },
+     {
+      "label": "modArgNamedParameterFailsClosed",
+      "expr": "(match SolidCore.Solidity.TypeCheck.CheckedInput.contract SolidCore.Solidity.SolcAstImport.ModifierArgScope.importedSourceUnit \"ModArgNameClash\" with\n  | Except.error _ => true\n  | Except.ok _ => false)",
+      "expect": "true"
+     }
+    ]
+   }
+  },
+  {
+   "name": "library-local-callee",
+   "description": "Lane 278 (review of 1b5b7cb11): the rewrite of library code's unqualified calls to the library's helpers resolves the callee by scope: a callee a parameter or local binds (here a local function pointer named update, set to chosen) is left alone, in a library modifier body and in a library function body alike, instead of being redirected to the private library function update. Forge: both paths write 2. Lean: the rewritten modifier and helper bodies still call the local update, not the library helper; the contract itself still does not translate (local function pointers in inlined library code), so the model fails closed rather than computing 1.",
+   "forge": {
+    "root": "tests/forge-harness/library-local-callee",
+    "match_contract": "LibraryLocalCalleeForgeTest",
+    "match_test": "test*",
+    "quiet": true
+   },
+   "solc_import": {
+    "source": "tests/forge-harness/library-local-callee/src/LibraryLocalCallee.sol",
+    "contract": "LibraryLocalCallee",
+    "namespace": "SolidCore.Solidity.SolcAstImport.LibraryLocalCallee"
+   },
+   "lean": {
+    "imports": [
+     "SolidCore.Solidity.Checked",
+     "SolidCore.Witness.Checked"
+    ],
+    "evals": [
+     {
+      "label": "importedContractAccepted",
+      "expr": "SolidCore.Solidity.SolcAstImport.LibraryLocalCallee.importedContractAccepted",
+      "expect": "true"
+     },
+     {
+      "label": "modifierKeepsLocalCallee",
+      "expr": "(let h := SolidCore.Solidity.Executable.libraryHelperNameForIndex \"LocalCalleeLib\" \"update\" 0\n  let r := ((SolidCore.Solidity.Executable.ContractDecls.libraryModifiers SolidCore.Solidity.SolcAstImport.LibraryLocalCallee.importedContracts).filter (fun m => m.name == \"applyUpdate\")).map (fun m => reprStr m.body)\n  r.length > 0 && r.all (fun s => (s.splitOn h).length == 1 && (s.splitOn \"Expr.ident \\\"update\\\"\").length > 1))",
+      "expect": "true"
+     },
+     {
+      "label": "helperKeepsLocalCallee",
+      "expr": "(let h := SolidCore.Solidity.Executable.libraryHelperNameForIndex \"LocalCalleeLib\" \"update\" 0\n  let r := ((SolidCore.Solidity.Executable.ContractDecl.libraryHelperFunctions [] SolidCore.Solidity.SolcAstImport.LibraryLocalCallee.importedContracts).filter (fun f => f.name == some (SolidCore.Solidity.Executable.libraryHelperNameForIndex \"LocalCalleeLib\" \"applyInBody\" 0))).map (fun f => reprStr f.body)\n  r.length > 0 && r.all (fun s => (s.splitOn h).length == 1 && (s.splitOn \"Expr.ident \\\"update\\\"\").length > 1))",
+      "expect": "true"
+     },
+     {
+      "label": "contractFailsClosed",
+      "expr": "(match SolidCore.Solidity.TypeCheck.CheckedInput.contract SolidCore.Solidity.SolcAstImport.LibraryLocalCallee.importedSourceUnit \"LibraryLocalCallee\" with\n  | Except.error _ => true\n  | Except.ok _ => false)",
+      "expect": "true"
+     }
+    ]
+   }
+  },
+  {
+   "name": "library-unnamed-binder",
+   "description": "Lane 278 (re-review of aed285548): an unnamed parameter or return declares no identifier, so it shadows nothing. The library-call rewrite's scope guard read the placeholder FunctionDecl.typeEnv gives an unnamed parameter (_arg0) or return (_ret0) as a binding of a callee of that name and left the library call bare; the rewrite's placeholders now carry # (libraryRewritePlaceholder), which no identifier contains. The calling contract declares its own _arg0 and _ret0. Forge: runParam leaves 1 and runReturn leaves 3 (the library's functions; the contract's would give 2 and 4). Lean imports the same source and must match.",
+   "forge": {
+    "root": "tests/forge-harness/library-unnamed-binder",
+    "match_contract": "LibraryUnnamedBinderForgeTest",
+    "match_test": "test*",
+    "quiet": true
+   },
+   "solc_import": {
+    "source": "tests/forge-harness/library-unnamed-binder/src/LibraryUnnamedBinder.sol",
+    "contract": "UnnamedBinder",
+    "namespace": "SolidCore.Solidity.SolcAstImport.LibraryUnnamedBinder"
+   },
+   "lean": {
+    "imports": [
+     "SolidCore.Solidity.Checked",
+     "SolidCore.Witness.Checked"
+    ],
+    "evals": [
+     {
+      "label": "importedContractAccepted",
+      "expr": "SolidCore.Solidity.SolcAstImport.LibraryUnnamedBinder.importedContractAccepted",
+      "expect": "true"
+     },
+     {
+      "label": "unnamedParameterCallsLibrary",
+      "expr": "(match SolidCore.Solidity.TypeCheck.CheckedInput.callContract 64 SolidCore.Solidity.SolcAstImport.LibraryUnnamedBinder.importedSourceUnit \"UnnamedBinder\" (SolidCore.Solidity.Source.CallTarget.name \"runParam\") SolidCore.Solidity.Source.State.empty [] with\n  | Except.ok (SolidCore.Solidity.Source.CallResult.returned state _) =>\n      SolidCore.Solidity.Source.wordEq (state.loadSlot 0) 1\n  | _ => false)",
+      "expect": "true"
+     },
+     {
+      "label": "unnamedReturnCallsLibrary",
+      "expr": "(match SolidCore.Solidity.TypeCheck.CheckedInput.callContract 64 SolidCore.Solidity.SolcAstImport.LibraryUnnamedBinder.importedSourceUnit \"UnnamedBinder\" (SolidCore.Solidity.Source.CallTarget.name \"runReturn\") SolidCore.Solidity.Source.State.empty [] with\n  | Except.ok (SolidCore.Solidity.Source.CallResult.returned state _) =>\n      SolidCore.Solidity.Source.wordEq (state.loadSlot 0) 3\n  | _ => false)",
+      "expect": "true"
+     }
+    ]
+   }
+  },
+  {
+   "name": "library-unnamed-modifier",
+   "description": "Lane 278 (re-review of aed285548): the same for an unnamed parameter of a library modifier, whose placeholder was _mod0. The caller declares no _mod0: the model's type checker refuses a library private function that shares its name with a function of the calling contract (sent to lane 235). Forge: runModifier leaves 5. Lean imports the same source and must match.",
+   "forge": {
+    "root": "tests/forge-harness/library-unnamed-modifier",
+    "match_contract": "LibraryUnnamedModifierForgeTest",
+    "match_test": "test*",
+    "quiet": true
+   },
+   "solc_import": {
+    "source": "tests/forge-harness/library-unnamed-modifier/src/LibraryUnnamedModifier.sol",
+    "contract": "UnnamedModifierBinder",
+    "namespace": "SolidCore.Solidity.SolcAstImport.LibraryUnnamedModifier"
+   },
+   "lean": {
+    "imports": [
+     "SolidCore.Solidity.Checked",
+     "SolidCore.Witness.Checked"
+    ],
+    "evals": [
+     {
+      "label": "importedContractAccepted",
+      "expr": "SolidCore.Solidity.SolcAstImport.LibraryUnnamedModifier.importedContractAccepted",
+      "expect": "true"
+     },
+     {
+      "label": "unnamedModifierParameterCallsLibrary",
+      "expr": "(match SolidCore.Solidity.TypeCheck.CheckedInput.callContract 64 SolidCore.Solidity.SolcAstImport.LibraryUnnamedModifier.importedSourceUnit \"UnnamedModifierBinder\" (SolidCore.Solidity.Source.CallTarget.name \"runModifier\") SolidCore.Solidity.Source.State.empty [] with\n  | Except.ok (SolidCore.Solidity.Source.CallResult.returned state _) =>\n      SolidCore.Solidity.Source.wordEq (state.loadSlot 0) 5\n  | _ => false)",
+      "expect": "true"
+     }
+    ]
+   }
   }
  ]
 }

@@ -1,0 +1,6 @@
+[profile.default]
+src = "src"
+test = "test"
+out = "../../.foundry-suites/library-local-callee/out"
+cache_path = "../../.foundry-suites/library-local-callee/cache"
+evm_version = "cancun"

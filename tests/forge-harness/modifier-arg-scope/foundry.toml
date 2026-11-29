@@ -1,0 +1,6 @@
+[profile.default]
+src = "src"
+test = "test"
+out = "../../.foundry-suites/modifier-arg-scope/out"
+cache_path = "../../.foundry-suites/modifier-arg-scope/cache"
+evm_version = "cancun"

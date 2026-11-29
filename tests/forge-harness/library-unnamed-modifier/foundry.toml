@@ -1,0 +1,6 @@
+[profile.default]
+src = "src"
+test = "test"
+out = "../../.foundry-suites/library-unnamed-modifier/out"
+cache_path = "../../.foundry-suites/library-unnamed-modifier/cache"
+evm_version = "cancun"
