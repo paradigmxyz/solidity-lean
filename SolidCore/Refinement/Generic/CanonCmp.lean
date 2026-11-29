@@ -69,6 +69,7 @@ def WExpr.cmp : WExpr → WExpr
   | .sinit k => .sinit k.cmp
   | .sel c a b => .sel c.cmp a.cmp b.cmp
   | .hash a b => .hash a.cmp b.cmp
+  | .hash1 a => .hash1 a.cmp
   | .caller => .caller
 
 theorem WExpr.eval_cmp (ρ : Val) : ∀ e : WExpr, e.cmp.eval ρ = e.eval ρ
@@ -82,6 +83,7 @@ theorem WExpr.eval_cmp (ρ : Val) : ∀ e : WExpr, e.cmp.eval ρ = e.eval ρ
   | .sel c a b => by
     simp only [WExpr.cmp, WExpr.eval, WExpr.eval_cmp ρ c, WExpr.eval_cmp ρ a, WExpr.eval_cmp ρ b]
   | .hash a b => by simp only [WExpr.cmp, WExpr.eval, WExpr.eval_cmp ρ a, WExpr.eval_cmp ρ b]
+  | .hash1 a => by simp only [WExpr.cmp, WExpr.eval, WExpr.eval_cmp ρ a]
   | .caller => rfl
 
 /-- A byte of output, its word's comparisons in the one spelling. -/
@@ -289,6 +291,7 @@ def WExpr.arith : WExpr → WExpr
   | .sinit k => .sinit k.arith
   | .sel c a b => .sel c.arith a.arith b.arith
   | .hash a b => .hash a.arith b.arith
+  | .hash1 a => .hash1 a.arith
   | .caller => .caller
 
 theorem WExpr.eval_arith (ρ : Val) : ∀ e : WExpr, e.arith.eval ρ = e.eval ρ
@@ -308,6 +311,7 @@ theorem WExpr.eval_arith (ρ : Val) : ∀ e : WExpr, e.arith.eval ρ = e.eval ρ
     simp only [WExpr.arith, WExpr.eval, WExpr.eval_arith ρ c, WExpr.eval_arith ρ a,
       WExpr.eval_arith ρ b]
   | .hash a b => by simp only [WExpr.arith, WExpr.eval, WExpr.eval_arith ρ a, WExpr.eval_arith ρ b]
+  | .hash1 a => by simp only [WExpr.arith, WExpr.eval, WExpr.eval_arith ρ a]
   | .caller => rfl
 
 /-- A byte of output, its word's arithmetic in the one spelling. -/

@@ -52,6 +52,7 @@ def tr : WExpr → Tm
   | .sinit k => .app "w.sinit" [tr k]
   | .sel c a b => .app "w.sel" [tr c, tr a, tr b]
   | .hash a b => .app "w.hash" [tr a, tr b]
+  | .hash1 a => .app "w.hash1" [tr a]
   | .caller => .app "w.caller" [.num 0]
 
 /-- The uninterpreted functions of `tr`, as `WExpr.eval ρ` computes them. -/
@@ -64,6 +65,7 @@ def uOf (ρ : Val) (f : String) (xs : List Int) : Int :=
   | "w.sinit", [k] => ((ρ.store k.toNat % W : Nat) : Int)
   | "w.sel", [c, a, b] => if c = 0 then b else a
   | "w.hash", [a, b] => ((ρ.hash a.toNat b.toNat % W : Nat) : Int)
+  | "w.hash1", [a] => ((hashWord a.toNat % W : Nat) : Int)
   | "w.caller", [_] => ((ρ.caller % W : Nat) : Int)
   | _, _ => 0
 
@@ -122,6 +124,7 @@ def subs : WExpr → List WExpr
   | .sinit k => .sinit k :: subs k
   | .sel c a b => .sel c a b :: (subs c ++ subs a ++ subs b)
   | .hash a b => .hash a b :: (subs a ++ subs b)
+  | .hash1 a => .hash1 a :: subs a
   | .caller => [.caller]
 
 /-- Every word is a word. -/
@@ -174,6 +177,7 @@ def leaves : WExpr → List WExpr
   | .sinit k => .sinit k :: leaves k
   | .sel c a b => leaves c ++ leaves a ++ leaves b
   | .hash a b => .hash a b :: (leaves a ++ leaves b)
+  | .hash1 a => .hash1 a :: leaves a
   | .caller => [.caller]
 
 def F.leaves (f : F) : List WExpr := f.words.flatMap Inv.leaves
@@ -211,6 +215,7 @@ def sub (n : Nat) (hs : List WExpr) : WExpr → WExpr
   | .sinit k => .sinit (sub n hs k)
   | .sel c a b => .sel (sub n hs c) (sub n hs a) (sub n hs b)
   | .hash a b => .hash (sub n hs a) (sub n hs b)
+  | .hash1 a => .hash1 (sub n hs a)
   | .caller => .caller
 
 def F.sub (n : Nat) (hs : List WExpr) : F → F

@@ -131,30 +131,33 @@ def WExpr.ac : WExpr → WExpr
   | .hash a b => .hash a.ac b.ac
   | e => e
 
-theorem WExpr.eval_addTerms (ρ : Val) : ∀ e : WExpr,
-    e.eval ρ = ((e.addTerms.1.map (·.eval ρ)).sum + e.addTerms.2) % wordSize
-  | .bin .add a b => by
-    have ha := WExpr.eval_addTerms ρ a
-    have hb := WExpr.eval_addTerms ρ b
-    simp only [WExpr.addTerms, List.map_append, List.sum_append, WExpr.eval, BinOp.eval]
-    rw [ha, hb]
-    simp only [Nat.mod_mod, Nat.add_mod_mod, Nat.mod_add_mod]
-    congr 1
-    omega
-  | .lit n => by simp [WExpr.addTerms, WExpr.eval]
-  | .arg i => by simp [WExpr.addTerms, Nat.mod_eq_of_lt (WExpr.eval_lt ρ _)]
-  | .init k => by simp [WExpr.addTerms, Nat.mod_eq_of_lt (WExpr.eval_lt ρ _)]
-  | .un op a => by simp [WExpr.addTerms, Nat.mod_eq_of_lt (WExpr.eval_lt ρ (.un op a))]
-  | .bin .sub a b | .bin .mul a b | .bin .div a b | .bin .lt a b | .bin .gt a b | .bin .eq a b
-  | .bin .and a b | .bin .or a b | .bin .xor a b | .bin .shl a b | .bin .shr a b
-  | .bin .byte a b => by
-    simp only [WExpr.addTerms, List.map_cons, List.map_nil, List.sum_cons, List.sum_nil,
-      Nat.add_zero]
+theorem WExpr.eval_addTerms (ρ : Val) (e : WExpr) :
+    e.eval ρ = ((e.addTerms.1.map (·.eval ρ)).sum + e.addTerms.2) % wordSize := by
+  have single : ∀ e : WExpr, e.addTerms = ([e], 0) →
+      e.eval ρ = ((e.addTerms.1.map (·.eval ρ)).sum + e.addTerms.2) % wordSize := by
+    intro e h
+    rw [h]
+    simp only [List.map_cons, List.map_nil, List.sum_cons, List.sum_nil, Nat.add_zero]
     exact (Nat.mod_eq_of_lt (WExpr.eval_lt ρ _)).symm
-  | .sinit k => by simp [WExpr.addTerms, Nat.mod_eq_of_lt (WExpr.eval_lt ρ (.sinit k))]
-  | .sel c a b => by simp [WExpr.addTerms, Nat.mod_eq_of_lt (WExpr.eval_lt ρ (.sel c a b))]
-  | .hash a b => by simp [WExpr.addTerms, Nat.mod_eq_of_lt (WExpr.eval_lt ρ (.hash a b))]
-  | .caller => by simp [WExpr.addTerms, Nat.mod_eq_of_lt (WExpr.eval_lt ρ .caller)]
+  induction e with
+  | lit n => simp [WExpr.addTerms, WExpr.eval]
+  | bin op a b iha ihb =>
+    cases op
+    case add =>
+      simp only [WExpr.addTerms, List.map_append, List.sum_append, WExpr.eval, BinOp.eval]
+      rw [iha, ihb]
+      simp only [Nat.mod_mod, Nat.add_mod_mod, Nat.mod_add_mod]
+      congr 1
+      omega
+    all_goals exact single _ (by simp [WExpr.addTerms])
+  | arg i => exact single _ (by simp [WExpr.addTerms])
+  | init k => exact single _ (by simp [WExpr.addTerms])
+  | un op a => exact single _ (by simp [WExpr.addTerms])
+  | sinit k => exact single _ (by simp [WExpr.addTerms])
+  | sel c a b => exact single _ (by simp [WExpr.addTerms])
+  | hash a b => exact single _ (by simp [WExpr.addTerms])
+  | hash1 a => exact single _ (by simp [WExpr.addTerms])
+  | caller => exact single _ (by simp [WExpr.addTerms])
 
 theorem WExpr.eval_sumOf (ρ : Val) : ∀ ts : List WExpr,
     (WExpr.sumOf ts).eval ρ = (ts.map (·.eval ρ)).sum % wordSize
@@ -192,7 +195,7 @@ theorem WExpr.eval_ac (ρ : Val) : ∀ e : WExpr, e.ac.eval ρ = e.eval ρ
   | .sel c a b => by simp only [WExpr.ac, WExpr.eval, WExpr.eval_ac ρ c, WExpr.eval_ac ρ a,
       WExpr.eval_ac ρ b]
   | .hash a b => by simp only [WExpr.ac, WExpr.eval, WExpr.eval_ac ρ a, WExpr.eval_ac ρ b]
-  | .lit _ | .arg _ | .init _ | .caller => rfl
+  | .lit _ | .arg _ | .init _ | .caller | .hash1 _ => rfl
 
 /-- A byte of output, its word's sums in one order. -/
 def OByte.ac : OByte → OByte

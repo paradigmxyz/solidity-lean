@@ -213,6 +213,7 @@ theorem csplitCond_eval (ρ : Val) (A : Callee) : ∀ (c : WExpr) (t e : CTree),
   | .sinit _, t, e => cbranch_eval ρ A _ t e
   | .sel _ _ _, t, e => cbranch_eval ρ A _ t e
   | .hash _ _, t, e => cbranch_eval ρ A _ t e
+  | .hash1 _, t, e => cbranch_eval ρ A _ t e
   | .bin .add _ _, t, e => cbranch_eval ρ A _ t e
   | .bin .sub _ _, t, e => cbranch_eval ρ A _ t e
   | .bin .mul _ _, t, e => cbranch_eval ρ A _ t e
@@ -239,6 +240,7 @@ theorem csplitCond_reach (ρ : Val) : ∀ (c : WExpr) (t e : CTree),
   | .sinit _, t, e => cbranch_reach ρ _ t e
   | .sel _ _ _, t, e => cbranch_reach ρ _ t e
   | .hash _ _, t, e => cbranch_reach ρ _ t e
+  | .hash1 _, t, e => cbranch_reach ρ _ t e
   | .bin .add _ _, t, e => cbranch_reach ρ _ t e
   | .bin .sub _ _, t, e => cbranch_reach ρ _ t e
   | .bin .mul _ _, t, e => cbranch_reach ρ _ t e

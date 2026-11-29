@@ -85,6 +85,7 @@ def instW (base len : Nat) (θ : Nat → WExpr) : WExpr → WExpr
   | .sinit k => .sinit (instW base len θ k)
   | .sel c a b => .sel (instW base len θ c) (instW base len θ a) (instW base len θ b)
   | .hash a b => .hash (instW base len θ a) (instW base len θ b)
+  | .hash1 a => .hash1 (instW base len θ a)
   | .caller => .caller
 
 /-- **Instantiating is evaluating at the extended valuation.** -/
@@ -108,6 +109,7 @@ theorem eval_instW (ρ : Val) (base len : Nat) (θ : Nat → WExpr) : ∀ e : WE
       eval_instW ρ base len θ b]
   | .hash a b => by
     simp only [instW, WExpr.eval, eval_instW ρ base len θ a, eval_instW ρ base len θ b]; rfl
+  | .hash1 a => by simp only [instW, WExpr.eval, eval_instW ρ base len θ a]
   | .caller => rfl
 
 /-- Every argument word of `e` is below `base`. -/
@@ -120,6 +122,7 @@ def belowW (base : Nat) : WExpr → Bool
   | .sinit k => belowW base k
   | .sel c a b => belowW base c && belowW base a && belowW base b
   | .hash a b => belowW base a && belowW base b
+  | .hash1 a => belowW base a
   | .caller => true
 
 theorem eval_extV_below (ρ : Val) (base len : Nat) (f : Nat → Nat) : ∀ e : WExpr,
@@ -145,6 +148,9 @@ theorem eval_extV_below (ρ : Val) (base len : Nat) (f : Nat → Nat) : ∀ e : 
   | .hash a b, h => by
     simp only [belowW, Bool.and_eq_true] at h
     simp only [WExpr.eval, eval_extV_below ρ base len f a h.1, eval_extV_below ρ base len f b h.2]; rfl
+  | .hash1 a, h => by
+    simp only [belowW] at h
+    simp only [WExpr.eval, eval_extV_below ρ base len f a h]
   | .caller, _ => rfl
 
 /-- One more than the largest argument word `e` mentions (`0` when none). -/
@@ -157,6 +163,7 @@ def maxArgW : WExpr → Nat
   | .sinit k => maxArgW k
   | .sel c a b => max (maxArgW c) (max (maxArgW a) (maxArgW b))
   | .hash a b => max (maxArgW a) (maxArgW b)
+  | .hash1 a => maxArgW a
   | .caller => 0
 
 /-! ### Bytes, logs, writes and states -/
