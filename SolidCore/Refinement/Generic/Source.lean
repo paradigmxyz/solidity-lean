@@ -196,6 +196,9 @@ inductive Tag where
   | sptr (n : Nat)
   | mref
   | tup1
+  /-- A memory array of `n` words held as a value, the array of zeros: a callee's return binding
+  before its body localizes it. -/
+  | zarr (n : Nat)
   deriving DecidableEq, Repr
 
 /-- SolidCore's value of a local of tag `t` whose word is `v`. A struct pointer whose word is 0
@@ -211,6 +214,7 @@ def Tag.val : Tag → Nat → Value
     if v = 0 then .storageRef uninitializedStorageReturnTarget else .storageSlotRef v (ptrLayout n)
   | .mref, v => .memoryRef v
   | .tup1, v => .tuple [.abiLazy (.uint 256) (.word v)]
+  | .zarr n, _ => .fixedArray (List.replicate n (.word 0))
 
 /-- Whether a word expression is a literal other than 0 below `2 ^ 256`, at every valuation. -/
 def nzLit : WExpr → Bool

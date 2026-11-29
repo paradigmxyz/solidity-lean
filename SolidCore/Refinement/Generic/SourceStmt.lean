@@ -436,6 +436,47 @@ def refCallOk (fn : InternalFunction) (args : List Expr) : Bool :=
     fn.params.all (fun p => !(fn.returns.any (·.name == p.name))) &&
     args.length == fn.params.length
 
+/-- The tag of an internal function's return binding: `zarr n` for a memory array of `n` words, the
+array of zeros SolidCore binds it to on entry, until the body localizes it. -/
+def rtag (b : BindingDecl) : Tag :=
+  match fixedWords? b.ty with
+  | some n => .zarr n
+  | none => .word
+
+/-- An internal call the fragment erases with a returned memory reference: each parameter a word or
+a memory array of words, one return, a memory array of words, and no two of its bindings named
+alike. -/
+def memRetOk (fn : InternalFunction) (args : List Expr) : Bool :=
+  fn.params.all (fun p => wordDecl p || memDecl p) &&
+    (match fn.returns with
+     | [r] => (fixedWords? r.ty).isSome && !r.isStorageRef
+     | _ => false) &&
+    decide ((fn.params ++ fn.returns).map (·.name)).Nodup &&
+    args.length == fn.params.length
+
+/-- The tags of such a callee's frame: its parameters by `ptag`, its return by `rtag`. -/
+def memRetTags (fn : InternalFunction) : Tags :=
+  fn.params.map (fun p => (p.name, ptag p)) ++ fn.returns.map (fun r => (r.name, rtag r))
+
+/-- The end of such a call: the returned reference assigned to its one target, a memory array
+local of the caller, or the callee's revert. -/
+def callLeafM (targets : List String) (S : SymState) : Leaf → Option Br
+  | .returned S1 [v] [.mref] =>
+    match targets with
+    | [t] =>
+      if S.tags.get t = .mref then do
+        let sc ← Scopes.set S.scopes t v
+        some (.leaf (.normal { S with scopes := sc, writes := S1.writes, logs := S1.logs, mem := S1.mem, next := S1.next }))
+      else none
+    | _ => none
+  | .reverted p => some (.leaf (.reverted p))
+  | _ => none
+
+/-- A `return` of one memory array local: the id of its object. -/
+def mrefRet? (S : SymState) : List Expr → Option Nat
+  | [.var a] => S.mref? a
+  | _ => none
+
 /-- A storage pointer the fragment knows: to a whole state variable, or to a struct of `n` whole-word
 fields at the literal slot `m`, `0 < m < 2 ^ 256`. -/
 inductive PtrV where
@@ -745,6 +786,14 @@ def eraseStmt (E : EraseEnv) : Nat → Stmt → SymState → Option Br
           let (id, ws, h) ← encTupEff? E.fields S e
           let L ← Scopes.set S.scopes x h
           some (.leaf (.normal { S with scopes := L, mem := (id, ws) :: S.mem }))
+      -- a memory array local to a memory array local: the reference
+      else if S.tags.get x = .mref then
+        match e with
+        | .var y => do
+          let id ← S.mref? y
+          let L ← Scopes.set S.scopes x (.lit id)
+          some (.leaf (.normal { S with scopes := L }))
+        | _ => none
       else do
         let (gs, v) ← eraseExpr E.fields S e
         let L ← S.setW x v
@@ -828,6 +877,10 @@ def eraseStmt (E : EraseEnv) : Nat → Stmt → SymState → Option Br
                 { S with scopes := S.scopes.declare x h, tags := (x, .bytes32) :: S.tags }))
           else none
     | .returnValues es =>
+      -- one memory array local: its reference
+      match mrefRet? S es with
+      | some id => some (.leaf (.returned S [.lit id] [.mref]))
+      | none =>
       match encRet? E.fields S es with
       | some h => some (.leaf (.returned S [h] [.bytes32]))
       | none =>
@@ -899,6 +952,13 @@ def eraseStmt (E : EraseEnv) : Nat → Stmt → SymState → Option Br
             tags := refTags fn, mem := S.mem, next := S.next }
         let b' ← b.bindLeaf (callLeafR fn targets S)
         some (guards gs b')
+      else if memRetOk fn args then do
+        let (gs, vs) ← eraseArgsM E.fields S fn.params args
+        let b ← eraseStmt E n fn.body
+          { scopes := [callFrame fn vs], writes := S.writes, logs := S.logs, caller := S.caller,
+            tags := memRetTags fn, mem := S.mem, next := S.next }
+        let b' ← b.bindLeaf (callLeafM targets S)
+        some (guards gs b')
       else none
     | .captureReturn names body => do
       let b ← eraseStmt E n body S
@@ -946,7 +1006,17 @@ def eraseStmt (E : EraseEnv) : Nat → Stmt → SymState → Option Br
       else none
     -- a memory array parameter's localization, of a local that already refers to a memory object:
     -- nothing
-    | .memoryLocalize _ x => if (S.mref? x).isSome then some (.leaf (.normal S)) else none
+    | .memoryLocalize ty x =>
+      if (S.mref? x).isSome then some (.leaf (.normal S))
+      else
+        -- a callee's returned memory array, still the array of zeros: a new object at the next id
+        match S.tags.get x, S.next with
+        | .zarr nw, some k =>
+          if fixedWords? ty = some nw ∧ Scopes.occ S.scopes x = 1 ∧ k < wordSize then do
+            let L ← Scopes.set S.scopes x (.lit k)
+            some (.leaf (.normal { S with scopes := L, tags := (x, .mref) :: S.tags, mem := (k, List.replicate nw (.lit 0)) :: S.mem, next := some (k + 1) }))
+          else none
+        | _, _ => none
     -- `a.pop()` of a dynamic array of words: Panic(0x31) on an empty array; otherwise the last
     -- element's slot cleared, then the length one less, in SolidCore's order
     | .storageArrayPop x => do
@@ -4785,6 +4855,302 @@ theorem eval_callM (ρ : Val) (E : EraseEnv) (ctx : Context) (rt : Runtime) (S :
   rw [hce]
   exact finish_call hrel hr r0 _ c hl0 hc
 
+theorem mref_lt {S : SymState} {x : String} {id : Nat} (h : S.mref? x = some id) : id < wordSize := by
+  unfold SymState.mref? at h
+  split at h
+  · split at h
+    · split at h
+      · rename_i hlt
+        simp only [Option.some.injEq] at h
+        subst h
+        exact hlt
+      · simp at h
+    · simp at h
+  · simp at h
+
+/-- A local of the scopes named `x` once, given the word `v` and the tag `t`: SolidCore's assignment of
+the value `t` gives `v`. -/
+theorem frameOfT_assign_retagV (ρ : Val) (T : Tags) (x : String) (t : Tag) (v : WExpr) :
+    ∀ (L L' : Locals), L.countP (fun p => p.1 == x) = 1 → L.set x v = some L' →
+      Frame.assign? (frameOfT ρ T L) x (t.val (v.eval ρ)) = some (frameOfT ρ ((x, t) :: T) L')
+  | [], _, h, _ => by simp at h
+  | (y, e) :: L, L', h, hs => by
+    by_cases hy : y = x
+    · subst hy
+      have h0 : L.countP (fun p => p.1 == y) = 0 := by
+        simp only [List.countP_cons, beq_self_eq_true, ↓reduceIte] at h; omega
+      simp only [Locals.set, ↓reduceIte, Option.some.injEq] at hs
+      subst hs
+      have hL := frameOfT_cons_fresh ρ T y t L (countP_fresh h0)
+      simp only [frameOfT, List.map_cons, Frame.assign?, ↓reduceIte, Tags.get_cons,
+        Option.some.injEq, List.cons.injEq, true_and] at hL ⊢
+      exact hL.symm
+    · have h1 : L.countP (fun p => p.1 == x) = 1 := by
+        have : (y == x) = false := by simp [hy]
+        simpa [List.countP_cons, this] using h
+      simp only [Locals.set, hy, ↓reduceIte, Option.map_eq_some_iff] at hs
+      obtain ⟨L0, hL0, rfl⟩ := hs
+      have ih := frameOfT_assign_retagV ρ T x t v L L0 h1 hL0
+      simp only [frameOfT, List.map_cons, Frame.assign?, hy, ↓reduceIte] at ih ⊢
+      rw [ih]
+      simp [Tags.get_cons, hy]
+
+theorem locals_set_isSome {L : Locals} {x : String} {v : WExpr}
+    (h : 0 < L.countP (fun p => p.1 == x)) : (L.set x v).isSome := by
+  induction L with
+  | nil => simp at h
+  | cons p L ih =>
+    obtain ⟨y, e⟩ := p
+    by_cases hy : y = x
+    · simp [Locals.set, hy]
+    · have : (y == x) = false := by simp [hy]
+      simp only [List.countP_cons, this, Bool.false_eq_true, ↓reduceIte, Nat.add_zero] at h
+      simp [Locals.set, hy, ih h]
+
+theorem locals_set_none_of_count {L : Locals} {x : String} {v : WExpr}
+    (h : L.countP (fun p => p.1 == x) = 0) : L.set x v = none := by
+  induction L with
+  | nil => rfl
+  | cons p L ih =>
+    obtain ⟨y, e⟩ := p
+    have hy : y ≠ x := by
+      intro hc
+      subst hc
+      simp at h
+    have h' : L.countP (fun p => p.1 == x) = 0 := by
+      have : (y == x) = false := by simp [hy]
+      simpa [List.countP_cons, this] using h
+    simp [Locals.set, hy, ih h']
+
+/-- The scopes' version: re-tagging and re-valuing the one local named `x`. -/
+theorem envT_assign_retagV (ρ : Val) (T : Tags) (x : String) (t : Tag) (v : WExpr) :
+    ∀ (sc sc' : Scopes), Scopes.occ sc x = 1 → Scopes.set sc x v = some sc' →
+      LocalEnv.assign? (sc.map (frameOfT ρ T)) x (t.val (v.eval ρ)) =
+        some (sc'.map (frameOfT ρ ((x, t) :: T)))
+  | [], _, h, _ => by simp [Scopes.occ] at h
+  | L :: rest, sc', h, hs => by
+    have hsum : L.countP (fun p => p.1 == x) + Scopes.occ rest x = 1 := by
+      simpa [Scopes.occ] using h
+    by_cases hL : L.countP (fun p => p.1 == x) = 0
+    · have hfr := countP_fresh hL
+      have hrest : Scopes.occ rest x = 1 := by omega
+      have hnone : Frame.assign? (frameOfT ρ T L) x (t.val (v.eval ρ)) = none := by
+        apply frame_assign_absent
+        intro q hq
+        obtain ⟨p, hp, rfl⟩ := List.mem_map.mp hq
+        exact hfr p hp
+      simp only [Scopes.set, locals_set_none_of_count hL, Option.map_eq_some_iff] at hs
+      obtain ⟨sc0, hsc0, rfl⟩ := hs
+      simp only [List.map_cons, LocalEnv.assign?, hnone, envT_assign_retagV ρ T x t v rest sc0 hrest hsc0,
+        frameOfT_cons_fresh ρ T x t L hfr, Option.map_some]
+    · have h1 : L.countP (fun p => p.1 == x) = 1 := by omega
+      have h0 : Scopes.occ rest x = 0 := by omega
+      have hfr := occ_zero_fresh h0
+      have hmap : rest.map (frameOfT ρ ((x, t) :: T)) = rest.map (frameOfT ρ T) := by
+        apply List.map_congr_left
+        intro M hM
+        exact frameOfT_cons_fresh ρ T x t M (hfr M hM)
+      cases hLs : L.set x v with
+      | none =>
+        have := locals_set_isSome (v := v) (show 0 < L.countP (fun p => p.1 == x) by omega)
+        simp [hLs] at this
+      | some L' =>
+        simp only [Scopes.set, hLs, Option.some.injEq] at hs
+        subst hs
+        simp only [List.map_cons, LocalEnv.assign?, frameOfT_assign_retagV ρ T x t v L L' h1 hLs, hmap]
+
+/-- A list of pairs whose first components differ holds each of its pairs under its first
+component. -/
+theorem lookup_of_mem_nodup : ∀ (l : List (String × Tag)) (p : String × Tag),
+    (l.map Prod.fst).Nodup → p ∈ l → l.lookup p.1 = some p.2
+  | [], _, _, h => by simp at h
+  | q :: l, p, hn, hp => by
+    simp only [List.map_cons, List.nodup_cons] at hn
+    rcases List.mem_cons.mp hp with rfl | hp
+    · simp [List.lookup]
+    · have hne : p.1 ≠ q.1 := by
+        intro hc
+        exact hn.1 (hc ▸ List.mem_map_of_mem hp)
+      have : (p.1 == q.1) = false := by simp [hne]
+      simp only [List.lookup, this]
+      exact lookup_of_mem_nodup l p hn.2 hp
+
+theorem memRetTags_get {fn : InternalFunction} (hn : ((fn.params ++ fn.returns).map (·.name)).Nodup) :
+    (∀ p ∈ fn.params, (memRetTags fn).get p.name = ptag p) ∧
+      (∀ r ∈ fn.returns, (memRetTags fn).get r.name = rtag r) := by
+  have hn' : ((memRetTags fn).map Prod.fst).Nodup := by
+    simpa [memRetTags, List.map_append, List.map_map, Function.comp_def] using hn
+  constructor
+  · intro p hp
+    have := lookup_of_mem_nodup (memRetTags fn) (p.name, ptag p) hn'
+      (List.mem_append_left _ (List.mem_map_of_mem hp))
+    simp [Tags.get, this]
+  · intro r hr
+    have := lookup_of_mem_nodup (memRetTags fn) (r.name, rtag r) hn'
+      (List.mem_append_right _ (List.mem_map_of_mem hr))
+    simp [Tags.get, this]
+
+theorem initialFrame_memret (ρ : Val) (fn : InternalFunction) (vs : List WExpr) {args : List Expr}
+    (hok : memRetOk fn args = true) (hl : vs.length = fn.params.length) :
+    fn.initialFrame? ((fn.params.zip vs).map fun q => (ptag q.1).val (q.2.eval ρ)) =
+      some (frameOfT ρ (memRetTags fn) (callFrame fn vs)) := by
+  simp only [memRetOk, Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq] at hok
+  obtain ⟨⟨⟨hp, hr⟩, hn⟩, -⟩ := hok
+  obtain ⟨hgp, hgr⟩ := memRetTags_get hn
+  obtain ⟨r, hrs⟩ : ∃ r, fn.returns = [r] := by
+    revert hr
+    cases fn.returns with
+    | nil => simp
+    | cons r rs => cases rs <;> simp
+  rw [hrs] at hr
+  simp only [Bool.and_eq_true, Option.isSome_iff_exists, Bool.not_eq_true'] at hr
+  obtain ⟨⟨n, hw⟩, hsr⟩ := hr
+  have hty := fixedWords?_spec hw
+  have hd : fn.returnDefaultBindings = [(r.name, .fixedArray (List.replicate n (.word 0)))] := by
+    simp [InternalFunction.returnDefaultBindings, hrs, BindingDecl.defaultBinding, hsr, hty,
+      Ty.defaultValue]
+  simp only [InternalFunction.initialFrame?, bindArgsRef_tags ρ fn.params vs hp hl, hd, callFrame,
+    frameOfT, List.map_append, List.map_map, Option.some.injEq, hrs]
+  congr 1
+  · apply List.map_congr_left
+    intro q hq
+    have hm := (List.of_mem_zip hq).1
+    simp [Function.comp_def, hgp q.1 hm]
+  · have hg := hgr r (by simp [hrs])
+    simp [hg, rtag, hw, Tag.val]
+
+/-- SolidCore returns a memory array local of `mrefRet?` as its reference. -/
+theorem eval_returnMref {ρ : Val} {fields : List StorageField} {ctx : Context} {rt : Runtime}
+    {S : SymState} (hrel : ExprRel ρ fields ctx rt S) {es : List Expr} {id : Nat}
+    (he : mrefRet? S es = some id) :
+    Expr.evalReturnList ctx rt es = .done (.ok ([.memoryRef id], rt)) := by
+  unfold mrefRet? at he
+  split at he
+  · rename_i a
+    have hl := hrel.mrefs a id he
+    have hmr : rt.lookupMemoryRef? a = some id := by simp [Runtime.lookupMemoryRef?, hl]
+    simp [Expr.evalReturnList, Expr.listEvalFuel, Expr.orderFuel, Expr.evalReturnListFuel,
+      Expr.evalReturnValue, hmr, pure, EvmCompiler.Simulation.Interaction.pure, bind,
+      EvmCompiler.Simulation.Interaction.bind]
+  · simp at he
+
+/-- An assignment of a memory array local to a memory array local: the reference. -/
+theorem eval_assignMref (ρ : Val) (E : EraseEnv) (ctx : Context) (rt : Runtime) (S : SymState)
+    (hrel : StmtRel ρ E ctx rt S) (n : Nat) {x y : String} {id : Nat} {L' : Scopes}
+    (hxm : S.tags.get x = .mref) (hid : S.mref? y = some id)
+    (hL : Scopes.set S.scopes x (.lit id) = some L') :
+    ∃ r, Stmt.eval (n + 1) E.tbl ctx rt (.assign (.var x) (.var y)) = .done (.ok r) ∧
+      LeafRel ρ E ctx r ((Br.leaf (.normal { S with scopes := L' })).eval ρ) := by
+  obtain ⟨old, hold⟩ := Scopes.get?_of_set hL
+  have hx : rt.lookupLocal? x = some (.memoryRef (old.eval ρ)) := by
+    simp [Runtime.lookupLocal?, hrel.frames, envT_lookup, hold, hxm, Tag.val]
+  have hy := hrel.expr.mrefs y id hid
+  have hlt := mref_lt hid
+  have ha := envT_assignT ρ S.tags x (.lit id) .mref hxm S.scopes
+  simp only [Tag.val, WExpr.eval, Nat.mod_eq_of_lt hlt, hL, Option.map_some] at ha
+  refine ⟨.normal { rt with locals := L'.map (frameOfT ρ S.tags) }, ?_, { hrel with frames := rfl }⟩
+  have ha' : LocalEnv.assign? rt.locals x (.memoryRef id) = some (L'.map (frameOfT ρ S.tags)) := by
+    rw [hrel.frames]; exact ha
+  rw [Stmt.eval]
+  simp only [Runtime.lookupMemoryRef?, hx, hy, Runtime.assignLocalRaw?, ha']
+  rfl
+
+theorem callLeafM_spec {targets : List String} {S : SymState} {l : Leaf} {c : Br}
+    (h : callLeafM targets S l = some c) :
+    (∃ p, l = .reverted p ∧ c = .leaf (.reverted p)) ∨
+      (∃ S1 v t sc, l = .returned S1 [v] [.mref] ∧ targets = [t] ∧ S.tags.get t = .mref ∧
+        Scopes.set S.scopes t v = some sc ∧
+        c = .leaf (.normal { S with scopes := sc, writes := S1.writes, logs := S1.logs, mem := S1.mem, next := S1.next })) := by
+  unfold callLeafM at h
+  split at h
+  · rename_i S1 v
+    split at h
+    · rename_i t
+      split at h
+      · rename_i htm
+        simp only [Option.bind_eq_bind, Option.bind_eq_some_iff, Option.some.injEq] at h
+        obtain ⟨sc, hsc, rfl⟩ := h
+        exact .inr ⟨S1, v, t, sc, rfl, rfl, htm, hsc, rfl⟩
+      · simp at h
+    · simp at h
+  · rename_i p
+    simp only [Option.some.injEq] at h
+    exact .inl ⟨p, rfl, h.symm⟩
+  · simp at h
+
+theorem finish_callM {ρ : Val} {E : EraseEnv} {ctx : Context} {rt : Runtime} {S : SymState}
+    (hrel : StmtRel ρ E ctx rt S) {fn : InternalFunction} {targets : List String} {r0 : BindingDecl}
+    (hrs : fn.returns = [r0]) (rc : Result) (l : Leaf) (c : Br) (h1 : LeafRel ρ E ctx rc l)
+    (h : callLeafM targets S l = some c) :
+    ∃ r, internalCallFinish fn targets rt.locals rc = .done (.ok r) ∧ LeafRel ρ E ctx r (c.eval ρ) := by
+  rcases callLeafM_spec h with ⟨p, rfl, rfl⟩ | ⟨S1, v, t, sc, rfl, rfl, htm, hsc, rfl⟩
+  · cases rc
+    case reverted rt1 err => exact ⟨.reverted rt1 err, rfl, h1⟩
+    all_goals simp [LeafRel] at h1
+  · cases rc
+    case returned rt1 vals =>
+      simp only [LeafRel] at h1
+      obtain ⟨h1, rfl⟩ := h1
+      obtain ⟨old, hold⟩ := Scopes.get?_of_set hsc
+      have hx : LocalEnv.lookup? rt.locals t = some (.memoryRef (old.eval ρ)) := by
+        simp [hrel.frames, envT_lookup, hold, htm, Tag.val]
+      have ha := envT_assignT ρ S.tags t v .mref htm S.scopes
+      simp only [Tag.val, hsc, Option.map_some] at ha
+      have ha' : LocalEnv.assign? rt.locals t (.memoryRef (v.eval ρ)) = some (sc.map (frameOfT ρ S.tags)) := by
+        rw [hrel.frames]; exact ha
+      refine ⟨.normal { rt1 with locals := sc.map (frameOfT ρ S.tags) }, ?_,
+        (show StmtRel ρ E ctx { rt1 with locals := sc.map (frameOfT ρ S.tags) }
+          { S with scopes := sc, writes := S1.writes, logs := S1.logs, mem := S1.mem, next := S1.next }
+          from { h1 with frames := rfl, sender := hrel.sender })⟩
+      simp [internalCallFinish, retVals, Tag.val, coerceReturnBindingsRef,
+        coerceReturnBindingsRef.coerce, hrs, internalCallAssign, Runtime.assignNamedValuesRef?,
+        Runtime.assignLocalRefAware?, Runtime.assignLocal?, Runtime.lookupLocal?, hx,
+        Runtime.assignLocalRaw?, ha', pure, EvmCompiler.Simulation.Interaction.pure, bind,
+        Except.bind, Except.pure]
+    all_goals simp [LeafRel] at h1
+
+theorem eval_callMR (ρ : Val) (E : EraseEnv) (ctx : Context) (rt : Runtime) (S : SymState)
+    (hrel : StmtRel ρ E ctx rt S) (n : Nat)
+    (ih : ∀ s S b, eraseStmt E n s S = some b → ∀ rt, StmtRel ρ E ctx rt S →
+      ∃ r, Stmt.eval n E.tbl ctx rt s = .done (.ok r) ∧ LeafRel ρ E ctx r (b.eval ρ))
+    {targets : List String} {callee : String} {args : List Expr} {fn : InternalFunction}
+    {gs vs : List WExpr} {b0 b : Br}
+    (hfn : E.tbl.lookup? callee = some fn) (hok : memRetOk fn args = true)
+    (hargs : eraseArgsM E.fields S fn.params args = some (gs, vs))
+    (hb0 : eraseStmt E n fn.body
+      { scopes := [callFrame fn vs], writes := S.writes, logs := S.logs, caller := S.caller,
+        tags := memRetTags fn, mem := S.mem, next := S.next } = some b0)
+    (hb1 : b0.bindLeaf (callLeafM targets S) = some b) :
+    ∃ r, Stmt.eval (n + 1) E.tbl ctx rt (.internalCall targets callee args) = .done (.ok r) ∧
+      LeafRel ρ E ctx r ((guards gs b).eval ρ) := by
+  obtain ⟨r0, hrs⟩ : ∃ r, fn.returns = [r] := by
+    simp only [memRetOk, Bool.and_eq_true] at hok
+    have hr := hok.1.1.2
+    revert hr
+    cases fn.returns with
+    | nil => simp
+    | cons r rs => cases rs <;> simp
+  obtain ⟨hvl, hel⟩ := eraseArgsM_length hargs
+  have hev := eval_argsM ρ E.fields ctx rt S hrel.expr fn.params args gs vs _ hargs
+    (length_lt_listEvalFuel args)
+  rw [Stmt.eval]
+  simp only [Expr.evalRefArgList, hev]
+  rw [guards_eval]
+  guard_cases hg : gs.any (fun g => g.eval ρ != 0)
+  simp only [caught_done_ok, bind_done_ok, hfn, internalCallEnter?,
+    initialFrame_memret ρ fn vs hok hvl]
+  have hctx : ({ ctx with checked := true } : Context) = ctx := by
+    rw [show true = ctx.checked from hrel.checked.symm]
+  have hrel0 : StmtRel ρ E ctx { rt with locals := [frameOfT ρ (memRetTags fn) (callFrame fn vs)] }
+      { scopes := [callFrame fn vs], writes := S.writes, logs := S.logs, caller := S.caller,
+        tags := memRetTags fn, mem := S.mem, next := S.next } :=
+    { hrel with frames := rfl }
+  obtain ⟨r1, hr1, hl1⟩ := ih fn.body _ b0 hb0 _ hrel0
+  rw [hctx, hr1, bind_done_ok]
+  obtain ⟨c, hc, hce⟩ := Br.bindLeaf_eval ρ hb1
+  rw [hce]
+  exact finish_callM hrel hrs r1 _ c hl1 hc
+
 theorem intCleanup_false_int (w b : Nat) (hw : w < wordSize) (hb0 : 0 < b) (hb : b ≤ 256) :
     intCleanup? false b (.int w) = intCast? b (.int w) := by
   have hn : SolidCore.Solidity.Shared.norm w = w := norm_lt hw
@@ -5164,7 +5530,13 @@ theorem eval_stmt (ρ : Val) (E : EraseEnv) (ctx : Context) :
           split at h
           case isFalse =>
             split at h
-            case isFalse => simp at h
+            case isFalse =>
+              split at h
+              case isFalse => simp at h
+              rename_i hmr
+              simp only [Option.bind_eq_bind, Option.bind_eq_some_iff, Option.some.injEq] at h
+              obtain ⟨⟨gs, vs⟩, hargs, b0, hb0, b1, hb1, rfl⟩ := h
+              exact eval_callMR ρ E ctx rt S hrel n ih hfn hmr hargs hb0 hb1
             rename_i hok
             simp only [Option.bind_eq_bind, Option.bind_eq_some_iff, Option.some.injEq] at h
             obtain ⟨⟨gs, vs⟩, hargs, b0, hb0, b1, hb1, rfl⟩ := h
@@ -5257,7 +5629,15 @@ theorem eval_stmt (ρ : Val) (E : EraseEnv) (ctx : Context) :
           · simp only [Option.bind_eq_bind, Option.bind_eq_some_iff, Option.some.injEq] at h
             obtain ⟨⟨id, ws, hh⟩, he, L', hL', rfl⟩ := h
             exact eval_assignB32Eff ρ E ctx rt S hrel n hxb he hL'
-        simp only [eraseStmt, hxi, hxb, ↓reduceIte, Option.bind_eq_bind, Option.bind_eq_some_iff,
+        by_cases hxm : S.tags.get x = .mref
+        · simp only [eraseStmt, hxi, hxb, hxm, ↓reduceIte, reduceCtorEq] at h
+          split at h
+          · rename_i y
+            simp only [Option.bind_eq_bind, Option.bind_eq_some_iff, Option.some.injEq] at h
+            obtain ⟨id, hid, L', hL', rfl⟩ := h
+            exact eval_assignMref ρ E ctx rt S hrel n hxm hid hL'
+          · simp at h
+        simp only [eraseStmt, hxi, hxb, hxm, ↓reduceIte, Option.bind_eq_bind, Option.bind_eq_some_iff,
           Option.some.injEq] at h
         obtain ⟨⟨gs, v⟩, he, L', hL', rfl⟩ := h
         obtain ⟨hxw, hL⟩ := SymState.setW_spec hL'
@@ -5531,6 +5911,20 @@ theorem eval_stmt (ρ : Val) (E : EraseEnv) (ctx : Context) :
     case returnValues es =>
       simp only [eraseStmt] at h
       split at h
+      · rename_i id hid
+        simp only [Option.some.injEq] at h
+        subst h
+        have hl := eval_returnMref hrel.expr hid
+        have hlt : id < wordSize := by
+          unfold mrefRet? at hid
+          split at hid
+          · exact mref_lt hid
+          · simp at hid
+        rw [Stmt.eval]
+        simp only [hl]
+        refine ⟨.returned rt [.memoryRef id], rfl, hrel, ?_⟩
+        simp [retVals, Tag.val, WExpr.eval, Nat.mod_eq_of_lt hlt]
+      split at h
       · rename_i hh hen
         simp only [Option.some.injEq] at h
         subst h
@@ -5800,7 +6194,44 @@ theorem eval_stmt (ρ : Val) (E : EraseEnv) (ctx : Context) :
         rw [Stmt.eval]
         simp only [Runtime.localizeMemoryLocal, hl]
         rfl
-      · simp at h
+      · split at h
+        · rename_i nw k htz hk
+          split at h
+          · rename_i hc
+            obtain ⟨hty, hocc, hkw⟩ := hc
+            simp only [Option.bind_eq_bind, Option.bind_eq_some_iff, Option.some.injEq] at h
+            obtain ⟨L, hL, rfl⟩ := h
+            obtain rfl := fixedWords?_spec hty
+            obtain ⟨old, hold⟩ := Scopes.get?_of_set hL
+            have hx : rt.lookupLocal? x = some (.fixedArray (List.replicate nw (.word 0))) := by
+              simp [Runtime.lookupLocal?, hrel.frames, envT_lookup, hold, htz, Tag.val]
+            have hnext := hrel.next k hk
+            set rt1 := (rt.allocMemory (.fixedArray (List.replicate nw (.word 0)))).1 with hrt1
+            have hz := storedValue_arr ρ rt (List.replicate nw (.lit 0))
+            rw [memArr_zeros] at hz
+            have hass := envT_assign_retagV ρ S.tags x .mref (.lit k) S.scopes L hocc hL
+            simp only [Tag.val, WExpr.eval, Nat.mod_eq_of_lt hkw] at hass
+            have hloc : rt.localizeMemoryLocal (.fixedArray nw .uint256) x =
+                some { rt1 with locals := L.map (frameOfT ρ ((x, .mref) :: S.tags)) } := by
+              simp [Runtime.localizeMemoryLocal, hx, Ty.coerceValue?, coerceList_zeros, hz, hrt1,
+                Runtime.allocMemory, hnext, Runtime.assignLocalRaw?, hrel.frames, hass, bind,
+                Option.bind]
+            refine ⟨.normal { rt1 with locals := L.map (frameOfT ρ ((x, .mref) :: S.tags)) }, ?_, ?_⟩
+            · rw [Stmt.eval]
+              simp only [hloc]
+              rfl
+            · have hm := memRel_insert hrel.mem k (List.replicate nw (.lit 0))
+              rw [memArr_zeros] at hm
+              exact { hrel with frames := rfl
+                                mem := fun id ws h => by
+                                  have := hm id ws h
+                                  simpa [Runtime.loadMemory?, hrt1, Runtime.allocMemory, hnext] using this
+                                next := fun k' hk' => by
+                                  simp only [Option.some.injEq] at hk'
+                                  subst hk'
+                                  simp [hrt1, Runtime.allocMemory, hnext] }
+          · simp at h
+        · simp at h
     case storageArrayPop x =>
       simp only [eraseStmt, Option.bind_eq_bind, Option.bind_eq_some_iff, Option.some.injEq] at h
       obtain ⟨k, hk, rfl⟩ := h
