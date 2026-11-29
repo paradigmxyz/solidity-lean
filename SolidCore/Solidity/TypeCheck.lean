@@ -6804,7 +6804,7 @@ def checkExpr (env : CheckEnv) :
           indexChecked.expectAssignableTo (Solidity.Ty.uint 256)
           let conditionalMemoryLValue :=
             match base with
-            | Solidity.Expr.ternary _ _ _ =>
+            | Solidity.Expr.ternary _ _ _ | Solidity.Expr.call _ _ =>
                 baseChecked.dataLocation? ==
                   some Solidity.DataLocation.memory
             | _ => false
@@ -6849,7 +6849,7 @@ def checkExpr (env : CheckEnv) :
             | _, _ => Except.ok ())
           let conditionalMemoryLValue :=
             match base with
-            | Solidity.Expr.ternary _ _ _ =>
+            | Solidity.Expr.ternary _ _ _ | Solidity.Expr.call _ _ =>
                 baseChecked.dataLocation? ==
                   some Solidity.DataLocation.memory
             | _ => false
