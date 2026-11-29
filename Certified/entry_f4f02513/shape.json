@@ -1,0 +1,73 @@
+{
+  "kind": "certified",
+  "contract": "Certified.entry_f4f02513.Lowering.contract?",
+  "fuel": "Certified.entry_f4f02513.Lowering.fuel",
+  "valid": "SolidCore.Refinement.Shapes.genericValid (Certified.entry_f4f02513.Lowering.fns) (Certified.entry_f4f02513.Lowering.storageLit)",
+  "gas": "fun _ => 1458603",
+  "env": [],
+  "spec": "solar-verify's export of the source's NatSpec in this run, read by the published statement (bundlePost, bundleAllowed)",
+  "spec_modules": [
+    "entry_f4f02513.Lowering",
+    "Verify.ShapeGeneric",
+    "Verify.Spec.TreeMap",
+    "Verify.ShapeSpecExport",
+    "Verify.Spec.GhostStep"
+  ],
+  "proof_module": "entry_f4f02513.Shape",
+  "proof": "Certified.entry_f4f02513.Shape.published",
+  "export_ns": "SolarTV.Export.entry_f4f02513.Entry",
+  "generic": {
+    "lowering": "entry_f4f02513.Lowering",
+    "ns": "Certified.entry_f4f02513.Lowering",
+    "style": "core",
+    "check": "check_stage0",
+    "check_value": "checkValue_stage0",
+    "fns": "Certified.entry_f4f02513.Lowering.fns",
+    "storage": "Certified.entry_f4f02513.Lowering.storageLit",
+    "spec_connect": {
+      "witness": "echo",
+      "ghost_fixed": true,
+      "using": []
+    },
+    "caller": "any",
+    "check_sym": "check_sym_stage0",
+    "check_value_sym": "checkValueSym_stage0"
+  },
+  "excluded": [
+    "deployment: the init code is not covered; the statement is about the runtime bytecode from any storage that holds the slots the constructor writes, as SolidCore's constructor run with no arguments leaves them",
+    "source model trusted: SolidCore's checked contract (the solc AST through scripts/solc_ast_to_lean_source.py and the type checker) is the meaning of the source (frontend trust boundary)",
+    "calls: one frame; the equivalence, the non-payable revert and the specification hold from every caller below 2^160 other than the contract (ctx.Ok), with the contract address and the block and transaction fixed; no external calls, GAS reads or return data in the code (the loop checker's fragment)",
+    "gas: the bound is the loop checker's (22100 per item times the final EVM IR's block fuel, plus memory), coarse; below it the bytecode may fail without effects, which equivalence admits",
+    "valid calls: echo(bool,uint256) ABI-encoded with clean argument words, any value below 2^256 (no function is payable: the value reverts on both sides), any storage covering the constructor's slots; other call data is outside the statement; payable functions not exercised",
+    "spec: solar-verify's export of the source's NatSpec, with its succeeds-if conditions; events are covered by equivalence",
+    "callers: from every caller below 2^160 other than the contract, at the gas bound of the checker with contexts (1502803): the exact bytecode runs as the source, a call with a value other than 0 reverts with empty output, no logs and unchanged storage, and every result meets the exported specification's allowed statuses and postcondition read in that caller's context (partial correctness); the Expected conjunct keeps the fixed frame"
+  ],
+  "source_ast": {
+    "file": "Certified/entry_f4f02513/Source.lean",
+    "namespace": "Certified.entry_f4f02513.Src",
+    "contract": "Entry"
+  },
+  "allowed_export": true,
+  "spec_export": {
+    "ctx": "SolidCore.Refinement.Shapes.ctxOfCall",
+    "step": "SolidCore.Refinement.Shapes.exportStep Certified.entry_f4f02513.gen.Entry.Spec.Entry"
+  },
+  "nonvacuous": "Certified.entry_f4f02513.Shape.nonvacuous",
+  "statement": "expected",
+  "source_unit": "Certified.entry_f4f02513.Src.importedSourceUnit",
+  "source_contract": "Entry",
+  "storage": "Certified.entry_f4f02513.Lowering.storageLit",
+  "entries": [
+    {
+      "signature": "echo(bool,uint256)",
+      "fn": "Certified.entry_f4f02513.Lowering.fn0",
+      "sel": 2404511224,
+      "arity": 2
+    }
+  ],
+  "any_caller": {
+    "module": "entry_f4f02513.AnyCaller",
+    "proof": "Certified.entry_f4f02513.AnyCaller.published_any",
+    "gas": "fun _ => 1502803"
+  }
+}
