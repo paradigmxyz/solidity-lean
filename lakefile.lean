@@ -789,3 +789,10 @@ lean_lib Certify where
 lean_exe certify where
   root := `Certify.Main
   supportInterpreter := true
+
+/-- The tests of certify's audit commands (tests/certify/CertifyTest.lean): `lake exe certifyTest`.
+They compile fixture modules with the toolchain's lean and run each command as certify runs it. -/
+lean_exe certifyTest where
+  root := `CertifyTest
+  srcDir := "tests/certify"
+  supportInterpreter := true

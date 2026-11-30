@@ -1,4 +1,5 @@
 import Lean.Data.Json
+import Certify.Audit
 
 /-! # Command registry of `lake exe certify`
 
@@ -16,7 +17,15 @@ structure Command where
   run : List String → IO UInt32
 
 /-- The commands, in the order `certify help` lists them. -/
-def commands : List Command := []
+def commands : List Command := [
+  { name := "replay", usage := Certify.Audit.Replay.replayUsage,
+    run := (Certify.Audit.catching "replay" <| Certify.Audit.Replay.runReplay ·) },
+  { name := "replay-account", usage := Certify.Audit.Replay.accountUsage,
+    run := (Certify.Audit.catching "replay-account" <| Certify.Audit.Replay.runAccount ·) },
+  { name := "check-final", usage := Certify.Audit.CheckFinal.usageText,
+    run := (Certify.Audit.catching "check-final" <| Certify.Audit.CheckFinal.run ·) },
+  { name := "axioms", usage := "ROOT MODULE... [--report FILE]",
+    run := (Certify.Audit.catching "axioms" <| Certify.Audit.Axioms.run ·) }]
 
 /-- Prints a usage error as JSON and returns 2. -/
 def usageError (msg : String) : IO UInt32 := do

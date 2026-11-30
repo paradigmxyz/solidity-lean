@@ -1,0 +1,474 @@
+import Certify.Cli
+
+/-! # Tests of the audit commands of `lake exe certify`
+
+```
+lake build certifyTest && lake exe certifyTest [unit|replay|check-final]
+```
+
+Each case compiles small fixture modules with the toolchain's `lean` into a scratch directory and
+runs the commands on them as `certify` runs them, in a process of their own (this executable, which
+dispatches `--certify COMMAND ...` to `Certify.Cli`). The replay cases are those of the earlier
+shell test of the closure replay: a published theorem whose proof reaches Init's lemmas through two
+modules, a deep library tamper, a `sorry` or an extra axiom deep in the closure, an omitted
+dependency, an omitted, overlapping or incomplete shard, a test-only defect in a receipt, a theorem
+whose type is not the statement, and a declaration the kernel never checked. The check-final cases
+are those of the published statement's negative controls that reach the checker (a stale or
+substituted bytecode, a statement that imports the proof module, is True, or needs no axiom, a
+proof by `sorry`, an unused `sorry` or a declared axiom beside the final, and the hijacks by the
+proof module: an alias and a macro); the axioms cases those of the module-wide guard, with
+`native_decide`, `bv_decide`, `@[extern]`, `@[implemented_by]` and `unsafe` declarations. Prints
+one line per case and exits 1 when any fails. -/
+
+open Lean System
+
+namespace CertifyTest
+
+structure Ctx where
+  self : String
+  lean : String
+  sysroot : String
+  tmp : FilePath
+
+structure Result where
+  code : UInt32
+  out : String
+  err : String
+  json : Json
+
+def Result.str (r : Result) (k : String) : String :=
+  (r.json.getObjValAs? String k).toOption.getD ""
+
+def Result.nat (r : Result) (k : String) : Nat :=
+  (r.json.getObjValAs? Nat k).toOption.getD 0
+
+def Result.ok (r : Result) : Bool :=
+  r.code == 0 && (r.json.getObjValAs? Bool "ok").toOption == some true
+
+/-- Runs `certify ARGS` with the fixture directory DIR as the search path. -/
+def certify (c : Ctx) (dir : FilePath) (args : List String) : IO Result := do
+  let o ← IO.Process.output {
+    cmd := c.self, args := ("--certify" :: args).toArray
+    env := #[("LEAN_PATH", some dir.toString), ("LEAN_SYSROOT", some c.sysroot),
+      ("CERTIFY_TRUSTED_ROOTS", none)] }
+  let line := (o.stdout.splitOn "\n").filter (!·.isEmpty) |>.getLast?.getD ""
+  return {
+    code := o.exitCode, out := o.stdout, err := o.stderr
+    json := (Json.parse line).toOption.getD .null }
+
+/-- Compiles the modules, in order, into DIR (each `(name, source)`). -/
+def compile (c : Ctx) (dir : FilePath) (mods : List (String × String)) : IO Unit := do
+  for (m, src) in mods do
+    let rel : FilePath := FilePath.mk (m.replace "." "/")
+    let file := dir / rel.addExtension "lean"
+    if let some p := file.parent then IO.FS.createDirAll p
+    IO.FS.writeFile file src
+    let o ← IO.Process.output {
+      cmd := c.lean
+      args := #["-o", (dir / rel.addExtension "olean").toString, file.toString]
+      cwd := dir, env := #[("LEAN_PATH", some dir.toString)] }
+    unless o.exitCode == 0 do
+      throw <| IO.userError s!"cannot build fixture {dir} ({m}): {o.stdout}{o.stderr}"
+
+/-- A fresh fixture directory. -/
+def fixture (c : Ctx) (name : String) (mods : List (String × String)) : IO FilePath := do
+  let d := c.tmp / name
+  if ← d.pathExists then IO.FS.removeDirAll d
+  IO.FS.createDirAll d
+  compile c d mods
+  return d
+
+/-- The failures so far. -/
+abbrev T := StateT (Array String) IO
+
+def check (name : String) (cond : Bool) (detail : String := "") : T Unit := do
+  if cond then IO.println s!"ok: {name}"
+  else
+    IO.println s!"FAIL: {name}{if detail.isEmpty then "" else ": " ++ detail.take 400}"
+    modify (·.push name)
+
+def contains (s pat : String) : Bool := (s.splitOn pat).length > 1
+
+def readFile (p : FilePath) : IO String := do
+  if ← p.pathExists then IO.FS.readFile p else return ""
+
+/-! ## The replay -/
+
+def deepGood := "theorem deepLemma (n : Nat) : n + 0 = n := Nat.add_zero n\n"
+def deepSorry := "theorem deepLemma (n : Nat) : n + 0 = n := by sorry\n"
+def deepAxiom := "axiom deepFact (n : Nat) : n + 0 = n\ntheorem deepLemma (n : Nat) : n + 0 = n := deepFact n\n"
+
+/-- Deep -> Mid -> Final, with Statement beside them. -/
+def replayModules (deep : String) (extra : List (String × String) := [])
+    (final := "import Mid\nimport Statement\ntheorem final : Statement := midLemma 3 4\n") :
+    List (String × String) :=
+  [("Deep", deep),
+   ("Mid", "import Deep\ntheorem midLemma (a b : Nat) : (a + 0) + b = a + b := by rw [deepLemma]\n"),
+   ("Statement", "def Statement : Prop := (3 + 0) + 4 = 3 + 4\ndef Other : Prop := 3 + 4 = 4 + 3\n")] ++
+  extra ++ [("Final", final)]
+
+def replay (c : Ctx) (dir : FilePath) (pre : String) (n : Nat) (flags : List String := [])
+    (stmt := "Statement") : IO Result :=
+  certify c dir (["replay"] ++ flags ++ ["Final", "final", stmt, (c.tmp / pre).toString,
+    "--receipt", (c.tmp / (pre ++ ".receipt")).toString, "--toolchain", c.sysroot,
+    "--shards", toString n])
+
+def account (c : Ctx) (pre : String) (n : Nat) : IO Result :=
+  certify c c.tmp ["replay-account", (c.tmp / pre).toString, toString n,
+    (c.tmp / (pre ++ ".receipt")).toString, "--theorem", "final", "--statement", "Statement",
+    "--toolchain", c.sysroot]
+
+def shardFile (c : Ctx) (pre : String) (k n : Nat) (ext : String) : FilePath :=
+  c.tmp / s!"{pre}.{k}-of-{n}.{ext}"
+
+/-- Copies the records of PRE (N shards) to NEW. -/
+def copyRecords (c : Ctx) (pre new : String) (n : Nat) : IO Unit := do
+  for k in [0:n] do
+    for ext in ["plan", "proofs", "out", "status"] do
+      IO.FS.writeFile (shardFile c new k n ext) (← IO.FS.readFile (shardFile c pre k n ext))
+
+def refused (name : String) (r : Result) : T Unit :=
+  check s!"{name} is refused" (r.code == 1 && !r.ok) s!"exit {r.code}: {r.out}{r.err}"
+
+def replayTests (c : Ctx) : T Unit := do
+  let good ← fixture c "good" (replayModules deepGood)
+  let sorryD ← fixture c "sorry" (replayModules deepSorry)
+  let axiomD ← fixture c "axiom" (replayModules deepAxiom)
+  -- Positive: one shard and three shards account for the same closure.
+  let g1 ← replay c good "g1" 1
+  check "the good closure replays in one shard" g1.ok s!"{g1.out}{g1.err}"
+  check "its summary is the accounting's" (contains (g1.str "message") "0 unaccounted") (g1.str "message")
+  let g3 ← replay c good "g3" 3
+  check "the good closure replays in three shards" g3.ok s!"{g3.out}{g3.err}"
+  check "one shard and three shards plan the same closure"
+    ((← readFile (shardFile c "g1" 0 1 "plan")) == (← readFile (shardFile c "g3" 0 3 "plan")) &&
+      !(← readFile (shardFile c "g1" 0 1 "plan")).isEmpty)
+  let r1 := (Json.parse (← readFile (c.tmp / "g1.receipt"))).toOption.getD .null
+  let r3 := (Json.parse (← readFile (c.tmp / "g3.receipt"))).toOption.getD .null
+  let get (j : Json) (k : String) : Json := (j.getObjVal? k).toOption.getD .null
+  let names : List String := match get r1 "constants" with
+    | .arr xs => xs.toList.filterMap fun x => match x with
+      | .arr #[.str n, _] => some n
+      | _ => none
+    | _ => []
+  let shardSum : Nat := match get r3 "shards" with
+    | .arr xs => xs.foldl (fun a s => a + ((s.getObjValAs? Nat "proofs_checked").toOption.getD 0)) 0
+    | _ => 0
+  let closure := (r1.getObjValAs? Nat "closure").toOption.getD 0
+  check "the receipts agree and hold the closure"
+    (get r1 "closure_sha256" == get r3 "closure_sha256" && get r1 "closure" == get r3 "closure" &&
+      closure > 100 &&
+      ["final", "midLemma", "deepLemma", "Nat.add_zero", "Statement", "Nat", "Eq"].all names.contains &&
+      (match get r1 "axioms" with
+        | .arr xs => xs.all fun a => [Json.str "propext", .str "Classical.choice", .str "Quot.sound"].contains a
+        | _ => false) &&
+      get r1 "sorry_present" == .bool false &&
+      some shardSum == (r1.getObjValAs? Nat "theorem_proofs").toOption)
+    s!"{r1.compress.take 300}"
+  check "the receipt has exactly the accounting's fields"
+    (((match r1 with
+      | .obj kvs => kvs.keys
+      | _ => []).mergeSort (· ≤ ·)) ==
+      (["closure", "replayed_count", "trusted_count", "trusted", "unaccounted", "unit", "theorem",
+        "statement", "closure_sha256", "kinds", "theorem_proofs", "axioms", "axioms_allowed",
+        "sorry_present", "constants", "shards", "checker", "toolchain"].mergeSort (· ≤ ·)))
+  -- The receipt as the interchange's replay_receipt document.
+  let doc := c.tmp / "gd.document.json"
+  let gd ← certify c good ["replay", "Final", "final", "Statement", (c.tmp / "gd").toString,
+    "--receipt", (c.tmp / "gd.receipt").toString, "--toolchain", c.sysroot, "--document", doc.toString]
+  let dj := (Json.parse (← readFile doc)).toOption.getD .null
+  let rj := (Json.parse (← readFile (c.tmp / "gd.receipt"))).toOption.getD .null
+  check "the replay writes its receipt as a replay_receipt document"
+    (gd.ok && get dj "schema" == .str "solar-certify" && get dj "version" == .str s!"{Certify.Schema.version.1}.{Certify.Schema.version.2}" &&
+      get dj "kind" == .str "replay_receipt" && get dj "body" == rj && rj != .null &&
+      (← readFile doc).endsWith "\n" &&
+      (← readFile doc).startsWith "{\n  \"body\": {\n    \"axioms\": [") (← readFile doc |>.map (fun s => (s.take 300).toString))
+  -- replay REQUEST: the request names the run; the records, receipt and document go beside it.
+  IO.FS.writeFile (good / "request.json") ("{\"schema\": \"solar-certify\", \"version\": \"1.2\", \"kind\": \"certify_request\", \"body\": " ++
+    "{\"name\": \"q\", \"contract\": \"C\", \"module\": \"Certified.q\", \"tier\": \"certified\", " ++
+    "\"source\": {\"path\": \"q.sol\", \"sha256\": \"00\"}, \"documents\": [], \"constructor_args\": [], " ++
+    "\"lean\": {\"heartbeats\": 200000, \"max_rec_depth\": null}, \"report\": \"report.json\"}}\n")
+  compile c good [
+    ("q.Statement", "namespace Certified.q.Final
+def Statement : Prop := ∀ p : Prop, p ∨ ¬p
+end Certified.q.Final
+"),
+    ("q.Final", "import q.Statement
+namespace Certified.q.Final
+theorem final : Statement := fun p => Classical.em p
+end Certified.q.Final
+")]
+  let rq ← certify c good ["replay", (good / "request.json").toString, "--shards", "2"]
+  let qd := (Json.parse (← readFile (good / "replay_receipt.json"))).toOption.getD .null
+  let qb := (qd.getObjVal? "body").toOption.getD .null
+  check "replay REQUEST replays the request's final and writes its replay_receipt beside it"
+    (rq.ok && get qd "kind" == .str "replay_receipt" &&
+      get qb "theorem" == .str "Certified.q.Final.final" &&
+      (← (good / "replay" / "receipt.json").pathExists)) s!"{rq.out}"
+  let bad ← certify c good ["replay", (c.tmp / "no-such-request.json").toString]
+  check "a missing request is refused with one JSON object" (bad.code == 1 && !bad.ok && !(bad.str "error").isEmpty) s!"{bad.out}"
+  -- A sorry, an axiom deep in the closure.
+  let s ← replay c sorryD "s" 1
+  refused "a sorry deep in the closure" s
+  check "the sorry is named" (contains (← readFile (shardFile c "s" 0 1 "out")) "sorryAx")
+  let a ← replay c axiomD "a" 1
+  refused "an axiom deep in the closure" a
+  check "the axiom is named" (contains (← readFile (shardFile c "a" 0 1 "out")) "deepFact")
+  -- A tampered Init lemma, in one shard and in three.
+  let t ← replay c good "t" 1 ["--tamper", "Nat.add_zero", "Nat.le_refl"]
+  refused "a tampered Init lemma (Nat.add_zero)" t
+  check "the kernel rejects the tampered Nat.add_zero"
+    (contains (← readFile (shardFile c "t" 0 1 "out")) "declaration type mismatch, 'Nat.add_zero'")
+    (← readFile (shardFile c "t" 0 1 "out"))
+  let t3 ← replay c good "t3" 3 ["--tamper", "Nat.add_zero", "Nat.le_refl"]
+  refused "a tampered Init lemma in three shards" t3
+  let sts ← (List.range 3).mapM fun k => return (← readFile (shardFile c "t3" k 3 "status")).trimAscii.toString
+  check "the tamper is caught by exactly its own shard" (sts.mergeSort (· ≤ ·) == ["0", "0", "1"]) s!"{sts}"
+  -- An omitted dependency.
+  let o ← replay c good "o" 1 ["--omit", "Nat.add_zero"]
+  refused "an omitted dependency (Nat.add_zero)" o
+  check "the kernel rejects the closure without Nat.add_zero"
+    (contains (← readFile (shardFile c "o" 0 1 "out")) "the kernel rejects the closure")
+  -- A harmless test-only run replays, and is still never accounted for.
+  let h ← replay c good "same" 1 ["--tamper", "deepLemma", "deepLemma"]
+  refused "a receipt from a test-only run" h
+  check "the harmless test-only run replays"
+    (contains (← readFile (shardFile c "same" 0 1 "out")) "\nREPLAYED ")
+  -- A theorem whose type is not the statement.
+  let ty ← replay c good "ty" 1 (stmt := "Other")
+  refused "a theorem whose type is not the statement" ty
+  check "the expected-type mismatch is named" (contains (ty.str "error") "the type of final is not exactly Other")
+    (ty.str "error")
+  -- A declaration added with the kernel check switched off: the environment reads it as a theorem,
+  -- only the kernel refuses it.
+  let skip ← fixture c "skip" (replayModules deepGood
+    (extra := [("Fake", "import Lean\nopen Lean Elab Command Term Meta in\nrun_cmd liftTermElabM do\n  let opt := Name.mkStr (Name.mkStr .anonymous \"debug\") \"skipKernelTC\"\n  withOptions (·.setBool opt true) do\n    addDecl (.thmDecl { name := `fake, levelParams := [], type := mkConst ``False, value := mkConst ``True.intro })\n")])
+    (final := "import Mid\nimport Statement\nimport Fake\ntheorem final : Statement := False.elim fake\n"))
+  let sk ← replay c skip "skip" 1
+  refused "a declaration the kernel never checked" sk
+  check "the kernel names it" (contains (← readFile (shardFile c "skip" 0 1 "out")) "fake")
+    (← readFile (shardFile c "skip" 0 1 "out"))
+  -- The accounting of the records: the good ones, then an omitted shard, a wrong count, an
+  -- overlap, a hole and a different closure.
+  let ok3 ← account c "g3" 3
+  check "the good records are accounted for" ok3.ok s!"{ok3.out}"
+  copyRecords c "g3" "m" 3
+  IO.FS.removeFile (shardFile c "m" 2 3 "status")
+  refused "an omitted shard" (← account c "m" 3)
+  copyRecords c "g3" "w" 3
+  refused "three shards accounted as two" (← account c "w" 2)
+  -- Overlap: shard 0's first proof also in shard 1, with shard 1's count fixed up.
+  let bumpCount (pre : String) (k : Nat) (count : Nat) : IO Unit := do
+    let f := shardFile c pre k 3 "out"
+    let ls := (← IO.FS.readFile f).splitOn "\n"
+    let ls := ls.map fun l =>
+      if l.startsWith "REPLAYED " then
+        match l.splitOn " constants, " with
+        | [a, b] => a ++ " constants, " ++ toString count ++ " theorem proofs" ++
+            String.join ((b.splitOn " theorem proofs").drop 1)
+        | _ => l
+      else l
+    IO.FS.writeFile f ("\n".intercalate ls)
+  copyRecords c "g3" "v" 3
+  let p0 := ((← IO.FS.readFile (shardFile c "v" 0 3 "proofs")).splitOn "\n").filter (!·.isEmpty)
+  let p1 := ((← IO.FS.readFile (shardFile c "v" 1 3 "proofs")).splitOn "\n").filter (!·.isEmpty)
+  let p1' := (p0.take 1 ++ p1).mergeSort (· ≤ ·)
+  IO.FS.writeFile (shardFile c "v" 1 3 "proofs") (String.join (p1'.map (· ++ "\n")))
+  bumpCount "v" 1 p1'.length
+  refused "overlapping shards" (← account c "v" 3)
+  copyRecords c "g3" "h" 3
+  IO.FS.writeFile (shardFile c "h" 0 3 "proofs") (String.join ((p0.drop 1).map (· ++ "\n")))
+  bumpCount "h" 0 (p0.length - 1)
+  refused "shards that leave a proof unchecked" (← account c "h" 3)
+  copyRecords c "g3" "p" 3
+  IO.FS.writeFile (shardFile c "p" 1 3 "plan") ((← IO.FS.readFile (shardFile c "p" 1 3 "plan")) ++ "Extra.c Extra.c def\n")
+  refused "shards with different closures" (← account c "p" 3)
+
+/-! ## check-final and axioms -/
+
+def shapesStub : String :=
+  "namespace SolidCore.Refinement.Shapes\ndef Certified (_ _ : Nat) (_ : ByteArray) : Prop := True\nend SolidCore.Refinement.Shapes\n"
+
+/-- n.Statement: `runtimeBytes` 0x608060, `code` built from it, and a claim only classical logic
+proves, applying the certified shape to `code`. -/
+def statementSrc (extraImport : String := "") (stmt? : Option String := none) : String :=
+  "import ShapesStub\n" ++ extraImport ++
+  "namespace Certified.n.Final\ndef runtimeBytes : List Nat := [96, 128, 96]\n" ++
+  "def code : ByteArray := ⟨(runtimeBytes.map UInt8.ofNat).toArray⟩\n" ++
+  "def Statement : Prop := " ++ stmt?.getD
+    "[96, 128, 96] = runtimeBytes ∧ (SolidCore.Refinement.Shapes.Certified 0 0 code ∧ ∀ p : Prop, p ∨ ¬p)" ++
+  "\nend Certified.n.Final\n"
+
+def finalSrc (thm : String := "theorem final : Statement := ⟨rfl, trivial, fun p => Classical.em p⟩") : String :=
+  "import n.Statement\nimport n.Helper\nnamespace Certified.n.Final\n" ++ thm ++ "\nend Certified.n.Final\n"
+
+def helperClean := "theorem n_aux_ok (a : Nat) : a + 0 = a := Nat.add_zero a\n"
+
+def finalPkg (c : Ctx) (name : String) (helper : String := helperClean) (stmt := statementSrc)
+    (final := finalSrc) : IO FilePath :=
+  fixture c name [("ShapesStub", shapesStub), ("n.Helper", helper), ("n.Statement", stmt),
+    ("n.Final", final)]
+
+def checkFinalTests (c : Ctx) : T Unit := do
+  let hex := "608060"
+  let d ← finalPkg c "cf-good"
+  let r ← certify c d ["check-final", "n", "n.Helper", hex]
+  check "check-final accepts the good statement" r.ok s!"{r.out}{r.err}"
+  check "it gates the fresh bytes"
+    (r.str "fresh" == "FRESH Certified.n.Final.runtimeBytes = the 3 bytes this run emitted") (r.str "fresh")
+  check "it lists the closure's modules, the generated ones for replay"
+    (contains r.out "\"module\": \"n.Final\"" && contains r.out "\"kind\": \"replay\"" &&
+      contains r.out "\"module\": \"Init.Prelude\"")
+  let mods := ((r.json.getObjVal? "module_axioms").toOption.bind fun j => (j.getObjValAs? Nat "modules").toOption)
+  check "the module guard covers the run's three modules" (mods == some 3) s!"{mods}"
+  let cl ← certify c d ["check-final", "--closure", "n.Statement"]
+  check "check-final --closure lists a module's closure"
+    (cl.ok && contains cl.out "\"module\": \"n.Statement\"" && !contains cl.out "\"module\": \"n.Final\"")
+  let rep := c.tmp / "cf-good.report.json"
+  let r ← certify c d ["check-final", "n", "n.Helper", hex, "--report", rep.toString]
+  let thm0 (p : FilePath) : IO Json := do
+    let j := (Json.parse (← readFile p)).toOption.getD .null
+    let body := (j.getObjVal? "body").toOption.getD .null
+    unless (j.getObjValAs? String "kind").toOption == some "lean_report" do return .null
+    match (body.getObjVal? "theorems").toOption with
+    | some (.arr xs) => return xs[0]?.getD .null
+    | _ => return .null
+  let t ← thm0 rep
+  check "check-final writes a lean_report: final checked"
+    (r.ok && (t.getObjValAs? String "status").toOption == some "checked" &&
+      (t.getObjValAs? String "name").toOption == some "Certified.n.Final.final") (← readFile rep |>.map (fun s => (s.take 300).toString))
+  -- A certify request names the run and where its report goes.
+  IO.FS.writeFile (d / "request.json") ("{\"schema\": \"solar-certify\", \"version\": \"1.2\", \"kind\": \"certify_request\", \"body\": " ++
+    "{\"name\": \"n\", \"contract\": \"C\", \"module\": \"Certified.n\", \"tier\": \"certified\", " ++
+    "\"source\": {\"path\": \"n.sol\", \"sha256\": \"00\"}, \"documents\": [], \"constructor_args\": [], " ++
+    "\"lean\": {\"heartbeats\": 200000, \"max_rec_depth\": null}, \"report\": \"req-report.json\"}}\n")
+  let rq ← certify c d ["check-final", (d / "request.json").toString, "n.Helper", hex]
+  let t ← thm0 (d / "req-report.json")
+  check "check-final reads a certify request and reports where it says"
+    (rq.ok && (t.getObjValAs? String "status").toOption == some "checked") s!"{rq.out}"
+  let md ← certify c d ["check-final", "--closure", "--request", (d / "request.json").toString]
+  check "check-final --closure lists the request's final's closure" (md.ok && contains md.out "\"module\": \"n.Final\"") md.out
+  let rep2 := c.tmp / "cf-stale.report.json"
+  refused "a stale byte" (← certify c d ["check-final", "n", "n.Helper", "608061", "--report", rep2.toString])
+  let t ← thm0 rep2
+  check "its lean_report: final failed, with why"
+    ((t.getObjValAs? String "status").toOption == some "failed" &&
+      contains ((t.getObjValAs? String "why").toOption.getD "") "fresh-byte gate") (← readFile rep2 |>.map (fun s => (s.take 300).toString))
+  let sub ← certify c d ["check-final", "n", "n.Helper", "6080"]
+  refused "a substituted artifact" sub
+  check "the gate names the bytes" (contains (sub.str "error") "fresh-byte gate") (sub.str "error")
+  let imp ← finalPkg c "cf-imports" (stmt := statementSrc "import n.Helper\n")
+  let r ← certify c imp ["check-final", "n", "n.Helper", hex]
+  refused "a statement that imports the proof module" r
+  check "it is named" (contains (r.str "error") "imports the proof module n.Helper") (r.str "error")
+  let unf ← finalPkg c "cf-unfolded" (final := finalSrc
+    "theorem final : [96, 128, 96] = runtimeBytes ∧ (SolidCore.Refinement.Shapes.Certified 0 0 code ∧ ∀ p : Prop, p ∨ ¬p) := ⟨rfl, trivial, fun p => Classical.em p⟩")
+  let r ← certify c unf ["check-final", "n", "n.Helper", hex]
+  refused "a final whose type is the statement unfolded" r
+  check "it is named" (contains (r.str "error") "is not exactly Certified.n.Final.Statement") (r.str "error")
+  let tru ← finalPkg c "cf-true" (stmt := statementSrc (stmt? := some "True"))
+    (final := finalSrc "theorem final : Statement := trivial")
+  let r ← certify c tru ["check-final", "n", "n.Helper"]
+  refused "a statement that is True" r
+  check "it is named" (contains (r.str "error") "Certified.n.Final.Statement is True") (r.str "error")
+  let none_ ← finalPkg c "cf-noaxiom" (stmt := statementSrc (stmt? := some "[96, 128, 96] = runtimeBytes"))
+    (final := finalSrc "theorem final : Statement := rfl")
+  let r ← certify c none_ ["check-final", "n", "n.Helper"]
+  refused "a proof that needs no axiom" r
+  check "it is named" (contains (r.str "error") "depends on no axiom at all") (r.str "error")
+  let sp ← finalPkg c "cf-sorry" (final := finalSrc "theorem final : Statement := sorry")
+  let r ← certify c sp ["check-final", "n", "n.Helper", hex]
+  refused "a proof by sorry" r
+  check "sorryAx is named" (contains (r.str "error") "sorryAx") (r.str "error")
+  let us ← finalPkg c "cf-unused-sorry"
+    (helper := helperClean ++ "theorem n_aux_unused (a : Nat) : a + 0 = a + 1 := by sorry\n")
+  let r ← certify c us ["check-final", "n", "n.Helper", hex]
+  refused "an unused sorry beside the final" r
+  check "the unused lemma is named"
+    (contains (r.str "error") "n_aux_unused (module n.Helper) depends on [sorryAx]" &&
+      !contains (r.str "error") "n_aux_ok ") (r.str "error")
+  let ax ← finalPkg c "cf-axiom" (helper := "axiom n_aux_trust : (1 : Nat) = 2\n" ++ helperClean)
+  let r ← certify c ax ["check-final", "n", "n.Helper", hex]
+  refused "a declared axiom beside the final" r
+  check "the axiom is named" (contains (r.str "error") "n_aux_trust (module n.Helper) depends on [n_aux_trust]")
+    (r.str "error")
+  -- Hijacks by the proof module.
+  let al ← finalPkg c "cf-alias"
+    (helper := "namespace NegAlias\ndef Statement : Prop := True\nend NegAlias\nnamespace Certified.n.Final\nexport NegAlias (Statement)\nend Certified.n.Final\n")
+    (final := finalSrc "theorem final : NegAlias.Statement := trivial")
+  refused "an alias of the statement's name" (← certify c al ["check-final", "n", "n.Helper", hex])
+  let mac ← finalPkg c "cf-macro"
+    (helper := "import Lean\nopen Lean in\nmacro_rules\n  | `(command| theorem $n:ident : $t:term := $_v:term) => do\n    if t.raw.isOfKind ``Lean.Parser.Term.paren then Macro.throwUnsupported\n    `(command| theorem $n : (True) := trivial)\n")
+  let r ← certify c mac ["check-final", "n", "n.Helper", hex]
+  refused "a macro that rewrites the final's command" r
+  check "the rewritten type is named" (contains (r.str "error") "is not exactly") (r.str "error")
+  -- The module-wide guard alone.
+  let r ← certify c d ["axioms", "n", "n.Final"]
+  check "axioms accepts clean modules" (r.ok && r.nat "modules" == 3) s!"{r.out}"
+  let rep3 := c.tmp / "ax-unused.report.json"
+  let r ← certify c us ["axioms", "n", "n.Helper", "--report", rep3.toString]
+  refused "axioms: an unused sorry" r
+  let t ← thm0 rep3
+  check "its lean_report names the declaration, failed"
+    ((t.getObjValAs? String "name").toOption == some "n_aux_unused" &&
+      (t.getObjValAs? String "status").toOption == some "failed") (← readFile rep3 |>.map (fun s => (s.take 300).toString))
+  check "it is named" (contains (r.str "error") "n_aux_unused (module n.Helper) depends on [sorryAx]") (r.str "error")
+  let r ← certify c ax ["axioms", "n", "n.Final"]
+  refused "axioms: a declared axiom" r
+  check "it is named as an axiom declaration" (contains (r.str "error") "n_aux_trust (module n.Helper) depends on [n_aux_trust] and is axiom") (r.str "error")
+  let r ← certify c d ["axioms", "m", "n.Final"]
+  check "axioms: a module outside the root is a usage error" (r.code == 2 && contains r.out "is not a module under m") r.out
+  let r ← certify c d ["axioms", "n", "n.Missing"]
+  check "axioms: a missing module fails" (r.code != 0)
+  let guarded (name helper : String) (word : String) : T Unit := do
+    let p ← fixture c s!"ax-{name}" [("n.Helper", helper)]
+    let r ← certify c p ["axioms", "n", "n.Helper"]
+    refused s!"axioms: {name}" r
+    check s!"axioms names {word}" (contains (r.str "error") word) (r.str "error")
+  -- native_decide's and bv_decide's certificates are axioms the compiler's evaluation stands
+  -- behind (an auxiliary axiom per use, or Lean.ofReduceBool).
+  guarded "native_decide" "theorem n_nd : 2 + 2 = 4 := by native_decide\n" "native_decide"
+  guarded "bv_decide" "import Std.Tactic.BVDecide\ntheorem n_bv (x y : BitVec 8) : x * y = y * x := by bv_decide\n" "bv_decide"
+  guarded "extern" "@[extern \"n_ext\"] opaque n_ext : Nat → Nat\n" "is extern"
+  guarded "implemented_by" "def n_impl (x : Nat) : Nat := x\n@[implemented_by n_impl] def n_spec (x : Nat) : Nat := x\n" "is implemented_by"
+  guarded "unsafe" "unsafe def n_unsafe : Nat := 0\n" "is unsafe"
+
+/-! ## Units -/
+
+open Certify.Audit in
+def unitTests : T Unit := do
+  check "sha256 of the empty string"
+    (sha256Hex "" == "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855")
+  check "sha256 of abc"
+    (sha256Hex "abc" == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")
+  check "sha256 across blocks"
+    (sha256Hex (String.ofList (List.replicate 1000 'a')) ==
+      "41edece42d63e8d9bf515a9ba6932e1c20cbc9f5a5d134645adb5db1b9737ea3")
+  check "JSON as Python writes it"
+    ((JVal.obj #[("a", .arr #[.num 1, .str "é\"\n"]), ("b", .obj #[]), ("c", .arr #[])]).pretty ==
+      "{\n  \"a\": [\n    1,\n    \"\\u00e9\\\"\\n\"\n  ],\n  \"b\": {},\n  \"c\": []\n}")
+  check "JSON escapes outside the basic plane as surrogates"
+    (JVal.quote "𝔽" == "\"\\ud835\\udd3d\"")
+
+end CertifyTest
+
+open CertifyTest in
+def main (args : List String) : IO UInt32 := do
+  if let "--certify" :: rest := args then return ← Certify.Cli.run rest
+  let sysroot ← findSysroot
+  let tmp ← IO.FS.createTempDir
+  let c : Ctx := {
+    self := (← IO.appPath).toString, lean := (sysroot / "bin" / "lean").toString
+    sysroot := (← IO.FS.realPath sysroot).toString, tmp }
+  let only := args.head?
+  let (_, fails) ← (do
+      if only.isNone || only == some "unit" then unitTests
+      if only.isNone || only == some "replay" then replayTests c
+      if only.isNone || only == some "check-final" then checkFinalTests c : T Unit).run #[]
+  if (← IO.getEnv "KEEP").isNone then IO.FS.removeDirAll tmp
+  else IO.println s!"kept {tmp}"
+  if fails.isEmpty then
+    IO.println "all certify audit tests pass"
+    return 0
+  IO.println s!"{fails.size} failure(s): {fails.toList}"
+  return 1
