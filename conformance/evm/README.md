@@ -98,22 +98,28 @@ one change to EthLib that the certified bytes depend on:
 
 [check_refusals.sh](check_refusals.sh) shows each refusal of the runner bites (no archive cache,
 no case, a format with no runner, an out-of-scope entry without a reason, with a blank reason,
-with an unknown key, one that passes, one that names no selected case, a planted assertion), and
+with an unknown key, one that passes, one that names no selected case, a planted assertion, a run
+whose every case is skipped), and
 [test_tools.py](test_tools.py) does the same for the scripts.
 
 For every state test the job also records the verdict of [fixture_check.py](fixture_check.py):
 its own comparison of the fixture's expected result (state root, logs hash, gas used, status,
 rejection), decoded into types, with a second run of the transaction through EthLib. It names
-the fields that differ. A failure counts as caught only with such a mismatch; an assertion
-without one is "unexplained", and a case EthLib's runner passes but the comparison disputes fails.
+the fields that differ, including a rejection for another reason than the fixture expects (matched
+with the exception names of EthLib's own transaction tests). Only a `TransactionError` with a
+nonzero code is a rejection: code 0 (an input EthLib could not read) and any other exception make
+the verdict "error", never a rejection. A failure counts as caught only with such a mismatch and
+only when the test itself ran to its comparison and failed there: a skipped or errored test is
+never a catch, whatever the comparison recorded. An assertion without a mismatch is
+"unexplained", and a case EthLib's runner passes but the comparison disputes fails.
 
 CI applies `add-overflow.patch`, rebuilds, and requires the certified tier to fail
 ([check_control.py](check_control.py)). The control bites only when its run is complete, every
 case it fails carries a fixture mismatch (never an unexplained assertion, an error, another
 exception or a skip), the cases of [controls/add-overflow.expect](controls/add-overflow.expect)
-are among those mismatches, and some case passes, so a mutation that breaks the run does not
-count. check_refusals.sh plants an `AssertionError` in place of EthLib's runner and requires
-check_control to refuse it.
+are among those mismatches, some case passes (so a mutation that breaks the run does not count),
+and every row ran at least its minimum with nothing skipped. check_refusals.sh plants an
+`AssertionError` in place of EthLib's runner and requires check_control to refuse it.
 
 ## Accounting
 
@@ -123,6 +129,13 @@ for each requested fork and format, exactly the number of cases the selection ke
 be 0
 ([summarize.py](summarize.py)). So a fork the certified tier filters down to nothing, or one that
 drops out of the reports, fails the run.
+
+Every gate fails when it tested nothing. [minimums.toml](minimums.toml) gives the least number of
+cases each tier must run for each fork and format, at the pinned fixtures; a pair without one is
+refused by select_cases.py and summarize.py. The summary has a row with a verdict for every fork
+and format selected or reported, counts skipped cases apart (never as passes or as run), and
+fails a row that skipped every case or ran fewer than its minimum. check_refusals.sh counts the
+refusals it checked and fails unless all of them ran, including one where every case is skipped.
 
 ## Documents
 
