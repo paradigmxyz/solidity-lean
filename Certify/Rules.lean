@@ -37,6 +37,9 @@ Or.inr (by simp ..)`, `simp [..] at hi <;> omega`). It works as Veil's VC tactic
    * `TreeMeetsFrom` and `∀ a, a < 2 ^ 160 → a ≠ selfAddress → TreeSucceedsAt ..`: the caller
      `a` introduced with `a % 2 ^ 256 = a`, then the steps above.
    * `SolidCore.Spec.Pre` (the non-vacuity witness): `spec_pre_zero`.
+   * `Bundle.satAll` (the witness's succeeds-if conditions, or a precondition's requires and
+     invariants on a given call): `spec_sat`, the bundle and its spec data unfolded and the
+     conditions evaluated; a condition that does not evaluate to true is the error.
    * Anything else (`certify_leaf`): each hypothesis that mentions the entry's spec data simplified
      with it (`simp [..] at h`), then the goal (`simp [..]`), then Aesop over the rule sets
      `certify` and `certify_leaf` (Aesop's own simp and unfolding off).
@@ -257,7 +260,8 @@ syntax (name := certifyVc) "certify_vc" (" [" Lean.Parser.Tactic.simpLemma,* "]"
   let concl ← conclusionHead tgt
   let isTree := head == some ``SolidCore.Spec.TreeMeetsFixed || head == some ``SolidCore.Spec.TreeMeets ||
     head == some ``SolidCore.Spec.TreeSucceeds || head == some ``SolidCore.Spec.TreeMeetsFrom ||
-    head == some ``SolidCore.Spec.Pre || concl == some ``SolidCore.Spec.TreeSucceedsAt
+    head == some ``SolidCore.Spec.Pre || head == some ``SolidCore.Spec.Bundle.satAll ||
+    concl == some ``SolidCore.Spec.TreeSucceedsAt
   -- A tree VC unfolds what its goal reaches; any other goal also what its hypotheses reach.
   let mut es := #[tgt]
   unless isTree do
@@ -287,6 +291,7 @@ syntax (name := certifyVc) "certify_vc" (" [" Lean.Parser.Tactic.simpLemma,* "]"
     let ds' := Syntax.TSepArray.ofElems (ds.getElems.push (← `(Lean.Parser.Tactic.simpLemma| hca)))
     pure ("tree_meets_fixed from every caller", ← liftMacroM (do meetsTactic ds' true (← callerIntro)))
   | some ``SolidCore.Spec.Pre => pure ("spec_pre_zero", ← `(tactic| spec_pre_zero [$ds,*]))
+  | some ``SolidCore.Spec.Bundle.satAll => pure ("spec_sat", ← `(tactic| (spec_sat [$ds,*]; done)))
   | _ =>
     if concl == some ``SolidCore.Spec.TreeSucceedsAt then
       pure ("tree_succeeds_try from every caller", ← liftMacroM (do
