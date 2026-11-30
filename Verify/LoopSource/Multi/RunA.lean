@@ -59,8 +59,9 @@ theorem runtime_run_cleanA {c : TypeCheck.CheckedContract} {σ : List (Nat × Na
     (hclean : argsClean ws args = true)
     (hdec : ABI.decodeFunctionArgs? fn (Dirty.argBytes args) = .ok (args.map .word)) :
     ∃ τ : Val, τ.store = slotValue σ ∧
-      (τ = ⟨args, slotValue σ, solHash, callerWord⟩ ∨
-        ∃ g : Nat → Nat, (∀ j, g j < Generic.wordSize) ∧
+      ((τ = ⟨args, slotValue σ, solHash, callerWord⟩ ∧
+          ∀ S, bpre.eval ⟨args, slotValue σ, solHash, callerWord⟩ ≠ .normal S) ∨
+        (∃ S, bpre.eval ⟨args, slotValue σ, solHash, callerWord⟩ = .normal S) ∧ ∃ g : Nat → Nat, (∀ j, g j < Generic.wordSize) ∧
           τ = wd.at_ { envOf c.core with facts := argFacts ws 0 } ⟨args, slotValue σ, solHash, callerWord⟩ g ∧
           I ⟨args, slotValue σ, solHash, callerWord⟩ τ ∧ wd.c.eval τ = 0) ∧
       runtimeRun (n + 2) c { calldata := Abi.calldata sel args, callvalue := 0, storage := σ } =
@@ -76,15 +77,15 @@ theorem runtime_run_cleanA {c : TypeCheck.CheckedContract} {σ : List (Nat × Na
   simp only [Dirty.bytes_calldata]
   have hwT := widthsOf_T hw
   refine (abi_cleanA
-    (A := fun τ => τ = ρ ∨ ∃ g : Nat → Nat, (∀ j, g j < Generic.wordSize) ∧ τ = wd.at_ E ρ g ∧
-      I ρ τ ∧ wd.c.eval τ = 0)
+    (A := fun τ => (τ = ρ ∧ ∀ S, bpre.eval ρ ≠ .normal S) ∨ (∃ S, bpre.eval ρ = .normal S) ∧
+      ∃ g : Nat → Nat, (∀ j, g j < Generic.wordSize) ∧ τ = wd.at_ E ρ g ∧ I ρ τ ∧ wd.c.eval τ = 0)
     hsel hfind hwT.1 (retBinding_of_word hret) (n + 2) _ callerAddress (getD_storage_empty σ) rfl
     (.lit callerWord) hlen hargs hK0 rfl (tagsOk_of_words (words_of_widths hw hret))
     (by rw [tyVals_params hw hlen]; exact hdec) hT ?_ _ rfl).2
   intro rt hrel
   obtain ⟨r, hr, hend⟩ := bodyRunsA ho hk hchk hf hbody hpre hends hpost ρ _ rt hrel
   rcases hend with ⟨hne, hl⟩ | ⟨⟨S, hS⟩, g, hg, hI, hc, hl⟩
-  · refine ⟨ρ, rfl, hK0, Or.inl rfl, r, hr, ?_⟩
+  · refine ⟨ρ, rfl, hK0, Or.inl ⟨rfl, hne⟩, r, hr, ?_⟩
     have hbe := Br.bind_eval ρ hfull
     rw [Br.eval_mapS] at hl ⊢
     revert hbe hl
@@ -101,7 +102,7 @@ theorem runtime_run_cleanA {c : TypeCheck.CheckedContract} {σ : List (Nat × Na
       rw [hbe]
       exact hl
   · refine ⟨wd.at_ E ρ g, rfl, (hold_extV ρ (wd.base E) wd.len g hKb).mpr hK0,
-      Or.inr ⟨g, hg, rfl, hI, hc⟩, r, hr, ?_⟩
+      Or.inr ⟨⟨S, hS⟩, g, hg, rfl, hI, hc⟩, r, hr, ?_⟩
     have hpreτ : bpre.eval (wd.at_ E ρ g) = .normal S := by
       show bpre.eval (extV ρ (wd.base E) wd.len g) = .normal S
       rw [eval_condsBelow ρ (wd.base E) wd.len g hbelow]
