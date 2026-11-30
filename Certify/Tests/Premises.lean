@@ -1,0 +1,144 @@
+import Certify.Audit.Premises
+
+/-! # Tests of the premise audit (Certify/Audit/Premises.lean)
+
+Each case states a small statement over stub premises (named as the registry and the name patterns
+recognise them) and checks the audit's verdict: refused or not, and the reason. The refusing cases
+are the controls of each refusal: a runner premise assumed directly, through a definition, through
+a structure field, through an `Iff`, inside data and through a "Named hypothesis" docstring; a
+witness premise with no witness, with a witness of a weaker instance, with a witness that drops a
+hypothesis constraining it, and an unsatisfiable one; a premise in a spec's assumption list. The
+accepting cases are their twins: a runner premise the statement claims, a witness premise with its
+exact instance proved, an empty assumption list. -/
+
+namespace Certify.Tests.Premises
+
+open Lean Meta Certify.Audit.Premises
+
+namespace Stub
+/-- A runner premise (matched by the registry's name pattern `*Runner`). -/
+def StaticRunner (g : Nat) : Prop := g < 10
+def CalleesRun (g : Nat) : Prop := g < 20
+/-- **Named hypothesis on the stub's runner**: matched by its docstring. -/
+def Mystery : Prop := 1 = 1
+/-- A witness premise (`*Separated`), satisfiable. -/
+def FootSeparated (k : Nat) : Prop := k < 3
+/-- A witness premise with no instance, like a global separation over 2^320 keys. -/
+def AllSeparated (k : Nat) : Prop := k < 0
+structure Spec where
+  assumptions : List Prop
+def Spec.Assumed (s : Spec) : Prop := ∀ A ∈ s.assumptions, A
+structure Shape (P : Nat → Prop) : Prop where
+  inhabited : ∃ g : Nat, g = g
+  equiv : ∀ g, P g → g = g
+def Wrap (g : Nat) : Prop := StaticRunner g → g = g
+end Stub
+
+open Stub
+
+/-- The audit of NAME's value (its type for a theorem), with the theorems of NAME's namespace as
+candidate witnesses: refused or not, and a word its reason must contain. -/
+def expect (n : Name) (refused : Bool) (needle : String := "") : MetaM Unit := do
+  let env ← getEnv
+  let some ci := env.find? n | throwError "no constant {n}"
+  let stmt := match ci with | .defnInfo d => d.value | _ => ci.type
+  let ns := n.getPrefix
+  let cands := env.constants.fold (init := #[]) fun acc k v =>
+    match v with
+    | .thmInfo t => if ns.isPrefixOf k then acc.push (k, t.type) else acc
+    | _ => acc
+  let (fs, err?) ← audit stmt cands
+  let why := err?.getD ""
+  let all := "; ".intercalate (fs.toList.map (·.describe))
+  if err?.isSome != refused then
+    throwError "{n}: expected refused = {refused}, got {err?.isSome}: {why} [{all}]"
+  unless ((why ++ all).splitOn needle).length > 1 do
+    throwError "{n}: the reason does not say {needle}: {why} [{all}]"
+
+-- Runner premises: assumed, refused wherever they hide.
+def r1 : Prop := ∀ g, StaticRunner g → g < 10
+#eval expect ``r1 true "runner premise Certify.Tests.Premises.Stub.StaticRunner is a hypothesis"
+def r2 : Prop := Wrap 3
+#eval expect ``r2 true "[unfold Certify.Tests.Premises.Stub.Wrap]"
+def r3 : Prop := Shape CalleesRun
+#eval expect ``r3 true "runner premise Certify.Tests.Premises.Stub.CalleesRun is a hypothesis"
+def r4 : Prop := StaticRunner 3 ↔ True
+#eval expect ``r4 true "StaticRunner is a hypothesis"
+open Classical in
+def r5 : Prop := (if StaticRunner 3 then 1 else 0) = 1
+#eval expect ``r5 true "is a unknown"
+def r6 : Prop := Mystery → 2 = 2
+#eval expect ``r6 true "runner premise Certify.Tests.Premises.Stub.Mystery is a hypothesis"
+def r7 : Prop := ¬ StaticRunner 30
+#eval expect ``r7 true "StaticRunner is a hypothesis"
+-- Their twins: claimed, so proved by the statement.
+def a1 : Prop := StaticRunner 3 ∧ ∃ g, CalleesRun g
+#eval expect ``a1 false "is a claim"
+def a2 : Prop := (StaticRunner 3 → False) → False
+#eval expect ``a2 false "is a claim"
+
+-- Witness premises: assumed only with the exact instance proved.
+namespace w1
+def S : Prop := ∀ k, FootSeparated k → k < 3
+end w1
+#eval expect ``w1.S true "no theorem of the run proves its satisfiable instance"
+namespace w2
+def S : Prop := ∀ k, FootSeparated k → k < 3
+theorem inst : ∃ k, FootSeparated k := ⟨0, (by decide : 0 < 3)⟩
+end w2
+#eval expect ``w2.S false "proved by Certify.Tests.Premises.w2.inst"
+-- Jointly with the hypothesis that constrains it: k > 5 and k < 3 have no instance, and the
+-- instance of FootSeparated alone does not count.
+namespace w3
+def S : Prop := ∀ k, k > 5 → FootSeparated k → k < 3
+theorem weaker : ∃ k, FootSeparated k := ⟨0, (by decide : 0 < 3)⟩
+end w3
+#eval expect ``w3.S true "∃ (k : Nat), k > 5 ∧ FootSeparated k"
+-- A hypothesis on another binder does not constrain it.
+namespace w4
+def S : Prop := ∀ j, j > 5 → ∀ k, FootSeparated k → k < 3
+theorem inst : ∃ k, FootSeparated k := ⟨0, (by decide : 0 < 3)⟩
+end w4
+#eval expect ``w4.S false "proved by Certify.Tests.Premises.w4.inst"
+-- An unsatisfiable premise (no witness can be proved) is refused.
+namespace w5
+def S : Prop := ∀ k, AllSeparated k → False
+theorem weaker : ∃ k, AllSeparated k ∨ True := ⟨0, Or.inr trivial⟩
+end w5
+#eval expect ``w5.S true "AllSeparated is a hypothesis"
+-- Inside a structure field, through its parameter.
+namespace w6
+def S : Prop := Shape FootSeparated
+theorem inst : ∃ g, FootSeparated g := ⟨0, (by decide : 0 < 3)⟩
+end w6
+#eval expect ``w6.S false "proved by Certify.Tests.Premises.w6.inst"
+namespace w7
+def S : Prop := Shape FootSeparated
+end w7
+#eval expect ``w7.S true "field Certify.Tests.Premises.Stub.Shape.mk.equiv"
+
+-- A claim the statement makes outright is a witness too; a claim under a binder is not.
+namespace w8
+def S : Prop := (∃ k, FootSeparated k) ∧ ∀ k, FootSeparated k → k < 3
+end w8
+#eval expect ``w8.S false "proved by statement_claim"
+namespace w9
+def S : Prop := ∀ _j : Nat, (∃ k, FootSeparated k) ∧ ∀ k, FootSeparated k → k < 3
+end w9
+#eval expect ``w9.S true "no theorem of the run proves"
+-- A closed hypothesis needs a proof of itself: an unsatisfiable one never has one.
+namespace w10
+def S : Prop := AllSeparated 0 → False
+theorem near : AllSeparated 0 ∨ True := Or.inr trivial
+end w10
+#eval expect ``w10.S true "satisfiable instance AllSeparated 0"
+
+-- A spec's assumption list: a premise in it is refused; the empty list says nothing.
+def specBad : Spec := ⟨[StaticRunner 3]⟩
+def s1 : Prop := specBad.Assumed → 1 = 1
+#eval expect ``s1 true "is a unknown"
+def specGood : Spec := ⟨[]⟩
+def s2 : Prop := specGood.Assumed → StaticRunner 3
+#eval expect ``s2 false "is a claim"
+
+end Certify.Tests.Premises
