@@ -3,12 +3,13 @@ import Certify.Cli
 /-! # Tests of the audit commands of `lake exe certify`
 
 ```
-lake build certifyTest && lake exe certifyTest [unit|admission|cli|replay|check-final]
+lake build certify certifyTest && lake exe certifyTest [unit|admission|cli|replay|check-final]
 ```
 
 Each case compiles small fixture modules with the toolchain's `lean` into a scratch directory and
 runs the commands on them as `certify` runs them, in a process of their own (this executable, which
-dispatches `--certify COMMAND ...` to `Certify.Cli`). The replay cases are those of the earlier
+dispatches `--certify COMMAND ...` to `Certify.Cli` with the test runtime: it reads fixture
+cgroup roots, which `certify` never does). The replay cases are those of the earlier
 shell test of the closure replay: a published theorem whose proof reaches Init's lemmas through two
 modules, a deep library tamper, a `sorry` or an extra axiom deep in the closure, an omitted
 dependency, an omitted, overlapping or incomplete shard, a test-only defect in a receipt, a theorem
@@ -24,7 +25,8 @@ The replay cases run in a delegated cgroup: the harness delegates in its own (ru
 may write, such as `systemd-run --scope -p Delegate=yes`), and runs each replay in a child capped for
 its shards; without one they fail. The admission cases check the replay's refusals on fixture
 cgroup trees (no cgroup v2 entry, the root cgroup, memory.max missing, `max` or too small, swap allowed)
-and outside an admitted cgroup; the command-line cases the strict options (a refusal control cut
+and outside an admitted cgroup, and that the production `certify` (built beside this executable)
+refuses every command while a fixture variable is set, before it reads or removes anything. The command-line cases the strict options (a refusal control cut
 short, an abbreviated, repeated or unknown option) and check-final's required proof module. -/
 
 open Lean System
@@ -33,6 +35,8 @@ namespace CertifyTest
 
 structure Ctx where
   self : String
+  /-- The production executable, `certify`, built beside this one. -/
+  prod : String
   lean : String
   sysroot : String
   tmp : FilePath
@@ -56,13 +60,12 @@ def Result.nat (r : Result) (k : String) : Nat :=
 def Result.ok (r : Result) : Bool :=
   r.code == 0 && (r.json.getObjValAs? Bool "ok").toOption == some true
 
-/-- Runs `certify ARGS` with the fixture directory DIR as the search path (and ENV), in the cgroup
-CGROUP when given (the process enters it before it runs the command). -/
-def certify (c : Ctx) (dir : FilePath) (args : List String) (env : Array (String × Option String) := #[])
-    (cgroup : Option String := none) : IO Result := do
-  let enter := match cgroup with | some cg => ["--enter", cg] | none => []
+/-- Runs the command line ARGS of the executable CMD with the fixture directory DIR as the search
+path (and ENV). -/
+def runCmd (c : Ctx) (cmd : String) (dir : FilePath) (args : List String)
+    (env : Array (String × Option String) := #[]) : IO Result := do
   let o ← IO.Process.output {
-    cmd := c.self, args := (enter ++ "--certify" :: args).toArray
+    cmd, args := args.toArray
     env := #[("LEAN_PATH", some dir.toString), ("LEAN_SYSROOT", some c.sysroot),
       ("CERTIFY_TRUSTED_ROOTS", none), ("CERTIFY_TEST_CGROUP_ROOT", none),
       ("CERTIFY_TEST_PROC_ROOT", none)] ++ env }
@@ -70,6 +73,18 @@ def certify (c : Ctx) (dir : FilePath) (args : List String) (env : Array (String
   return {
     code := o.exitCode, out := o.stdout, err := o.stderr
     json := (Json.parse line).toOption.getD .null }
+
+/-- Runs `certify ARGS` with the test runtime (this executable), in the cgroup CGROUP when given
+(the process enters it before it runs the command). -/
+def certify (c : Ctx) (dir : FilePath) (args : List String) (env : Array (String × Option String) := #[])
+    (cgroup : Option String := none) : IO Result := do
+  let enter := match cgroup with | some cg => ["--enter", cg] | none => []
+  runCmd c c.self dir (enter ++ "--certify" :: args) env
+
+/-- Runs the production executable, `certify ARGS`, as solar's driver runs it. -/
+def production (c : Ctx) (dir : FilePath) (args : List String)
+    (env : Array (String × Option String) := #[]) : IO Result :=
+  runCmd c c.prod dir args env
 
 /-- Compiles the modules, in order, into DIR (each `(name, source)`). -/
 def compile (c : Ctx) (dir : FilePath) (mods : List (String × String)) : IO Unit := do
@@ -572,6 +587,32 @@ def admissionTests (c : Ctx) : T Unit := do
     "--cgroup", "/step", "--memory", "1024"] (← cgFixture c "f-worker" "0::/step/certify-replay-1-shard-0" ok)
   refused "a replay worker on a fixture" w
   check "it is named" (contains (w.str "error") "never runs on a fixture") (w.str "error")
+  -- The production executable never reads a fixture: with either variable set (on a fixture that
+  -- would admit the run), every command refuses before it reads or removes anything.
+  check "the production certify is built beside the tests" (← (c.prod : FilePath).pathExists) c.prod
+  let fx ← cgFixture c "f-prod" "0::/step" ok
+  let stale := shardFile c "p-fx" 0 2 "out"
+  for (label, env) in [("CERTIFY_TEST_CGROUP_ROOT", fx.filter (·.1 == "CERTIFY_TEST_CGROUP_ROOT")),
+      ("CERTIFY_TEST_PROC_ROOT", fx.filter (·.1 == "CERTIFY_TEST_PROC_ROOT")), ("both fixture variables", fx)] do
+    IO.FS.writeFile stale "stale\n"
+    let r ← production c good (args "p-fx") env
+    refused s!"certify replay with {label} set" r
+    check s!"certify replay with {label} set: the variable is named, before any admission"
+      (contains (r.str "error") "is set: fixture cgroup roots are read only by the test executable" &&
+        env.all (fun (v, _) => contains (r.str "error") v) && !contains (r.str "error") "memory admission")
+      (r.str "error")
+    check s!"certify replay with {label} set: an earlier record is untouched" ((← readFile stale) == "stale\n")
+  let w ← production c good ["replay-shard", "Final", "final", "Statement", (c.tmp / "pw").toString, "--shard", "0",
+    "--of", "1", "--cgroup", "/step", "--memory", "1024"] fx
+  refused "certify replay-shard with the fixture variables set" w
+  check "it is named" (contains (w.str "error") "is set: fixture cgroup roots") (w.str "error")
+  let a ← production c good ["axioms", "Final", "Final"] fx
+  refused "certify axioms with the fixture variables set" a
+  -- Without them the production executable runs: its admission reads the system's cgroups.
+  let r ← production c good (args "p-sys")
+  refused "the production certify replay outside an admitted cgroup" r
+  check "it is refused by the admission, on the system's cgroups"
+    (contains (r.str "error") "memory admission: " && !contains (r.str "error") (c.tmp.toString)) (r.str "error")
   -- The system's cgroups: the harness's own cgroup admits no replay (no memory.max of its own).
   let r ← certify c good (args "f-real")
   refused "a replay in the harness's own cgroup, outside an admitted one" r
@@ -644,18 +685,19 @@ end CertifyTest
 
 open CertifyTest in
 def main (args : List String) : IO UInt32 := do
-  -- As `certify` (its shards run as this executable with `--certify` before `replay-shard`), after
-  -- entering the cgroup `--enter` names when given.
-  if let "--certify" :: rest := args then return ← Certify.Cli.run rest ["--certify"]
+  -- As `certify` with the test runtime (its shards run as this executable with `--certify` before
+  -- `replay-shard`), after entering the cgroup `--enter` names when given.
+  if let "--certify" :: rest := args then return ← Certify.Cli.run rest ["--certify"] { test := true }
   if let "--enter" :: cg :: "--certify" :: rest := args then
     IO.FS.writeFile (cgDir cg / "cgroup.procs") s!"{← IO.Process.getPID}\n"
-    return ← Certify.Cli.run rest ["--certify"]
+    return ← Certify.Cli.run rest ["--certify"] { test := true }
   let sysroot ← findSysroot
   let tmp ← IO.FS.createTempDir
   let deleg ← delegation
   if let .error why := deleg then IO.println s!"no delegated cgroup: {why}"
   let c : Ctx := {
-    self := (← IO.appPath).toString, lean := (sysroot / "bin" / "lean").toString
+    self := (← IO.appPath).toString, prod := ((← IO.appDir) / "certify").toString
+    lean := (sysroot / "bin" / "lean").toString
     sysroot := (← IO.FS.realPath sysroot).toString, tmp, deleg, scopes := ← IO.mkRef 0 }
   let only := args.head?
   let (_, fails) ← (do

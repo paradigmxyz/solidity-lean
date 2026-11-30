@@ -1,4 +1,5 @@
 import Certify.Audit.Common
+import Certify.Audit.Runtime
 
 /-! # The memory admission of the kernel replay (cgroup v2)
 
@@ -18,9 +19,10 @@ reads back as required:
   /proc/self/cgroup names that cgroup and that its memory.max and memory.swap.max read back as MB
   MiB and 0. Its record starts with the `ADMITTED` line the accounting requires.
 
-CERTIFY_TEST_CGROUP_ROOT and CERTIFY_TEST_PROC_ROOT point the checks at fixture trees, for the
-tests only: with either set the replay runs its checks and then refuses, so a fixture never replays
-anything and never yields a receipt. -/
+`certify` reads only the system's /sys/fs/cgroup and /proc. Fixture trees are read only by the test
+executable (`Runtime.test`, from CERTIFY_TEST_CGROUP_ROOT and CERTIFY_TEST_PROC_ROOT), where the
+replay runs its checks on them and then refuses, so a fixture never replays anything and never
+yields a receipt; `certify` refuses every command while either variable is set. -/
 
 namespace Certify.Audit.Cgroup
 
@@ -32,7 +34,13 @@ structure Roots where
   proc : FilePath
   fixture : Bool
 
-def roots : IO Roots := do
+/-- The system's cgroup v2 tree and /proc, the only roots `certify` reads. -/
+def Roots.system : Roots := { cgroup := "/sys/fs/cgroup", proc := "/proc", fixture := false }
+
+/-- The roots a command of runtime RT reads: the system's in production, whatever fixture
+variables are set; in the test executable, the fixture trees they name. -/
+def roots (rt : Runtime) : IO Roots := do
+  unless rt.test do return Roots.system
   let c ← IO.getEnv "CERTIFY_TEST_CGROUP_ROOT"
   let p ← IO.getEnv "CERTIFY_TEST_PROC_ROOT"
   return { cgroup := c.getD "/sys/fs/cgroup", proc := p.getD "/proc", fixture := c.isSome || p.isSome }

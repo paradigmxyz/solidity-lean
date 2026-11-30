@@ -7,4 +7,4 @@ exits 0 when what it checks holds, 1 when it does not (with the failure in the o
 usage or input error. -/
 
 def main (args : List String) : IO UInt32 :=
-  Certify.Cli.run args
+  Certify.Cli.run args (rt := .production)

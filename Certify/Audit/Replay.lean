@@ -360,7 +360,7 @@ def defectArgs (o : Std.HashMap String (List String)) : List String :=
 /-- `replay-shard`: one shard's worker. It enters its cgroup and checks its caps before it imports
 anything, then plans the closure and replays its shard, and writes the shard's .plan, .proofs and
 .out (the coordinator writes .status from its exit code). -/
-def runWorker (args : List String) : IO UInt32 := do
+def runWorker (rt : Runtime) (args : List String) : IO UInt32 := do
   let cmd := "replay-shard"
   let (o, modS, thmS, stmtS, pre) ← match parseArgs shardSpec args with
     | .ok (o, #[modS, thmS, stmtS, pre]) => pure (o, modS, thmS, stmtS, pre)
@@ -371,7 +371,7 @@ def runWorker (args : List String) : IO UInt32 := do
         (optVal o "--memory").bind positive?)
     | usage cmd shardUsage
   unless k < n do return ← usage cmd s!"--shard {k} is not below --of {n}"
-  let r ← Cgroup.roots
+  let r ← Cgroup.roots rt
   if r.fixture then
     return ← refuse cmd "a replay worker never runs on a fixture cgroup root (CERTIFY_TEST_CGROUP_ROOT, CERTIFY_TEST_PROC_ROOT)"
   let base := shardBase pre k n
@@ -402,7 +402,7 @@ def runWorker (args : List String) : IO UInt32 := do
 
 /-- `replay`: admits the run (`Certify.Audit.Cgroup`), runs every shard as a worker process in
 its own capped cgroup, records each worker's exit status, and accounts for the records. -/
-def runReplay (selfPrefix : List String) (args : List String) : IO UInt32 := do
+def runReplay (rt : Runtime) (selfPrefix : List String) (args : List String) : IO UInt32 := do
   let cmd := "replay"
   let (o, pos) ← match parseArgs replaySpec args with
     | .ok r => pure r
@@ -438,7 +438,7 @@ def runReplay (selfPrefix : List String) (args : List String) : IO UInt32 := do
       let f : System.FilePath := shardBase pre k n ++ ext
       if ← f.pathExists then IO.FS.removeFile f
   -- The memory admission: refused unless the caps read back, before any module is imported.
-  let roots ← Cgroup.roots
+  let roots ← Cgroup.roots rt
   let (cg, limit) ← match ← (Cgroup.admit roots n mb).run with
     | .ok a => pure a
     | .error e => return ← refuse cmd s!"memory admission: {e}" #[("theorem", .str thmS)]
