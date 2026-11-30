@@ -100,8 +100,7 @@ elab_rules : command
     let C := req.contract.toName
     let bundle := req.module.toName ++ `gen ++ C ++ `Spec ++ C
     if (← getEnv).contains bundle then
-      let same ← liftTermElabM <| Meta.isDefEq (mkConst bundle) (toExpr ce.bundle)
-      unless same do throwError "spec_connect: the spec_export document's bundle is not {bundle}"
+      if let some why ← liftTermElabM (importedMismatch? bundle ce) then throwError "spec_connect: {why}"
       PartM.probe "bundle" (Json.mkObj [("constant", toJson bundle.toString), ("from", "imported module")])
     else
       liftCoreM <| addContractExport bundle ce

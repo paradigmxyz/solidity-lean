@@ -2,11 +2,12 @@ import Certify.SpecConnect.Part
 import Certify.Tests.SpecConnectRefute
 
 /-!
-# The spec connection's report
+# The spec connection's report, and an imported spec module against its document
 
 The report of a run with a refutation (the false-ensures `Events` bundle of
 Certify/Tests/SpecConnectRefute.lean) names the refutation's declaration, which exists, with its
-statement and axioms.
+statement and axioms. Then `importedMismatch?`: an imported bundle with its constants beside it
+agrees with a document only when the document states exactly those constants, with their values.
 -/
 
 open Lean Elab Command Certify.Schema Certify.SpecConnect
@@ -26,3 +27,40 @@ set_option maxRecDepth 400000 in
       throwError "the report names {t.name}"
     unless t.axioms == #["propext", "Classical.choice", "Quot.sound"] && t.statement.isSome do
       throwError "the report gives {t.name} the axioms {t.axioms} and the statement {t.statement}"
+
+namespace Certify.Tests.Imported
+open SolidCore.Spec
+
+/-- An imported bundle. -/
+def B : Bundle := Certify.Tests.badEvents
+
+/-- The constructor spec beside it, whose ensures clause is `1`. -/
+def B_ctor : List SpecFn × Nat × List Ty × List SolidCore.Spec.Term × List SolidCore.Spec.Term ×
+    List SolidCore.Spec.Term := ([], 0, [], [], [.lit 1], [])
+
+/-- The document's export of `B`, with the constructor spec whose ensures clause is `e` (`none`: no
+constructor spec), why not, and the constructor's ghost assignments. -/
+def exportOf (e : Option Int) (refused : Option String := none) (ctorSets : Option (List GhostSet) := none)
+    (b : Bundle := Certify.Tests.badEvents) : ContractExport :=
+  { name := "Events", bundle := b, ghostSets := none, ghostRefused := [],
+    ctor := e.map fun v => ([], 0, [], [], [.lit v], []), ctorRefused := refused, ctorGhostSets := ctorSets }
+
+end Certify.Tests.Imported
+
+open Certify.Tests.Imported in
+#eval show MetaM Unit from do
+  let B := `Certify.Tests.Imported.B
+  let cases : List (String × ContractExport × Option String) := [
+    ("the same", exportOf (some 1), none),
+    ("another ensures", exportOf (some 0), some "the imported Certify.Tests.Imported.B_ctor is not the spec_export document's"),
+    ("no constructor spec", exportOf none,
+      some "the imported module defines Certify.Tests.Imported.B_ctor, which the spec_export document does not state"),
+    ("a refusal instead", exportOf none (refused := some "no"),
+      some "the imported module defines Certify.Tests.Imported.B_ctor, which the spec_export document does not state"),
+    ("constructor ghost sets", exportOf (some 1) (ctorSets := some []),
+      some "the spec_export document states Certify.Tests.Imported.B_ctorGhostSets, which the imported module does not define"),
+    ("another bundle", exportOf (some 1) (b := { Certify.Tests.badEvents with fuel := 1 }),
+      some "the spec_export document's bundle is not Certify.Tests.Imported.B")]
+  for (what, c, want) in cases do
+    let got ← importedMismatch? B c
+    unless got == want do throwError "{what}: expected {want}, got {got}"

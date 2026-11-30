@@ -321,22 +321,48 @@ def addDef (name : Name) (type value : Expr) : CoreM Unit := do
   enableRealizationsForConst name
   try compileDecl decl catch _ => pure ()
 
+/-- The constants a contract's export states beside its bundle `B`, as solar-verify's Lean module
+states them, each with its type and value, or `none` where the export states it is absent:
+`B_ghostSets` (from the document's `ghost_sets`) and `B_ghostRefused` when the contract has ghosts;
+`B_ctor` when its constructor spec is exported, else `B_ctorRefused` when the export says why not; and
+`B_ctorGhostSets` when its constructor's ghost assignments are declared. -/
+def companionsOf (B : Name) (c : ContractExport) : List (Name × Option (Expr × Expr)) :=
+  [(B.appendAfter "_ghostSets", c.ghostSets.map fun sets =>
+      (toTypeExpr (α := List (String × Nat × List GhostSet)), toExpr sets)),
+    (B.appendAfter "_ghostRefused", c.ghostSets.map fun _ =>
+      (toTypeExpr (α := List (String × String)), toExpr c.ghostRefused)),
+    (B.appendAfter "_ctor", c.ctor.map fun t =>
+      (toTypeExpr (α := List SolidCore.Spec.SpecFn × Nat × List SolidCore.Spec.Ty ×
+        List SolidCore.Spec.Term × List SolidCore.Spec.Term × List SolidCore.Spec.Term), toExpr t)),
+    (B.appendAfter "_ctorRefused", if c.ctor.isSome then none else c.ctorRefused.map fun why =>
+      (mkConst ``String, toExpr why)),
+    (B.appendAfter "_ctorGhostSets", c.ctorGhostSets.map fun g => (toTypeExpr (α := List GhostSet), toExpr g))]
+
 /-- Define the exported constants of a contract, as solar-verify's Lean module states them: `B` (the
-bundle); `B_ghostSets` (from the document's `ghost_sets`) and `B_ghostRefused` when the contract has
-ghosts; `B_ctor` when its constructor spec is exported, else `B_ctorRefused` when the export says why
-not; and `B_ctorGhostSets` when its constructor's ghost assignments are declared. -/
+bundle) and the constants beside it (`companionsOf`). -/
 def addContractExport (B : Name) (c : ContractExport) : CoreM Unit := do
   addDef B (mkConst ``SolidCore.Spec.Bundle) (toExpr c.bundle)
-  if let some sets := c.ghostSets then
-    addDef (B.appendAfter "_ghostSets") (toTypeExpr (α := List (String × Nat × List GhostSet))) (toExpr sets)
-    addDef (B.appendAfter "_ghostRefused") (toTypeExpr (α := List (String × String))) (toExpr c.ghostRefused)
-  if let some t := c.ctor then
-    addDef (B.appendAfter "_ctor") (toTypeExpr (α := List SolidCore.Spec.SpecFn × Nat × List SolidCore.Spec.Ty ×
-      List SolidCore.Spec.Term × List SolidCore.Spec.Term × List SolidCore.Spec.Term)) (toExpr t)
-  else if let some why := c.ctorRefused then
-    addDef (B.appendAfter "_ctorRefused") (mkConst ``String) (toExpr why)
-  if let some g := c.ctorGhostSets then
-    addDef (B.appendAfter "_ctorGhostSets") (toTypeExpr (α := List GhostSet)) (toExpr g)
+  for (n, v) in companionsOf B c do
+    if let some (ty, val) := v then addDef n ty val
+
+/-- Why an imported spec module does not state the export `c` of the bundle `B`, if it does not: its
+`B` must be the document's bundle, and beside it, it must define exactly the constants the export
+states (`companionsOf`), each of the document's type and value, by definitional equality, and none
+the export says is absent. -/
+def importedMismatch? (B : Name) (c : ContractExport) : MetaM (Option String) := do
+  unless ← Meta.isDefEq (mkConst B) (toExpr c.bundle) do
+    return some s!"the spec_export document's bundle is not {B}"
+  for (n, v) in companionsOf B c do
+    match v, (← getEnv).find? n with
+    | none, none => pure ()
+    | none, some _ => return some s!"the imported module defines {n}, which the spec_export document does not state"
+    | some _, none => return some s!"the spec_export document states {n}, which the imported module does not define"
+    | some (ty, val), some ci =>
+      unless ci.levelParams.isEmpty && (← Meta.isDefEq ci.type ty) do
+        return some s!"the imported {n} is not of the spec_export document's type"
+      unless ← Meta.isDefEq (mkConst n) val do
+        return some s!"the imported {n} is not the spec_export document's"
+  return none
 
 /-- `certify_spec_bundle B from "path"`: define `B : Bundle` from the `spec_export` document at `path`
 (its keys checked for duplicates, its envelope opened, its body read strictly). -/
