@@ -8,8 +8,10 @@ package «evmyul» {
   moreServerOptions := #[⟨`autoImplicit, false⟩]
 }
 
+/-- Clones `url` at `rev` into the package's build directory (`.lake/build/deps/<dirname>`), once:
+the vendored sources stay as checked in, and `lake clean` removes the clone. -/
 def cloneWithCache (pkg : NPackage __name__) (dirname url rev : String) : FetchM (Job GitRepo) := do
-  let repoDir : GitRepo := ⟨pkg.dir / dirname⟩
+  let repoDir : GitRepo := ⟨pkg.buildDir / "deps" / dirname⟩
   if !(← repoDir.dir.pathExists) then
     dbg_trace s!"Cloning: {url}"
     GitRepo.clone url repoDir
