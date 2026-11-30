@@ -38,6 +38,19 @@ Replacement: separation scoped to the finite set of preimages a call touches (it
 (pairwise injectivity over the hash applications that occur, not a universal axiom). Single-level maps over 160-bit keys have no such
 cardinality obstruction but are still a named computational assumption, printed in the statement.
 
+## Premises: proved or refused (check-final)
+`certify check-final` audits the published statement's value (Certify/Audit/Premises.lean) after its
+axiom checks, walking it with polarity through Prop definitions, projections and Prop structures:
+- A runner or model premise (`StaticRunner`, `CalleesRun*`, `EcrecoverAgree`, `OutputRunner`, `SitesRun`, or any
+  definition documented as a "Named hypothesis") may occur only as a claim. Assumed anywhere, the statement is refused.
+- A hash, separation or environment premise (`*Separated`, `HashScope`, `ScopedSep`, `KeccakSep`, `CallEnvOk`,
+  `CallWorldOk`, ...) may be assumed only with its satisfiable instance `∃ x₁ … xₙ, H₁ ∧ … ∧ Hₖ ∧ H` (the binders the
+  hypothesis depends on and the hypotheses that constrain them) proved by a theorem of the run's modules or claimed
+  outright by the statement. The refusal prints the instance to prove. An unsatisfiable premise such as
+  `NestedSlotsSeparated` can never pass.
+- A premise anywhere else (inside data, a decision, an inductive family) is refused.
+The findings are the report's `premises` probe. The registry in Premises.lean is the one place to add a premise.
+
 ## First slice: UniswapV2ERC20.transfer (scope named; never advertised as Uniswap)
 Valid: selector transfer(address,uint256), well-formed calldata, callvalue 0, ANY caller, any to and value, any storage.
 Post, as sequential storage updates in source order (debit the caller, then credit the recipient reading the debited state):
