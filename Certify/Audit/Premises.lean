@@ -217,6 +217,12 @@ def kindOf (c : Name) : AuditM (Option Kind) := do
   modify fun s => { s with kinds := s.kinds.insert c k }
   return k
 
+/-- Whether a constant is a premise (the registry, a name pattern or a docstring, on a
+proposition-valued constant). -/
+def isPremise (c : Name) : MetaM Bool := do
+  let ((k, _), _) ← ((kindOf c).run {}).run {}
+  return k.isSome
+
 /-- Whether a constant reaches a premise through the definitions, opaque values and inductive
 types it is built from (theorems, whose proofs say nothing of a statement's meaning, are not
 followed). -/
@@ -406,35 +412,133 @@ def step (e : Expr) : MetaM (Option Expr) := do
     | none => return none
   | _ => return none
 
-/-- The hypotheses and binders that follow a point of the statement's spine: its foralls, through
-definitions that are no premise (one step at a time), stopping at a premise, an inductive or what
-does not unfold. `k` runs inside their scope. -/
-partial def telescopeStop (e : Expr) (fuel : Nat) (acc : Array Expr)
-    (k : Array Expr → AuditM (Option Expr)) : AuditM (Option Expr) := do
-  if fuel == 0 then return ← k acc
-  match e.consumeMData with
+/-- Shapes whose fields already give their own non-vacuity: atoms of the walk. -/
+def atomShapes : List Name :=
+  [`SolidCore.Refinement.Shapes.Certified, `SolidCore.Refinement.Shapes.Compiled,
+   `SolidCore.Verify.Generic.CertifiedAt, `SolidCore.Verify.Generic.TranslationAt]
+
+/-- Logical constants that are claims, never unfolded into hypotheses. -/
+def atomLogic : List Name := [``Not, ``Iff, ``Ne, ``True, ``False, ``Eq, ``HEq]
+
+/-- `∃ x, body` over the local `x`. -/
+def mkExistsFVar (x body : Expr) : MetaM Expr := do
+  let t ← inferType x
+  let u ← getLevel t
+  let l ← mkLambdaFVars #[x] body
+  return mkApp2 (mkConst ``Exists [u]) t l
+
+/-- `a ∧ b`, dropping a `True` side. -/
+def mkAnd' (a b : Expr) : Expr :=
+  if a.isConstOf ``True then b else if b.isConstOf ``True then a else mkApp2 (mkConst ``And) a b
+
+/-- The conjuncts of a syntactic `∧` spine. -/
+partial def conjuncts (e : Expr) : List Expr :=
+  let e := e.consumeMData
+  if e.isAppOfArity ``And 2 then conjuncts (e.getArg! 0) ++ conjuncts (e.getArg! 1) else [e]
+
+/-- The Prop a single-constructor, non-indexed, non-recursive structure application stands for:
+`∃ data fields, Prop fields ∧ …`. -/
+partial def desugarFields (ty : Expr) : MetaM Expr := do
+  match ty.consumeMData with
   | .forallE n t b bi =>
-    withLocalDecl n bi t fun x => telescopeStop (b.instantiate1 x) (fuel - 1) (acc.push x) k
-  | e =>
-    match e.getAppFn with
-    | .const c _ =>
-      if (← kindOf c).isSome then return ← k acc
-      if let some (.inductInfo _) := (← getEnv).find? c then return ← k acc
+    let t := t.headBeta
+    withLocalDecl n bi t fun x => do
+      let rest ← desugarFields (b.instantiate1 x)
+      if ← isProp t then
+        if rest.containsFVar x.fvarId! then mkExistsFVar x rest else return mkAnd' t rest
+      else mkExistsFVar x rest
+  | _ => return mkConst ``True
+
+mutual
+
+/-- The instance of `e`'s hypotheses, or none when it has none. Throws where the walk cannot tell
+(a disjunction with a hypothesis inside, the unfolding budget). -/
+partial def sat (e : Expr) (fuel : Nat := 1024) : MetaM (Option Expr) := do
+  if fuel == 0 then throwError "the unfolding budget ran out"
+  let e := e.consumeMData
+  match e with
+  | .forallE n t b bi =>
+    let t := t.headBeta
+    if ← isProp t then
+      withLocalDecl n bi t fun h => do
+        let body := (← sat (b.instantiate1 h) (fuel - 1)).getD (mkConst ``True)
+        if body.containsFVar h.fvarId! then return some (← mkExistsFVar h body)
+        return some (mkAnd' t body)
+    else
+      withLocalDecl n bi t fun x => do
+        match ← sat (b.instantiate1 x) (fuel - 1) with
+        | none => return none
+        | some r => return some (← mkExistsFVar x r)
+  | .letE _ _ v b _ => sat (b.instantiate1 v) (fuel - 1)
+  | _ =>
+    let some c := e.getAppFn.constName? | return none
+    if c == ``And && e.getAppNumArgs == 2 then
+      match ← sat (e.getArg! 0) (fuel - 1), ← sat (e.getArg! 1) (fuel - 1) with
+      | none, none => return none
+      | some a, none => return some a
+      | none, some b => return some b
+      | some a, some b => return some (mkAnd' a b)
+    if c == ``Exists && e.getAppNumArgs == 2 then
+      return ← satExists (e.getArg! 0) (e.getArg! 1) (fuel - 1)
+    if c == ``Or && e.getAppNumArgs == 2 then
+      if (← sat (e.getArg! 0) (fuel - 1)).isSome || (← sat (e.getArg! 1) (fuel - 1)).isSome then
+        throwError "a disjunction has a hypothesis inside: which branch must be satisfiable is unknown"
+      return none
+    if atomLogic.contains c || atomShapes.contains c || (← isPremise c) then return none
+    match (← getEnv).find? c with
+    | some (.inductInfo iv) =>
+      let args := e.getAppArgs
+      if iv.isRec || iv.numIndices > 0 || args.size != iv.numParams || iv.ctors.length != 1 then
+        if iv.ctors.length > 1 && !iv.isRec && iv.numIndices == 0 then
+          -- Several constructors: a disjunction of their fields.
+          for k in iv.ctors do
+            let some (.ctorInfo cv) := (← getEnv).find? k | continue
+            let ty ← instantiateForall (cv.type.instantiateLevelParams cv.levelParams
+              e.getAppFn.constLevels!) args
+            if (← sat (← desugarFields ty) (fuel - 1)).isSome then
+              throwError "a disjunction ({c}) has a hypothesis inside: which branch must be satisfiable is unknown"
+        return none
+      let some (.ctorInfo cv) := (← getEnv).find? iv.ctors.head! | return none
+      let ty ← instantiateForall (cv.type.instantiateLevelParams cv.levelParams
+        e.getAppFn.constLevels!) args
+      sat (← desugarFields ty) (fuel - 1)
+    | _ =>
       match ← step e with
-      | some e' => telescopeStop e' (fuel - 1) acc k
-      | none => k acc
-    | _ => k acc
+      | some e' => sat e' (fuel - 1)
+      | none => return none
+
+/-- `∃ x : ty, p x`: the instance below, with the conjuncts that pin `x`. -/
+partial def satExists (ty p : Expr) (fuel : Nat) : MetaM (Option Expr) := do
+  withLocalDecl `x .default ty fun x => do
+    let body := (mkApp p x).headBeta
+    let some r ← sat body fuel | return none
+    let mut pins : Array Expr := #[]
+    for k in conjuncts body do
+      if k.containsFVar x.fvarId! && (← sat k fuel).isNone then pins := pins.push k
+    let inner := pins.foldr mkAnd' r
+    let n := match p.consumeMData with | .lam n .. => n | _ => `x
+    let ex ← mkExistsFVar x inner
+    -- Keep the statement's binder name.
+    return some (match ex with
+      | .app f (.lam _ t b bi) => .app f (.lam n t b bi)
+      | ex => ex)
+
+end
+
+/-- The instance of a statement's hypotheses: `True` when it has none. -/
+def instanceOfStatement (stmt : Expr) : MetaM Expr := do
+  return (← instantiateMVars ((← sat stmt).getD (mkConst ``True)))
 
 /-- The satisfiable instance a hypothesis of the spine needs, `e` being the forall it is the
-binder of: the binders before it (`locals`) and after it, closed under the hypotheses before and
-after it that constrain them, so that no later constraint on the same binder is left out. None
-when it cannot be built (the refusal says so). -/
+binder of: every hypothesis the walk meets from there on (`sat`, through conjunctions,
+structures and definitions, the same positions the main walk reads), closed over the binders
+before it and the hypotheses that constrain them. None when it cannot be built (the refusal says
+so). -/
 def spineInst (locals : Array Expr) (e : Expr) : AuditM (Option Expr) := do
-  let .forallE n t b bi := e.consumeMData | return none
-  withLocalDecl n bi t fun h =>
-    telescopeStop (b.instantiate1 h) 256 #[] fun later => do
-      try some <$> instantiateMVars (← instanceOf (locals ++ later) t (some h))
-      catch _ => pure none
+  try
+    let some body ← sat e | return none
+    some <$> instantiateMVars (← instanceOf locals body)
+  catch _ => pure none
 
 mutual
 

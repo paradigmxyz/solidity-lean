@@ -626,7 +626,7 @@ def checkFinalTests (c : Ctx) : T Unit := do
     "Exists.elim n_wit (fun _ _ _ _ _ p => Classical.em p)" (helper := helperClean ++ witness)
   let r ← certify c wl ["check-final", "n", "n.Helper"]
   refused "a witness that drops a later hypothesis on its binder" r
-  check "it is named" (contains (why r) "And (GT.gt k 5) (SolidCore.Refinement.Shapes.FootSeparated k)") (why r)
+  check "it is named" (contains (why r) "And (SolidCore.Refinement.Shapes.FootSeparated k) (GT.gt k 5)") (why r)
   let wp ← premPkg "cf-prem-witness" wa "Exists.elim n_wit (fun _ _ _ _ p => Classical.em p)" (helper := helperClean ++ witness)
   let r ← certify c wp ["check-final", "n", "n.Helper"]
   check "check-final accepts a separation premise with its instance proved in final's closure"

@@ -159,13 +159,20 @@ namespace w13
 def S : Prop := ∀ k, FootSeparated k → k > 5 → k < 3
 theorem weaker : ∃ k, FootSeparated k := ⟨0, (by decide : 0 < 3)⟩
 end w13
-#eval expect ``w13.S true "∃ (k : Nat), k > 5 ∧ FootSeparated k"
+#eval expect ``w13.S true "∃ (k : Nat), FootSeparated k ∧ k > 5"
 -- Its twin: the joint instance proved.
 namespace w14
 def S : Prop := ∀ k, FootSeparated k → k < 2 → k < 3
-theorem inst : ∃ k, k < 2 ∧ FootSeparated k := ⟨0, by decide, (by decide : 0 < 3)⟩
+theorem inst : ∃ k, FootSeparated k ∧ k < 2 := ⟨0, (by decide : 0 < 3), by decide⟩
 end w14
 #eval expect ``w14.S false "proved by Certify.Tests.Premises.w14.inst"
+-- A later hypothesis inside a conjunction of the conclusion is part of the instance too.
+namespace w15
+def S : Prop := ∀ k, FootSeparated k → (k > 5 → k < 3) ∧ True
+theorem weaker : ∃ k, FootSeparated k := ⟨0, (by decide : 0 < 3)⟩
+end w15
+#eval expect ``w15.S true "∃ (k : Nat), FootSeparated k ∧ k > 5"
+
 -- A disjunct is not entailed: one branch of an `Or` the statement claims is no witness.
 namespace w11
 def S : Prop := ((∃ k, FootSeparated k) ∨ True) ∧ ∀ k, FootSeparated k → k < 3
