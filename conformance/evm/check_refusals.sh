@@ -76,6 +76,30 @@ expect passing-out-of-scope "XPASS(strict)" run passing-out-of-scope "$tmp/c" "$
 oos "$(printf '[[case]]\nid = "not-a-case"\nfork = "%s"\nreason = "r"\nsource = "s"\n' "$fork")"
 expect stale-out-of-scope "test_out_of_scope_entries_are_selected" run stale-out-of-scope "$tmp/c" "$tmp/one.jsonl" ETHLIB_ARCHIVES="$ETHLIB_ARCHIVES"
 
+# A failure that is not the fixture comparison's: EthLib's runner replaced by a planted
+# AssertionError. The case's verdict is still a match, so the summary must call it unexplained and
+# check_control must refuse it as a control, even though its id is the expected one.
+planted() {
+  rm -rf "$tmp/p"; cp -r "$here" "$tmp/p"
+  sed -i 's/^    runners.runner(case)(ROOT, case)$/    raise AssertionError("planted")/' \
+    "$tmp/p/test_evm_conformance.py"
+  grep -q 'raise AssertionError("planted")' "$tmp/p/test_evm_conformance.py" || return 0
+  run planted "$tmp/p" "$tmp/one.jsonl" ETHLIB_ARCHIVES="$ETHLIB_ARCHIVES" && return 0
+  "$py" -I - "$here" "$tmp/one.jsonl" "$tmp/one.stats.json" <<'EOF'
+import sys
+sys.path.insert(0, sys.argv[1])
+from conformance_schema import CaseRow, Selection, SelectionRow, dump_json, load_jsonl
+(row,) = load_jsonl(CaseRow, sys.argv[2])
+sel = Selection("refusal", [SelectionRow(row.fork, row.format, 1, 1, 0)])
+open(sys.argv[3], "w").write(dump_json(sel))
+EOF
+  python3 "$here/summarize.py" "$tmp/planted.json" "$tmp/planted.xml" --cases "$tmp/one.jsonl" \
+    --stats "$tmp/one.stats.json" --out-of-scope "$here/out-of-scope.toml" >> "$tmp/planted.log" 2>&1
+  printf '%s\n' "$one" > "$tmp/planted.expect"
+  python3 "$here/check_control.py" "$tmp/planted.json" "$tmp/planted.expect" >> "$tmp/planted.log" 2>&1
+}
+expect planted "failed without a fixture mismatch" planted
+
 # unpack.py without the cache.
 unpack_no_cache() { env ETHLIB_ARCHIVES= "$py" "$here/unpack.py" "$ethlib" fixtures/.meta/index.json > "$tmp/unpack.log" 2>&1; }
 expect unpack "set ETHLIB_ARCHIVES" unpack_no_cache

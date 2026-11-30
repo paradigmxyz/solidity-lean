@@ -162,6 +162,51 @@ class Schema(unittest.TestCase):
         self.assertEqual(len(load_json(OpcodeTable, HERE / "opcodes.json").opcodes), 50)
 
 
+class FixtureCheck(unittest.TestCase):
+    """fixture_check.mismatches names exactly the fields of the expected result the run misses."""
+
+    def setUp(self):
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("fixture_check", HERE / "fixture_check.py")
+        self.fc = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(self.fc)
+
+    def post(self, **over):
+        raw = {"hash": "0x" + "11" * 32, "logs": "0x" + "22" * 32, "txbytes": "0x",
+               "receipt": {"cumulativeGasUsed": "0x5208", "status": True}, **over}
+        return parse(self.fc.Post, raw)
+
+    def outcome(self, **over):
+        base = {"rejected": False, "state_root": bytes([0x11] * 32),
+                "logs_hash": bytes([0x22] * 32), "gas_used": 21000, "succeeded": True}
+        return self.fc.Outcome(**{**base, **over})
+
+    def test_match(self):
+        self.assertEqual(self.fc.mismatches(self.post(), self.outcome()), [])
+
+    def test_each_field(self):
+        cases = {"state_root": {"state_root": b"x"}, "logs_hash": {"logs_hash": b"x"},
+                 "gas_used": {"gas_used": 21001}, "status": {"succeeded": False}}
+        for name, over in cases.items():
+            self.assertEqual(self.fc.mismatches(self.post(), self.outcome(**over)), [name])
+
+    def test_rejection(self):
+        rejected = self.fc.Outcome(rejected=True)
+        self.assertEqual(self.fc.mismatches(self.post(expectException="X"), rejected), [])
+        self.assertEqual(self.fc.mismatches(self.post(expectException="X"), self.outcome()),
+                         ["exception"])
+        self.assertEqual(self.fc.mismatches(self.post(), rejected), ["exception"])
+
+    def test_receipt_fields_are_optional(self):
+        post = self.post(receipt={})
+        self.assertEqual(self.fc.mismatches(post, self.outcome(gas_used=1, succeeded=False)), [])
+
+    def test_refuses_a_malformed_post(self):
+        with self.assertRaises(SchemaError):
+            parse(self.fc.Post, {"hash": "0x", "logs": "0x", "txbytes": "0x",
+                                 "receipt": {"status": "0x1"}})
+
+
 def opcode_table(names):
     return {"about": "t", "runtimes": [],
             "opcodes": {n: {"byte": b, "runtimes": 1} for n, b in names.items()}}
@@ -272,15 +317,27 @@ class Select(Tmp):
 
 
 def junit(path, cases):
-    """cases: (case id or module test name, fork or None, result[, message])."""
+    """cases: (case id or module test name, fork or None, result[, verdict[, message]]).
+
+    A case's verdict defaults to what fixture_check would find: a mismatch of the state root for
+    a failure, a match otherwise. Give None to leave it out."""
     body = []
     for case in cases:
         cid, fork, result = case[:3]
-        message = case[3] if len(case) > 3 else "AssertionError: x"
+        default = "mismatch:state_root" if result in ("failed", "error") else "match"
+        verdict = case[3] if len(case) > 3 else default
+        message = case[4] if len(case) > 4 else "AssertionError: x"
         reason = '<property name="out_of_scope" value="r"/>' if result == "xfail" else ""
+        if verdict is None:
+            check = ""
+        else:
+            name, _, fields = verdict.partition(":")
+            check = (f'<property name="verdict" value="{name}"/>'
+                     f'<property name="mismatch" value="{fields}"/>')
         props = (f'<properties><property name="case_id" value="{cid}"/>'
                  f'<property name="fork" value="{fork}"/>'
-                 f'<property name="format" value="state_test"/>{reason}</properties>') if fork else ""
+                 f'<property name="format" value="state_test"/>{reason}{check}</properties>'
+                 ) if fork else ""
         result = "xfail" if result == "xfail_unmarked" else result
         name = f"test_case[{cid}]" if fork else cid
         inner = {"passed": "", "failed": f'<failure message="{message}"/>',
@@ -354,6 +411,34 @@ class Summarize(Tmp):
     def test_refuses_no_case(self):
         self.assertEqual(self.summarize([], selected={}).returncode, 1)
 
+    def test_classes_a_failure_by_its_verdict_not_its_message(self):
+        r = self.summarize([("a", "Osaka", "failed", "mismatch:gas_used,status", "boom")])
+        s = parse(Summary, json.loads((self.tmp / "s.json").read_text()))
+        self.assertEqual((r.returncode, s.failures[0].kind, s.failures[0].mismatch),
+                         (1, "mismatch", ["gas_used", "status"]))
+
+    def test_an_assertion_without_a_mismatch_is_unexplained(self):
+        # The reviewer's case: AssertionError text, but the fixture comparison found no difference.
+        self.summarize([("a", "Osaka", "failed", "match", "AssertionError: planted")])
+        s = parse(Summary, json.loads((self.tmp / "s.json").read_text()))
+        self.assertEqual(s.failures[0].kind, "unexplained")
+
+    def test_refuses_a_pass_the_comparison_disputes(self):
+        r = self.summarize([("a", "Osaka", "passed", "mismatch:logs_hash")])
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("Osaka state_test a: disagreement", r.stdout)
+
+    def test_refuses_a_state_test_without_a_verdict(self):
+        r = self.summarize([("a", "Osaka", "passed", None)])
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("Osaka state_test a: missing_verdict", r.stdout)
+
+    def test_refuses_a_malformed_verdict(self):
+        for verdict in ("mismatch:", "mismatch:color", "match:state_root", "maybe:"):
+            r = self.summarize([("a", "Osaka", "failed", verdict)])
+            self.assertEqual(r.returncode, 1, verdict)
+            self.assertIn("SchemaError", r.stderr, verdict)
+
     def test_refuses_results_swapped_between_forks(self):
         # a is selected at Osaka and b at Cancun; the report swaps them. Every id is there
         # once and each fork's total is right, but neither result is its case's.
@@ -388,7 +473,8 @@ class Summarize(Tmp):
 
 def summary(counts, failures, accounting=()):
     return Summary([Count("Osaka", "state_test", f + p, p, f, 0, 0) for f, p in counts],
-                   [Failure(i, "Osaka", "state_test", k, "") for i, k in failures],
+                   [Failure(i, "Osaka", "state_test", k, "", ["state_root"] if k == "mismatch" else [])
+                    for i, k in failures],
                    list(accounting))
 
 
@@ -403,40 +489,47 @@ class CheckControl(Tmp):
         return run("check_control.py", p, e)
 
     def test_accepts(self):
-        self.assertEqual(self.check(summary([(1, 5)], [("x", "assertion")]), ["x"]).returncode, 0)
+        self.assertEqual(self.check(summary([(1, 5)], [("x", "mismatch")]), ["x"]).returncode, 0)
 
     def test_refuses_no_failure(self):
         self.assertEqual(self.check(summary([(0, 5)], []), ["x"]).returncode, 1)
 
     def test_refuses_all_broken(self):
-        self.assertEqual(self.check(summary([(5, 0)], [("x", "assertion")]), ["x"]).returncode, 1)
+        self.assertEqual(self.check(summary([(5, 0)], [("x", "mismatch")]), ["x"]).returncode, 1)
 
     def test_refuses_other_failures(self):
-        self.assertEqual(self.check(summary([(1, 5)], [("y", "assertion")]), ["x"]).returncode, 1)
+        self.assertEqual(self.check(summary([(1, 5)], [("y", "mismatch")]), ["x"]).returncode, 1)
 
     def test_refuses_a_prefix_of_the_id(self):
-        self.assertEqual(self.check(summary([(1, 5)], [("xy", "assertion")]), ["x"]).returncode, 1)
+        self.assertEqual(self.check(summary([(1, 5)], [("xy", "mismatch")]), ["x"]).returncode, 1)
 
     def test_refuses_an_incomplete_run(self):
         gap = "Cancun state_test: the selection kept 9 cases, the reports hold 0"
-        s = summary([(1, 5)], [("x", "assertion")], [gap])
+        s = summary([(1, 5)], [("x", "mismatch")], [gap])
         r = self.check(s, ["x"])
         self.assertEqual(r.returncode, 1)
         self.assertIn("the control run is incomplete", r.stderr)
 
-    def test_refuses_a_failure_other_than_an_assertion(self):
-        for kind in ("exception", "error", "skipped", "undeclared_xfail", "module"):
-            r = self.check(summary([(2, 5)], [("x", "assertion"), ("y", kind)]), ["x"])
+    def test_refuses_a_failure_without_a_mismatch(self):
+        for kind in ("unexplained", "check_error", "disagreement", "missing_verdict", "exception",
+                     "error", "skipped", "undeclared_xfail", "module"):
+            r = self.check(summary([(2, 5)], [("x", "mismatch"), ("y", kind)]), ["x"])
             self.assertEqual(r.returncode, 1, kind)
             self.assertIn(f"y: {kind}", r.stderr)
 
     def test_refuses_an_expected_case_failed_by_exception(self):
         r = self.check(summary([(1, 5)], [("x", "exception")]), ["x"])
         self.assertEqual(r.returncode, 1)
-        self.assertIn("expected assertion failures that did not happen: ['x']", r.stderr)
+        self.assertIn("expected fixture mismatches that did not happen: ['x']", r.stderr)
+
+    def test_refuses_an_expected_case_failed_without_mismatch(self):
+        # An expected id whose failure is an AssertionError the fixture comparison does not back.
+        r = self.check(summary([(1, 5)], [("x", "unexplained")]), ["x"])
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("cases failed without a fixture mismatch: ['x: unexplained']", r.stderr)
 
     def test_refuses_empty_expect(self):
-        self.assertEqual(self.check(summary([(1, 5)], [("y", "assertion")]), ["# nothing"]).returncode, 1)
+        self.assertEqual(self.check(summary([(1, 5)], [("y", "mismatch")]), ["# nothing"]).returncode, 1)
 
     def test_refuses_a_malformed_summary(self):
         p = self.tmp / "s.json"

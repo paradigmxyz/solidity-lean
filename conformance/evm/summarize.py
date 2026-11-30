@@ -5,7 +5,8 @@
 
 Writes the Summary to OUT.json and its counts as a Markdown table to stdout (and to
 $GITHUB_STEP_SUMMARY when set). Exits 1 when a case failed, errored or was skipped, when a case
-failed as expected (xfail) without out-of-scope.toml listing it, when a check of the module
+failed as expected (xfail) without out-of-scope.toml listing it, when a state test lacks
+fixture_check's verdict or passed while that verdict was not a match, when a check of the module
 failed, or when the accounting is off: the reports must hold each case of CASES exactly once,
 under the fork and format CASES gives it, and for every fork and format of the selection exactly
 the number it selected, which is never 0, and no other fork or format.
@@ -24,6 +25,7 @@ from conformance_schema import (  # noqa: E402
     Count,
     Failure,
     OutOfScopeList,
+    ReportCase,
     Selection,
     Summary,
     dump_json,
@@ -45,13 +47,17 @@ class Tally:
         return self.passed + self.failed + self.out_of_scope + self.skipped
 
 
-def kind_of(result: str, message: str) -> str:
-    """assertion for a fixture's check that failed (a wrong value, or an expected error that
-    did not happen), exception for any other failure."""
-    if result == "failure":
-        checks = message.startswith(("AssertionError", "Failed: DID NOT RAISE"))
-        return "assertion" if checks else "exception"
-    return {"error": "error", "skipped": "skipped"}.get(result, result)
+def kind_of(case: ReportCase) -> tuple[str, list[str]]:
+    """What a failed case's failure was, from fixture_check's recorded verdict, never from the
+    message: mismatch (with the fields), unexplained (the fixture's result matched), check_error,
+    or, for formats fixture_check does not cover, error or exception."""
+    if case.verdict == "mismatch":
+        return "mismatch", case.mismatch
+    if case.verdict == "match":
+        return "unexplained", []
+    if case.verdict == "error":
+        return "check_error", []
+    return ("error" if case.result == "error" else "exception"), []
 
 
 def main() -> int:
@@ -76,8 +82,18 @@ def main() -> int:
                 continue
             tally = tallies.setdefault((case.fork, case.format), Tally())
             seen[(case.case_id, case.fork, case.format)] += 1
-            if case.result == "passed":
+            if case.format == "state_test" and case.verdict is None:
+                # Every state test carries fixture_check's verdict; one without it is unaccounted.
+                tally.failed += 1
+                failures.append(Failure(case.case_id, case.fork, case.format, "missing_verdict",
+                                        case.message[:500]))
+            elif case.result == "passed" and case.verdict in (None, "match"):
                 tally.passed += 1
+            elif case.result == "passed":
+                # EthLib's runner passed it, the independent comparison did not.
+                tally.failed += 1
+                failures.append(Failure(case.case_id, case.fork, case.format, "disagreement",
+                                        case.verdict or "", case.mismatch))
             elif (case.result == "xfail" and case.case_id in declared
                   and case.out_of_scope is not None):
                 tally.out_of_scope += 1
@@ -91,8 +107,9 @@ def main() -> int:
                     tally.skipped += 1
                 else:
                     tally.failed += 1
-                failures.append(Failure(case.case_id, case.fork, case.format,
-                                        kind_of(case.result, case.message), case.message[:500]))
+                kind, fields = kind_of(case)
+                failures.append(Failure(case.case_id, case.fork, case.format, kind,
+                                        case.message[:500], fields))
     accounting = account(rows, selection, tallies, seen)
     counts = [Count(fork, fmt, t.total(), t.passed, t.failed, t.out_of_scope, t.skipped)
               for (fork, fmt), t in sorted(tallies.items())]

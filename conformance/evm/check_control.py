@@ -4,10 +4,11 @@
 
 SUMMARY.json is summarize.py's Summary of the control run; EXPECT lists, one per line, case ids
 ('#' starts a comment). The control bites only when the run is complete (its accounting holds:
-every selected case of every fork and format reported once), every case it failed failed by a
-fixture's assertion (a wrong state root, logs hash, gas, status, or an expected error that did
-not happen), never by an error, another exception or a skip, every case of EXPECT is among those
-assertion failures, and some case passed, so a mutation that broke the run does not count.
+every selected case of every fork and format reported once), every case it failed carries a
+mismatch from fixture_check.py (its own comparison of the fixture's expected state root, logs
+hash, gas, status or rejection with EthLib's run named the fields that differ), never another
+kind of failure, every case of EXPECT is among those mismatches, and some case passed, so a
+mutation that broke the run does not count.
 """
 
 import sys
@@ -22,25 +23,28 @@ def main() -> int:
     expect = [line.split("#", 1)[0].strip() for line in Path(sys.argv[2]).read_text().splitlines()]
     expect = [e for e in expect if e]
     passed = sum(c.passed for c in summary.counts)
-    asserted = {f.id for f in summary.failures if f.kind == "assertion"}
-    other = sorted(f"{f.id}: {f.kind}" for f in summary.failures if f.kind != "assertion")
+    asserted = {f.id for f in summary.failures if f.kind == "mismatch" and f.mismatch}
+    other = sorted(f"{f.id}: {f.kind}" for f in summary.failures
+                   if not (f.kind == "mismatch" and f.mismatch))
     problems = []
     if summary.accounting:
         problems.append(f"the control run is incomplete: {summary.accounting[:5]}")
     if other:
-        problems.append(f"cases failed other than by a fixture's assertion: {other[:5]}")
+        problems.append(f"cases failed without a fixture mismatch: {other[:5]}")
     if not asserted:
-        problems.append("the control failed no case by an assertion")
+        problems.append("the control failed no case by a fixture mismatch")
     if passed == 0:
         problems.append("the control passed no case: it broke the run, not the model")
     if not expect:
         problems.append("the expect file names no case")
     if missing := [e for e in expect if e not in asserted]:
-        problems.append(f"expected assertion failures that did not happen: {missing}")
+        problems.append(f"expected fixture mismatches that did not happen: {missing}")
     for p in problems:
         print(f"check_control: {p}", file=sys.stderr)
     if not problems:
-        print(f"check_control: ok: {len(asserted)} failed by assertion, {passed} passed, "
+        fields = sorted({x for f in summary.failures for x in f.mismatch})
+        print(f"check_control: ok: {len(asserted)} fixture mismatches ({', '.join(fields)}), "
+              f"{passed} passed, "
               f"all {len(expect)} expected failures among them")
     return 1 if problems else 0
 

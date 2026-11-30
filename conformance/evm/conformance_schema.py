@@ -283,9 +283,13 @@ class Failure:
     id: str
     fork: str
     format: str
-    # assertion, exception, error, skipped, undeclared_xfail, or module (a check of the module).
+    # mismatch (fixture_check named the fields that differ), unexplained (EthLib's runner failed
+    # but fixture_check found the result matched), check_error (fixture_check raised), exception
+    # (a failure of a format fixture_check does not cover), error, skipped, undeclared_xfail,
+    # disagreement (the runner passed but fixture_check found a mismatch), or module.
     kind: str
     message: str
+    mismatch: list[str] = field(default_factory=list)
 
 
 @schema(closed=True)
@@ -307,9 +311,14 @@ class ReportCase:
     fork: str
     format: str
     out_of_scope: str | None
+    # fixture_check's verdict for a state test: match, mismatch or error; None for other formats.
+    verdict: str | None
+    mismatch: list[str]
 
 
-REPORT_PROPERTIES = {"case_id", "fork", "format", "tier", "out_of_scope"}
+REPORT_PROPERTIES = {"case_id", "fork", "format", "tier", "out_of_scope", "verdict", "mismatch"}
+VERDICTS = {"match", "mismatch", "error"}
+MISMATCH_FIELDS = {"state_root", "logs_hash", "gas_used", "status", "exception"}
 
 
 def read_junit(path) -> list[ReportCase]:
@@ -332,7 +341,17 @@ def read_junit(path) -> list[ReportCase]:
         case_id = props.pop("case_id", None)
         if case_id is not None and not {"fork", "format"} <= set(props):
             raise SchemaError(f"{path}: case {case_id} lacks its fork or format")
+        verdict = props.pop("verdict", None)
+        raw = props.pop("mismatch", None)
+        if (verdict is None) != (raw is None) or (verdict is not None and verdict not in VERDICTS):
+            raise SchemaError(f"{path}: case {case_id}: verdict {verdict!r} with mismatch {raw!r}")
+        mismatch = [f for f in (raw or "").split(",") if f]
+        if verdict == "mismatch" and (not mismatch or not set(mismatch) <= MISMATCH_FIELDS):
+            raise SchemaError(f"{path}: case {case_id}: mismatch fields {raw!r}")
+        if verdict == "match" and mismatch:
+            raise SchemaError(f"{path}: case {case_id}: a match with mismatch fields {raw!r}")
         cases.append(ReportCase(case.get("name") or "", result, message, case_id,
                                 props.pop("fork", ""), props.pop("format", ""),
-                                props.pop("out_of_scope", None)))
+                                props.pop("out_of_scope", None), verdict,
+                                mismatch if verdict == "mismatch" else []))
     return cases

@@ -11,6 +11,11 @@ Each case runs EthLib's runner for its format unchanged (bindings/python/tests/p
 a state test runs the transaction with ethlib.execution.transactions.run and compares the state
 root, the logs hash, the gas used and the status with the fixture's. A case listed in
 out-of-scope.toml must fail (strict xfail), so an entry that starts passing fails the run.
+
+For each state test it also records fixture_check.py's verdict, an independent comparison of
+the fixture's expected result with EthLib's run: "match", "mismatch" with the fields that
+differ, or "error" when that run raised something else. summarize.py credits a failure as
+caught only with a mismatch, and fails a pass whose verdict is not a match.
 """
 
 import os
@@ -28,7 +33,9 @@ sys.path.insert(0, str(HERE))
 
 import archives  # noqa: E402
 from conformance_schema import CaseRow, OutOfScopeList, Pins, load_jsonl, load_toml  # noqa: E402
+from fixture_check import verdict  # noqa: E402
 from parity import catalogue, runners  # noqa: E402
+from transactions.test_transactions import FORK_OF_NETWORK  # noqa: E402
 
 PINS = load_toml(Pins, HERE / "pins.toml")
 if archives.CACHE is None:
@@ -58,6 +65,15 @@ def test_case(case, request, record_property) -> None:
     if (entry := OUT_OF_SCOPE.get(case.id)) is not None:
         record_property("out_of_scope", entry.reason)
         request.applymarker(pytest.mark.xfail(strict=True, reason=entry.reason))
+    if case.group == "state_test":
+        try:
+            fields = verdict(ROOT / case.path, case.id, case.fork, FORK_OF_NETWORK[case.fork])
+        except Exception as e:  # noqa: BLE001  (recorded, and the case then fails below)
+            record_property("verdict", "error")
+            record_property("mismatch", type(e).__name__)
+        else:
+            record_property("verdict", "mismatch" if fields else "match")
+            record_property("mismatch", ",".join(fields))
     runners.runner(case)(ROOT, case)
 
 
