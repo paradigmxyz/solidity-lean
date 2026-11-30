@@ -300,10 +300,11 @@ def replayTests (c : Ctx) : T Unit := do
       (← readFile doc).endsWith "\n" &&
       (← readFile doc).startsWith "{\n  \"body\": {\n    \"axioms\": [") (← readFile doc |>.map (fun s => (s.take 300).toString))
   -- replay REQUEST: the request names the run; the records, receipt and document go beside it.
-  IO.FS.writeFile (good / "request.json") ("{\"schema\": \"solar-certify\", \"version\": \"1.2\", \"kind\": \"certify_request\", \"body\": " ++
+  IO.FS.writeFile (good / "request.json") ("{\"schema\": \"solar-certify\", \"version\": \"2.1\", \"kind\": \"certify_request\", \"body\": " ++
     "{\"name\": \"q\", \"contract\": \"C\", \"module\": \"Certified.q\", \"tier\": \"certified\", " ++
-    "\"source\": {\"path\": \"q.sol\", \"sha256\": \"00\"}, \"documents\": [], \"constructor_args\": [], " ++
-    "\"lean\": {\"heartbeats\": 200000, \"max_rec_depth\": null}, \"report\": \"report.json\"}}\n")
+    "\"source\": {\"path\": \"q.sol\", \"sha256\": \"0000000000000000000000000000000000000000000000000000000000000000\"}, \"documents\": [], \"constructor_args\": [], " ++
+    "\"lean\": {\"heartbeats\": 200000, \"max_rec_depth\": null}, \"report\": \"report.json\", " ++
+    "\"succeeds_witness\": null, \"routes\": [], \"any_caller\": false, \"constructor_widths\": [], \"negative\": null}}\n")
   compile c good [
     ("q.Statement", "namespace Certified.q.Final
 def Statement : Prop := ∀ p : Prop, p ∨ ¬p
@@ -460,10 +461,11 @@ def checkFinalTests (c : Ctx) : T Unit := do
     (r.ok && (t.getObjValAs? String "status").toOption == some "checked" &&
       (t.getObjValAs? String "name").toOption == some "Certified.n.Final.final") (← readFile rep |>.map (fun s => (s.take 300).toString))
   -- A certify request names the run and where its report goes.
-  IO.FS.writeFile (d / "request.json") ("{\"schema\": \"solar-certify\", \"version\": \"1.2\", \"kind\": \"certify_request\", \"body\": " ++
+  IO.FS.writeFile (d / "request.json") ("{\"schema\": \"solar-certify\", \"version\": \"2.1\", \"kind\": \"certify_request\", \"body\": " ++
     "{\"name\": \"n\", \"contract\": \"C\", \"module\": \"Certified.n\", \"tier\": \"certified\", " ++
-    "\"source\": {\"path\": \"n.sol\", \"sha256\": \"00\"}, \"documents\": [], \"constructor_args\": [], " ++
-    "\"lean\": {\"heartbeats\": 200000, \"max_rec_depth\": null}, \"report\": \"req-report.json\"}}\n")
+    "\"source\": {\"path\": \"n.sol\", \"sha256\": \"0000000000000000000000000000000000000000000000000000000000000000\"}, \"documents\": [], \"constructor_args\": [], " ++
+    "\"lean\": {\"heartbeats\": 200000, \"max_rec_depth\": null}, \"report\": \"req-report.json\", " ++
+    "\"succeeds_witness\": null, \"routes\": [], \"any_caller\": false, \"constructor_widths\": [], \"negative\": null}}\n")
   let rq ← certify c d ["check-final", (d / "request.json").toString, "n.Helper", hex]
   let t ← thm0 (d / "req-report.json")
   check "check-final reads a certify request and reports where it says"
@@ -711,10 +713,11 @@ def cliTests (c : Ctx) : T Unit := do
   let hex := "608060"
   let d ← finalPkg c "cli-cf"
   usageErr "check-final without the proof module" (← certify c d ["check-final", "n"]) "PROOF_MODULE is required"
-  IO.FS.writeFile (d / "request.json") ("{\"schema\": \"solar-certify\", \"version\": \"1.2\", \"kind\": \"certify_request\", \"body\": " ++
+  IO.FS.writeFile (d / "request.json") ("{\"schema\": \"solar-certify\", \"version\": \"2.1\", \"kind\": \"certify_request\", \"body\": " ++
     "{\"name\": \"n\", \"contract\": \"C\", \"module\": \"Certified.n\", \"tier\": \"certified\", " ++
-    "\"source\": {\"path\": \"n.sol\", \"sha256\": \"00\"}, \"documents\": [], \"constructor_args\": [], " ++
-    "\"lean\": {\"heartbeats\": 200000, \"max_rec_depth\": null}, \"report\": \"req-report.json\"}}\n")
+    "\"source\": {\"path\": \"n.sol\", \"sha256\": \"0000000000000000000000000000000000000000000000000000000000000000\"}, \"documents\": [], \"constructor_args\": [], " ++
+    "\"lean\": {\"heartbeats\": 200000, \"max_rec_depth\": null}, \"report\": \"req-report.json\", " ++
+    "\"succeeds_witness\": null, \"routes\": [], \"any_caller\": false, \"constructor_widths\": [], \"negative\": null}}\n")
   usageErr "check-final REQUEST without the proof module" (← certify c d ["check-final", (d / "request.json").toString]) "PROOF_MODULE is required"
   check "it wrote no report" !(← (d / "req-report.json").pathExists)
   let r ← certify c d ["check-final", "n", "n.Nope", hex]

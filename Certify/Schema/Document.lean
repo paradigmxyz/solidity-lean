@@ -1,18 +1,24 @@
 import Lean.Data.Json
 import Certify.Schema.Sha256
+import Certify.Schema.Duplicate
+import Certify.Schema.Form
 
 /-!
 # The `solar-certify` interchange, Lean side
 
 Every file the certify driver and Lean exchange is an envelope
-`{"schema": "solar-certify", "version": "MAJOR.MINOR", "kind": K, "body": ...}`. This module
-reads and writes the envelope, checks a document's version and digest before reading it, and
-mirrors the kinds Lean reads or writes itself: the `certify_request`, the `lean_report` and the
-`replay_receipt`. Bodies that mirror a Lean inductive (stages, the spec bundle, the assembly
-certificate) are read with that inductive's own `FromJson` by the modules that build them.
+`{"schema": "solar-certify", "version": "MAJOR.MINOR", "kind": K, "body": ...}` (the schema's
+crate, `crates/certify-schema` in solar, defines it; its README holds the encoding and the
+versioning rules). This module reads and writes the envelope, checks a document's version and
+digest before reading it, and mirrors the kinds Lean reads or writes itself: the
+`certify_request`, the `lean_report` and the `replay_receipt`. Bodies that mirror a Lean
+inductive (stages, the spec bundle, the assembly certificate) are read with that inductive's own
+`FromJson` by the modules that build them.
 
-Readers accept the same major version at a minor version at most their own, and reject unknown
-fields, so a document is never half read.
+Readers read exactly version 2.1 (each version has its own decoder; one without a decoder here,
+such as 2.0, is refused, never read as another), refuse an object with a key twice
+(`noDuplicateKeys`, before the text is parsed), and refuse unknown and missing fields: every field
+is required and always written, so a document is never half read.
 -/
 
 namespace Certify.Schema
@@ -23,7 +29,7 @@ open Lean
 def schemaId : String := "solar-certify"
 
 /-- The version this reader and writer implement. -/
-def version : Nat × Nat := (1, 12)
+def version : Nat × Nat := (2, 1)
 
 /-- Reads `"MAJOR.MINOR"`, refusing leading zeros and anything else. -/
 def parseVersion (s : String) : Except String (Nat × Nat) := do
@@ -35,14 +41,18 @@ def parseVersion (s : String) : Except String (Nat × Nat) := do
   | [a, b] => return (← part a, ← part b)
   | _ => .error s!"version {s.quote} is not MAJOR.MINOR"
 
-/-- Whether this reader reads a document at `v`: the same major version, a minor at most ours. -/
-def readable (v : Nat × Nat) : Bool := v.1 == version.1 && v.2 ≤ version.2
+/-- Whether this reader reads a document at `v`: exactly its own version (each version has its own
+decoder; one without a decoder here is refused, never read as another version). -/
+def readable (v : Nat × Nat) : Bool := v == version
 
-/-- Refuses an object with a field outside `fields`. -/
+/-- Refuses an object with a field outside `fields`, or without one of them: since version 2.0 every
+field is required and always written. -/
 def onlyFields (what : String) (j : Json) (fields : List String) : Except String Unit := do
-  let .obj kvs := j | .error s!"{what}: expected an object"
+  let .obj kvs := j | .error s!"{what}: expected an object, got {(j.compress.take 80).toString}"
   for (k, _) in kvs.toArray do
     unless fields.contains k do .error s!"{what}: unknown field {k.quote}"
+  for k in fields do
+    if (j.getObjVal? k).toOption.isNone then .error s!"{what}: missing field {k.quote}"
 
 /-- A field that must be present (`null` counts as present). -/
 def field {α} [FromJson α] (what : String) (j : Json) (k : String) : Except String α :=
@@ -50,24 +60,39 @@ def field {α} [FromJson α] (what : String) (j : Json) (k : String) : Except St
   | .ok v => (fromJson? v).mapError (s!"{what}.{k}: " ++ ·)
   | .error _ => .error s!"{what}: missing field {k.quote}"
 
-/-- A field a writer may omit (added at a minor version): `default` when absent. -/
-def fieldD {α} [FromJson α] (what : String) (j : Json) (k : String) (default : α) : Except String α :=
-  match j.getObjVal? k with
-  | .ok v => (fromJson? v).mapError (s!"{what}.{k}: " ++ ·)
-  | .error _ => .ok default
+/-- Reads a value with its derived decoder, refusing JSON it does not re-encode to exactly: Lean's
+derived `FromJson` skips unknown fields and reads a missing `Option` field as `none`, and the
+derived `ToJson` writes every field (`none` as `null`), so the round trip refuses an unknown or
+missing field, a structure written as an array and a number not written canonically. -/
+def strictly {α} [FromJson α] [ToJson α] (what : String) (j : Json) : Except String α := do
+  let v : α ← (fromJson? j).mapError (s!"{what}: " ++ ·)
+  unless toJson v == j do
+    .error s!"{what}: not in the schema's encoding (an unknown or missing field): {(j.compress.take 200).toString}"
+  return v
 
-/-- A document reference of a request: its kind, path relative to the request, and SHA-256. -/
+/-- The JSON of a document's text, refusing an object with a key twice before it is parsed. -/
+def parseDocument (text : String) : Except String Json := do
+  noDuplicateKeys text
+  Json.parse text
+
+/-- A document reference of a request: its kind (one of `Form.kinds`), path relative to the request,
+and SHA-256. -/
 structure DocumentRef where
   kind : String
   path : String
   sha256 : String
   deriving Repr, Inhabited
 
+/-- A kind of the schema (`Form.kinds`), refusing any other. -/
+def checkKind (what kind : String) : Except String Unit :=
+  unless Form.kinds.contains kind do .error s!"{what}: unknown kind {kind.quote}"
+
 instance : FromJson DocumentRef where
   fromJson? j := do
     onlyFields "document" j ["kind", "path", "sha256"]
-    return { kind := ← field "document" j "kind", path := ← field "document" j "path",
-             sha256 := ← field "document" j "sha256" }
+    let kind : String ← field "document" j "kind"
+    checkKind "document" kind
+    return { kind, path := ← field "document" j "path", sha256 := ← field "document" j "sha256" }
 
 instance : ToJson DocumentRef where
   toJson d := Json.mkObj [("kind", d.kind), ("path", d.path), ("sha256", d.sha256)]
@@ -124,7 +149,7 @@ instance : ToJson BigInt where
   toJson i := .str (toString i.val)
 
 /-- The call a statement's witness clause requires to succeed (chosen and validated by the
-driver, version 1.2). -/
+driver). -/
 structure SucceedsWitness where
   function : String
   selector : Nat
@@ -140,8 +165,7 @@ instance : FromJson SucceedsWitness where
     return { function := ← field w j "function", selector := ← field w j "selector",
              arity := ← field w j "arity", args := ← field w j "args", value := ← field w j "value" }
 
-/-- How a function's source stage is connected (version 1.2); `loop` indexes the run's
-`source_facts` loops. -/
+/-- How a function's source stage is connected; `loop` indexes the run's `source_facts` loops. -/
 inductive Route where
   | generic
   | loopErasure (loop : Nat)
@@ -214,9 +238,9 @@ instance : FromJson CertifyRequest where
              tier := ← field w j "tier", source := ← field w j "source", documents := ← field w j "documents",
              constructorArgs := ← field w j "constructor_args", lean := ← field w j "lean",
              report := ← field w j "report",
-             succeedsWitness := ← fieldD w j "succeeds_witness" none, routes := ← fieldD w j "routes" #[],
-             anyCaller := ← fieldD w j "any_caller" false,
-             constructorWidths := ← fieldD w j "constructor_widths" #[], negative := ← fieldD w j "negative" none }
+             succeedsWitness := ← field w j "succeeds_witness", routes := ← field w j "routes",
+             anyCaller := ← field w j "any_caller",
+             constructorWidths := ← field w j "constructor_widths", negative := ← field w j "negative" }
 
 /-- What became of one theorem. -/
 inductive TheoremStatus where
@@ -332,6 +356,7 @@ def openEnvelope (kind : String) (j : Json) : Except String Json := do
   unless readable v do
     .error s!"{schemaId} document version {v.1}.{v.2} is not readable at version {version.1}.{version.2}"
   let k : String ← field "envelope" j "kind"
+  checkKind "envelope" k
   unless k == kind do .error s!"expected a {kind} document, got {k}"
   field "envelope" j "body"
 
@@ -339,26 +364,77 @@ def openEnvelope (kind : String) (j : Json) : Except String Json := do
 def envelope (kind : String) (body : Json) : Json :=
   Json.mkObj [("schema", schemaId), ("version", s!"{version.1}.{version.2}"), ("kind", kind), ("body", body)]
 
-/-- Writes a document: sorted keys (Lean's JSON objects are ordered by key), two-space
-indentation and a final newline, so its bytes depend on its content only. -/
+/-- A string as the schema's writer quotes it (serde_json): `"`, `\` and the control characters
+escaped (`\n`, `\r`, `\t`, `\b`, `\f`, else `\u00XX`), everything else as it is. -/
+def quoteJson (s : String) : String := Id.run do
+  let hex (n : Nat) : String :=
+    let d := Nat.toDigits 16 n
+    String.ofList (List.replicate (4 - d.length) '0' ++ d)
+  let mut out := "\""
+  for c in s.toList do
+    out := match c with
+      | '"' => out ++ "\\\""
+      | '\\' => out ++ "\\\\"
+      | '\n' => out ++ "\\n"
+      | '\r' => out ++ "\\r"
+      | '\t' => out ++ "\\t"
+      | '\x08' => out ++ "\\b"
+      | '\x0c' => out ++ "\\f"
+      | c => if c.toNat < 0x20 then out ++ "\\u" ++ hex c.toNat else out.push c
+  return out ++ "\""
+
+/-- The schema's canonical text of a value at nesting level `lvl`: every object's keys sorted (Lean's
+JSON objects are ordered by key), two-space indentation, one element or field per line, `[]` and `{}`
+when empty, as the schema's writer pretty-prints. -/
+partial def canonical (j : Json) (lvl : Nat := 0) : String :=
+  let ind (k : Nat) := String.ofList (List.replicate (2 * k) ' ')
+  match j with
+  | .null => "null"
+  | .bool b => if b then "true" else "false"
+  | .num n => toString n
+  | .str s => quoteJson s
+  | .arr xs =>
+    if xs.isEmpty then "[]" else
+    "[\n" ++ ",\n".intercalate (xs.toList.map fun x => ind (lvl + 1) ++ canonical x (lvl + 1)) ++
+      "\n" ++ ind lvl ++ "]"
+  | .obj kvs =>
+    let fs := kvs.toArray
+    if fs.isEmpty then "{}" else
+    "{\n" ++ ",\n".intercalate (fs.toList.map fun (k, x) =>
+      ind (lvl + 1) ++ quoteJson k ++ ": " ++ canonical x (lvl + 1)) ++ "\n" ++ ind lvl ++ "}"
+
+/-- A document's text as the schema's writer writes it: the envelope's fields in their order
+(`schema`, `version`, `kind`, `body`), the body in the canonical text (`canonical`), and a final
+newline, so its bytes, and its digest, depend on its content only. -/
+def documentText (kind : String) (body : Json) : String :=
+  "{\n  \"schema\": " ++ quoteJson schemaId ++ ",\n  \"version\": " ++
+    quoteJson s!"{version.1}.{version.2}" ++ ",\n  \"kind\": " ++ quoteJson kind ++ ",\n  \"body\": " ++
+    canonical body 1 ++ "\n}\n"
+
+/-- Writes a document (`documentText`). -/
 def writeDocument (path : System.FilePath) (kind : String) (body : Json) : IO Unit :=
-  IO.FS.writeFile path ((envelope kind body).pretty ++ "\n")
+  IO.FS.writeFile path (documentText kind body)
 
 /-- Reads the file at `path` after checking that its bytes have the SHA-256 `sha256`, and opens
-it as a document of kind `kind`. -/
+it as a document of kind `kind`: no key twice in an object, exactly this version, and, for a kind
+with a form (`Form.ofKind?`), the whole body checked against it. -/
 def readChecked (path : System.FilePath) (kind sha256 : String) : IO Json := do
   let bytes ← IO.FS.readBinFile path
   let got := Sha256.hexDigest bytes
   unless got == sha256 do
     throw <| IO.userError s!"{path}: SHA-256 {got}, the request names {sha256}"
   let some text := String.fromUTF8? bytes | throw <| IO.userError s!"{path}: not UTF-8"
-  let j ← IO.ofExcept (Json.parse text)
-  IO.ofExcept (openEnvelope kind j)
+  let j ← IO.ofExcept ((parseDocument text).mapError (s!"{path}: " ++ ·))
+  let body ← IO.ofExcept ((openEnvelope kind j).mapError (s!"{path}: " ++ ·))
+  if let some f := Form.ofKind? kind then
+    IO.ofExcept ((checkForm kind f body).mapError (s!"{path}: " ++ ·))
+  return body
 
 /-- A request read from `path`, with the directory its references are relative to. -/
 def readRequest (path : System.FilePath) : IO (CertifyRequest × System.FilePath) := do
-  let j ← IO.ofExcept (Json.parse (← IO.FS.readFile path))
+  let j ← IO.ofExcept ((parseDocument (← IO.FS.readFile path)).mapError (s!"{path}: " ++ ·))
   let body ← IO.ofExcept (openEnvelope "certify_request" j)
+  IO.ofExcept ((checkForm "certify_request" Form.certifyRequest body).mapError (s!"{path}: " ++ ·))
   let req ← IO.ofExcept (fromJson? body : Except String CertifyRequest)
   return (req, path.parent.getD ".")
 
