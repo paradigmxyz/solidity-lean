@@ -1,4 +1,5 @@
 import Verify.Gas.Path.W4Value
+import EthLib.Execution.Proofs.Evm.Logic.Fault
 
 /-! # Non-vacuity companions of the w4 path theorems
 
@@ -12,11 +13,14 @@ true only because its hypotheses cannot hold:
   hG and exact; set(0) from the empty storage is valid.
 * runWith_high: set(1) from the empty storage (a fresh write) at 22177 gas, its required gas.
 * processMessage_exact: set(0) from the empty storage (a no-op rewrite) at 2378 gas.
-* frame_value and runWith_value: set(0) with value 1 at 20 gas, the value path's required gas. -/
+* frame_value and runWith_value: set(0) with value 1 at 20 gas, the value path's required gas.
+* runWith_low: set(0) from the empty storage at 2377 gas, one below its required gas, with the
+  observable runWith returns there (runWith_short: the failure that keeps the storage). -/
 
 namespace Verify.Gas.Path.W4
 open EthLib.Base EthLib.Execution EthLib.Execution.Evm EthLib.Execution.State
 open SolidCore.Refinement SolidCore.Refinement.Evm
+open EthLib.Execution.Evm.Logic SolidCore.Refinement.Evm.Logic GasCosts
 
 set_option autoImplicit false
 
@@ -109,5 +113,80 @@ theorem no_gas_from_2_256_below_2_64 : ¬ ∃ gas : Nat, 2 ^ 256 ≤ gas ∧ gas
 #print axioms frame_value_nonvacuous
 #print axioms runWith_value_nonvacuous
 #print axioms no_gas_from_2_256_below_2_64
+
+/-! ## Below the sentry: the run ends out of gas, and runWith returns its result -/
+
+macro "s_step" : tactic => `(tactic| first
+  | (refine' Triple.seq (push0 (by decide) ?lt ?op ?gas ?room) ?next
+     case lt => evm_code [code, codeNat, codeSize]
+     case op => evm_code [code, codeNat, codeSize]
+     case gas => evm_gas
+     case room => evm_room
+     all_goals evm_tidy)
+  | evm_step [code, codeNat, codeSize])
+
+set_option maxHeartbeats 0 in
+set_option maxRecDepth 100000 in
+/-- **set(v) short of the sentry**: with 77 to 2377 gas the dispatch runs to SSTORE with at most
+2300 left, where the step fails out of gas (EIP-2200) and the frame halts with that error, no
+output, no gas and the state and substate it started with. -/
+theorem frame_short (msg : Message .fusaka) (v : U256) (hv : msg.value = 0) (hd : msg.data = cd v)
+    (st : TransactionState) (ss : Substate) (g : Nat) (h77 : 77 ≤ g) (hlow : g ≤ 2377) :
+    Spec .fusaka (At code msg 0 [] .empty g st ss .empty) (Faulted .outOfGas st ss) := by
+  s_step; s_step; s_step; s_step; s_step; s_step
+  refine' Triple.seq (binary (byte := 0x1c) (op := .shr) ?xlt ?xop ?xdec ?xrun ?xgas) ?xnext
+  case xlt => evm_code [code, codeNat, codeSize]
+  case xop => evm_code [code, codeNat, codeSize]
+  case xdec => rfl
+  case xrun => exact instruction_of_stackOnlyStep rfl
+  case xgas => evm_gas
+  all_goals evm_tidy
+  rw [hd, shr_cd]
+  s_step; s_step; s_step; s_step; s_step
+  s_step; s_step
+  rw [hd, size_cd]
+  s_step; s_step; s_step
+  s_step; s_step
+  rw [hd, load4_cd]
+  s_step
+  refine At.fault (e := .outOfGas) rfl fun evm hat => ?_
+  obtain ⟨hcode, -, -, hpc, hst, -, hg, -, -, -, -, -, -⟩ := hat
+  have hlt : evm.pc < evm.code.size := by
+    rw [hpc, hcode]; evm_code [code, codeNat, codeSize]
+  have hbyte : evm.code[evm.pc] = 0x55 := by
+    simp only [hpc, hcode]; evm_code [code, codeNat, codeSize]
+  rw [step_of_instruction hlt
+    (by rw [hbyte]; exact ofByte_of_decode (op := .sstore) rfl (Fork.frontier_le _))
+    instruction_sstore]
+  rw [sstoreStep_of_gasLeft_le (by decide) hst
+    (by simp only [GasMeter.gasLeft, CALL_STIPEND]; omega) (.inl (by decide))]
+  rfl
+
+/-- **runWith short of the sentry**: from 77 to 2377 gas, runWith on solar's bytes returns the
+failure that keeps the storage and logs nothing. -/
+theorem runWith_short (v : U256) (σ : List (Nat × Nat)) (gas : Nat) (h77 : 77 ≤ gas)
+    (hlow : gas ≤ 2377) :
+    Final.Target.runWith gas code (setCall v σ) = some (Abi.rejected σ) := by
+  obtain ⟨evm, after, hpm, ⟨-, herr, hout, -⟩, he, ho, -⟩ :=
+    Logic.processMessage_ok_of_spec (message := msgOf gas v σ) rfl (msg_value gas v σ)
+      (hpre_set gas v σ)
+      (frame_short (msgOf gas v σ) v (msg_value gas v σ) (msg_data gas v σ) _ _ gas h77 hlow)
+  unfold Final.Target.runWith Final.Target.runMsg
+  rw [hpm]
+  simp [he.trans herr, ho.trans hout, Abi.rejected]
+  rfl
+
+/-- **runWith_low is not vacuous**: set(0) from the empty storage at 2377 gas, one below its
+required 2378, where runWith returns the failure that keeps the empty storage. -/
+theorem runWith_low_nonvacuous :
+    ∃ (v : U256) (σ : List (Nat × Nat)) (gas : Nat) (obs : Observable),
+      gas < required (slot0 σ) v ∧ Final.Target.runWith gas code (setCall v σ) = some obs ∧
+      gas < 2 ^ 64 ∧ gas = 2377 ∧ obs = Abi.rejected σ :=
+  ⟨BitVec.ofNat 256 0, [], 2377, Abi.rejected [], by decide +kernel,
+    runWith_short _ [] 2377 (by decide) (by decide), by decide, rfl, rfl⟩
+
+#print axioms frame_short
+#print axioms runWith_short
+#print axioms runWith_low_nonvacuous
 
 end Verify.Gas.Path.W4
