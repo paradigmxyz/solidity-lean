@@ -3,9 +3,13 @@ import Certify.Audit.Common
 /-! # `certify check-final`: the checker of a published statement
 
 ```
-certify check-final NAME PROOF_MODULE [HEX]
+certify check-final NAME PROOF_MODULE [HEX] [--report FILE]
+certify check-final REQUEST PROOF_MODULE [HEX] [--report FILE]
 certify check-final --closure MODULE
 ```
+
+PROOF_MODULE is required: the module whose proofs the final rests on (a module NAME.Final imports,
+other than NAME.Statement and NAME.Final). Options are read strictly (`Certify.Audit.parseArgs`).
 
 Run in the package after NAME.Statement and NAME.Final are built. It imports only Lean itself and
 reads the compiled environments, so no declaration, alias, notation or macro of the proof module
@@ -159,7 +163,7 @@ def freshByteGate (senv : Environment) (ns stmtMod : Name) (sval : Expr) (hex : 
   return none
 
 def usageText : String :=
-  "REQUEST [PROOF_MODULE [HEX]] | NAME PROOF_MODULE [HEX] [--report FILE] | --closure MODULE"
+  "REQUEST PROOF_MODULE [HEX] [--report FILE] | NAME PROOF_MODULE [HEX] [--report FILE] | --request REQUEST PROOF_MODULE [HEX] | --closure MODULE | --closure --request REQUEST"
 
 /-- The checks, as the command's exit code and result fields. -/
 def check (name proofMod : String) (hex? : Option String) : IO (UInt32 × Array (String × JVal)) := do
@@ -174,6 +178,8 @@ def check (name proofMod : String) (hex? : Option String) : IO (UInt32 × Array 
   let no (msg : String) (more : Array (String × JVal) := #[]) : IO (UInt32 × Array (String × JVal)) :=
     pure (1, #[("ok", .bool false), ("command", .str cmd), ("error", .str msg)] ++ base ++ more)
   -- The statement's own environment: it must not see the proof module.
+  if proofMod == stmtMod || proofMod == finalMod then
+    return ← no s!"the proof module {proofMod} is not a module apart from {stmtMod} and {finalMod}"
   let senv ← importEnv #[stmtMod]
   if (senv.getModuleIdx? proofMod).isSome then
     return ← no s!"{stmtMod} imports the proof module {proofMod}"
@@ -183,6 +189,9 @@ def check (name proofMod : String) (hex? : Option String) : IO (UInt32 × Array 
   unless sinfo matches .defnInfo _ do
     return ← no s!"{stmt} is not a definition"
   let env ← importEnv #[finalMod]
+  -- The independence above says something only of a module the final is built from.
+  unless (env.getModuleIdx? proofMod).isSome do
+    return ← no s!"{finalMod} does not import the proof module {proofMod}, so the statement's independence of it says nothing"
   let some info := env.find? finalThm | no s!"{finalMod} does not define {finalThm}"
   let .thmInfo t := info | no s!"{finalThm} is not a theorem"
   unless env.getModuleIdxFor? finalThm == env.getModuleIdx? finalMod do
@@ -260,39 +269,39 @@ def report (name : String) (code : UInt32) (fs : Array (String × JVal)) : Certi
     | v => some (k, v.toJson)
   { module := name ++ ".Final", tool := "check_final", theorems := #[thm], probes }
 
-/-- `certify check-final --closure MODULE` (or `--request REQ`: NAME.Final of the request): the
-listing of a module's closure. -/
-def runModules (args : List String) : IO UInt32 := do
+/-- The listing of a module's closure: `check-final --closure MODULE` (or `--closure --request REQUEST`,
+NAME.Final of the request). -/
+def runModules (m : String) : IO UInt32 := do
   let cmd := "modules"
-  let m ← match takeOpt "--request" args with
-    | (some req, []) => pure ((← readRequest req).1.name ++ ".Final")
-    | (none, [m]) => pure m
-    | _ => return ← usage cmd "MODULE | --request REQUEST"
   let rows ← moduleRows (← importEnv #[m.toName])
   emit 0 #[("ok", .bool true), ("command", .str cmd), ("module", .str m),
     ("modules", .arr (rows.map (·.toJson)))]
 
 def run (args : List String) : IO UInt32 := do
   let cmd := "check-final"
-  let (report?, args) := takeOpt "--report" args
-  let (request?, args) := takeOpt "--request" args
-  if let ["--closure", m] := args then return ← runModules [m]
-  -- `check-final REQUEST [PROOF_MODULE] [HEX]`: the request names the run; the proof module is
-  -- NAME.Final's when not given (the statement module then must not import NAME.Final).
-  let (request?, args) := match request?, args with
+  let (o, pos) ← match parseArgs [("--report", 1), ("--request", 1), ("--closure", 0)] args with
+    | .ok r => pure r
+    | .error e => return ← usage cmd s!"{e}; usage: {usageText}"
+  if o.contains "--closure" then
+    let m ← match optVal o "--request", pos, o.contains "--report" with
+      | some req, #[], false => pure ((← readRequest req).1.name ++ ".Final")
+      | none, #[m], false => pure m
+      | _, _, _ => return ← usage cmd "--closure MODULE | --closure --request REQUEST"
+    return ← runModules m
+  -- `check-final REQUEST PROOF_MODULE [HEX]`: the request names the run and where its report goes.
+  -- The proof module is always given: the statement module's independence is checked against it.
+  let (request?, pos) := match optVal o "--request", pos.toList with
     | none, r :: rest => if r.endsWith ".json" then (some r, rest) else (none, r :: rest)
     | q, a => (q, a)
-  -- With a request, NAME is the request's and the report goes where it says.
   let (name?, report?) ← match request? with
     | some req =>
       let (r, dir) ← readRequest req
-      pure (some r.name, report? <|> some (dir / r.report).toString)
-    | none => pure (none, report?)
-  let (name, proofMod, hex?) ← match name?, args with
-    | some n, [] => pure (n, n ++ ".Final", none)
+      pure (some r.name, optVal o "--report" <|> some (dir / r.report).toString)
+    | none => pure (none, optVal o "--report")
+  let (name, proofMod, hex?) ← match name?, pos with
     | none, [n, p] | some n, [p] => pure (n, p, none)
     | none, [n, p, h] | some n, [p, h] => pure (n, p, some h)
-    | _, _ => return ← usage cmd usageText
+    | _, _ => return ← usage cmd s!"PROOF_MODULE is required (the module whose proofs the statement module must not import); usage: {usageText}"
   let (code, fs) ← check name proofMod hex?
   if let some path := report? then writeReport path (report name code fs)
   emit code fs

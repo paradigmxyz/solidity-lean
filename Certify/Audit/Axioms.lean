@@ -21,8 +21,11 @@ open Lean
 
 def run (args : List String) : IO UInt32 := do
   let cmd := "axioms"
-  let (report?, args) := takeOpt "--report" args
-  let root :: mods@(_ :: _) := args | usage cmd "ROOT MODULE... [--report FILE]"
+  let (o, pos) ← match parseArgs [("--report", 1)] args with
+    | .ok r => pure r
+    | .error e => return ← usage cmd s!"{e}; usage: ROOT MODULE... [--report FILE]"
+  let report? := optVal o "--report"
+  let root :: mods@(_ :: _) := pos.toList | usage cmd "ROOT MODULE... [--report FILE]"
   let root := root.toName
   let names := mods.map String.toName
   if let some m := names.find? (·.getRoot != root) then

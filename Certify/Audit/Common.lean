@@ -35,16 +35,36 @@ def catching (cmd : String) (act : IO UInt32) : IO UInt32 := do
 def usage (cmd msg : String) : IO UInt32 :=
   emit 2 #[("ok", .bool false), ("command", .str cmd), ("error", .str "usage"), ("message", .str msg)]
 
-/-- `OPT VALUE` taken out of an argument list (the last one when repeated). -/
-def takeOpt (opt : String) : List String → Option String × List String
-  | k :: v :: rest =>
-    if k == opt then
-      let (o, r) := takeOpt opt rest
-      (o <|> some v, r)
-    else
-      let (o, r) := takeOpt opt (v :: rest)
-      (o, k :: r)
-  | xs => (none, xs)
+/-- The options and positional arguments of a command line, read strictly: SPEC lists every
+option the command knows with the number of values it takes. An argument that starts with `-` must
+be exactly one of SPEC's options (no abbreviation), each given at most once and followed by all of
+its values, none of which may itself start with `--`; anything else is an error, so that no option
+is ever ignored, guessed or cut short. -/
+def parseArgs (spec : List (String × Nat)) (args : List String) :
+    Except String (Std.HashMap String (List String) × Array String) :=
+  go args {} #[]
+where
+  go : List String → Std.HashMap String (List String) → Array String →
+      Except String (Std.HashMap String (List String) × Array String)
+    | [], acc, pos => .ok (acc, pos)
+    | a :: rest, acc, pos =>
+      if a.startsWith "-" then
+        match spec.lookup a with
+        | none => .error s!"unknown option {a}"
+        | some k =>
+          if acc.contains a then .error s!"{a} is given twice"
+          else
+            let vals := rest.take k
+            if vals.length < k then .error s!"{a} takes {k} value(s), got {vals.length}"
+            else match vals.find? (·.startsWith "--") with
+              | some v => .error s!"{a} takes {k} value(s), got the option {v}"
+              | none => go (rest.drop k) (acc.insert a vals) pos
+      else go rest acc (pos.push a)
+  termination_by l _ _ => l.length
+
+/-- The one value of option OPT, if given. -/
+def optVal (o : Std.HashMap String (List String)) (opt : String) : Option String :=
+  o[opt]?.bind (·.head?)
 
 /-- The lowercase hex SHA-256 of a string's UTF-8 bytes. -/
 def sha256Hex (s : String) : String := Certify.Sha256.hexDigest s.toUTF8
