@@ -3,13 +3,13 @@ import Certify.Cli
 /-! # Tests of the audit commands of `lake exe certify`
 
 ```
-lake build certify certifyTest && lake exe certifyTest [unit|admission|cli|replay|check-final]
+lake build certify certifyTest && lake exe certifyTest [unit|admission|cli|replay|cleanup|check-final]
 ```
 
 Each case compiles small fixture modules with the toolchain's `lean` into a scratch directory and
 runs the commands on them as `certify` runs them, in a process of their own (this executable, which
-dispatches `--certify COMMAND ...` to `Certify.Cli` with the test runtime: it reads fixture
-cgroup roots, which `certify` never does). The replay cases are those of the earlier
+dispatches `[--fault KIND K]... --certify COMMAND ...` to `Certify.Cli` with the test runtime: it
+reads fixture cgroup roots and injects the faults, which `certify` never does). The replay cases are those of the earlier
 shell test of the closure replay: a published theorem whose proof reaches Init's lemmas through two
 modules, a deep library tamper, a `sorry` or an extra axiom deep in the closure, an omitted
 dependency, an omitted, overlapping or incomplete shard, a test-only defect in a receipt, a theorem
@@ -26,7 +26,10 @@ may write, such as `systemd-run --scope -p Delegate=yes`), and runs each replay 
 its shards; without one they fail. The admission cases check the replay's refusals on fixture
 cgroup trees (no cgroup v2 entry, the root cgroup, memory.max missing, `max` or too small, swap allowed)
 and outside an admitted cgroup, and that the production `certify` (built beside this executable)
-refuses every command while a fixture variable is set, before it reads or removes anything. The command-line cases the strict options (a refusal control cut
+refuses every command while a fixture variable is set, before it reads or removes anything. The
+cleanup cases inject a fault into the replay's coordinator (a shard cgroup it cannot create, a
+spawn that throws, a worker that cannot start, a record it cannot read) and check that no shard
+cgroup, no worker and no process of the case's cgroup is left. The command-line cases the strict options (a refusal control cut
 short, an abbreviated, repeated or unknown option) and check-final's required proof module. -/
 
 open Lean System
@@ -61,25 +64,33 @@ def Result.ok (r : Result) : Bool :=
   r.code == 0 && (r.json.getObjValAs? Bool "ok").toOption == some true
 
 /-- Runs the command line ARGS of the executable CMD with the fixture directory DIR as the search
-path (and ENV). -/
+path (and ENV). With DETACHED its stderr is discarded rather than read, so that the call returns
+as soon as the command exits, even while a process it started (and that inherited its stderr)
+still runs. -/
 def runCmd (c : Ctx) (cmd : String) (dir : FilePath) (args : List String)
-    (env : Array (String × Option String) := #[]) : IO Result := do
-  let o ← IO.Process.output {
-    cmd, args := args.toArray
-    env := #[("LEAN_PATH", some dir.toString), ("LEAN_SYSROOT", some c.sysroot),
-      ("CERTIFY_TRUSTED_ROOTS", none), ("CERTIFY_TEST_CGROUP_ROOT", none),
-      ("CERTIFY_TEST_PROC_ROOT", none)] ++ env }
+    (env : Array (String × Option String) := #[]) (detached := false) : IO Result := do
+  let env := #[("LEAN_PATH", some dir.toString), ("LEAN_SYSROOT", some c.sysroot),
+    ("CERTIFY_TRUSTED_ROOTS", none), ("CERTIFY_TEST_CGROUP_ROOT", none),
+    ("CERTIFY_TEST_PROC_ROOT", none)] ++ env
+  let o ← if detached then do
+      let child ← IO.Process.spawn { cmd, args := args.toArray, env, stdin := .null, stdout := .piped, stderr := .null }
+      let stdout ← child.stdout.readToEnd
+      let exitCode ← child.wait
+      pure { exitCode, stdout, stderr := "" : IO.Process.Output }
+    else IO.Process.output { cmd, args := args.toArray, env }
   let line := (o.stdout.splitOn "\n").filter (!·.isEmpty) |>.getLast?.getD ""
   return {
     code := o.exitCode, out := o.stdout, err := o.stderr
     json := (Json.parse line).toOption.getD .null }
 
 /-- Runs `certify ARGS` with the test runtime (this executable), in the cgroup CGROUP when given
-(the process enters it before it runs the command). -/
+(the process enters it before it runs the command), with FAULTS injected into the replay. -/
 def certify (c : Ctx) (dir : FilePath) (args : List String) (env : Array (String × Option String) := #[])
-    (cgroup : Option String := none) : IO Result := do
+    (cgroup : Option String := none) (faults : List (String × Nat) := []) (detached := false) :
+    IO Result := do
   let enter := match cgroup with | some cg => ["--enter", cg] | none => []
-  runCmd c c.self dir (enter ++ "--certify" :: args) env
+  let fs := faults.flatMap fun (f, k) => ["--fault", f, toString k]
+  runCmd c c.self dir (enter ++ fs ++ "--certify" :: args) env detached
 
 /-- Runs the production executable, `certify ARGS`, as solar's driver runs it. -/
 def production (c : Ctx) (dir : FilePath) (args : List String)
@@ -624,6 +635,62 @@ def admissionTests (c : Ctx) : T Unit := do
   check "it is named, and it imported nothing" (contains (w.str "error") "is not admitted" &&
     !contains (← readFile (shardFile c "hw" 0 1 "out")) "CLOSURE") (w.str "error")
 
+/-! ## The replay's cleanup on every exit path -/
+
+/-- The shard cgroups left under the case cgroup CG. -/
+def shardCgroups (cg : String) : IO (List String) := do
+  try
+    let es ← (cgDir cg).readDir
+    return (es.toList.map (·.fileName)).filter (contains · "-shard-")
+  catch _ => return []
+
+/-- The pids of processes whose command line names PAT (a case's record prefix). -/
+def processesNaming (pat : String) : IO (List String) := do
+  let mut found : List String := []
+  for e in ← (FilePath.mk "/proc").readDir do
+    if e.fileName.all Char.isDigit then
+      let cmdline ← IO.FS.readFile (e.path / "cmdline") <|> pure ""
+      if contains cmdline "replay-shard" && contains cmdline pat then found := e.fileName :: found
+  return found
+
+/-- Whether the case cgroup CG holds no process anywhere below it. -/
+def unpopulated (cg : String) : IO Bool := do
+  try return contains (← IO.FS.readFile (cgDir cg / "cgroup.events")) "populated 0"
+  catch _ => return false
+
+def cleanupTests (c : Ctx) : T Unit := do
+  let good ← fixture c "cleanup" (replayModules deepGood)
+  let cases : List (String × Nat × String × String × Nat) := [
+    ("delegate", 1, "a shard cgroup the replay cannot create", "cannot be delegated", 0),
+    ("spawn", 1, "a worker whose spawn throws", "cannot start the worker of shard 1 of 3: test fault", 1),
+    ("exec", 1, "a worker started from a missing path", "shard 1 of 3 of the closure replay exits 255", 0),
+    ("record", 0, "a record the replay cannot read", "cannot read the record of shard 0 of 3: test fault", 2)]
+  for (fault, k, label, pat, killed) in cases do
+    let pre := s!"cl-{fault}"
+    match ← admittedScope c 3 with
+    | .error why => check s!"{label}: the case has an admitted cgroup" false why
+    | .ok cg =>
+      -- Detached: the call returns when the replay exits, so a worker it left behind is still there.
+      let r ← certify c good (replayArgs c pre 3 ++ ["--memory", toString replayMB]) (cgroup := some cg)
+        (faults := [(fault, k)]) (detached := true)
+      refused label r
+      check s!"{label}: the refusal names it" (contains (r.str "error") pat) s!"{r.out}{r.err}"
+      let adm := (r.json.getObjVal? "admission").toOption.getD .null
+      check s!"{label}: it reports {killed} worker(s) killed and no cgroup unreleased"
+        ((adm.getObjValAs? Nat "workers_killed").toOption == some killed &&
+          (adm.getObjVal? "unreleased").toOption == some (.arr #[])) r.out
+      let left ← shardCgroups cg
+      check s!"{label}: no shard cgroup is left" left.isEmpty s!"{left}"
+      let ps ← processesNaming (c.tmp / pre).toString
+      check s!"{label}: no worker is left" ps.isEmpty s!"pids {ps}"
+      check s!"{label}: the case's cgroup holds no process" (← unpopulated cg)
+        (← readFile (cgDir cg / "cgroup.events"))
+      -- A worker left behind would finish later; let it, so the next case starts clean.
+      for _ in [0:600] do
+        if (← processesNaming (c.tmp / pre).toString).isEmpty then break
+        IO.sleep 100
+      removeScope cg
+
 def cliTests (c : Ctx) : T Unit := do
   let good ← fixture c "cli" (replayModules deepGood)
   let base := replayArgs c "cli" 1 ++ ["--memory", "1024"]
@@ -681,16 +748,28 @@ def unitTests : T Unit := do
   check "JSON escapes outside the basic plane as surrogates"
     (JVal.quote "𝔽" == "\"\\ud835\\udd3d\"")
 
+/-- The faults `--fault KIND K` names before `--certify`, and the command line after it; none when
+the arguments are not a `--certify` call. -/
+def entryFaults : List String → List Certify.Audit.Fault → Option (List Certify.Audit.Fault × List String)
+  | "--fault" :: kind :: k :: rest, acc =>
+    (Certify.Audit.Fault.parse? kind k).bind fun f => entryFaults rest (acc ++ [f])
+  | "--certify" :: rest, acc => some (acc, rest)
+  | _, _ => none
+
 end CertifyTest
 
 open CertifyTest in
 def main (args : List String) : IO UInt32 := do
   -- As `certify` with the test runtime (its shards run as this executable with `--certify` before
-  -- `replay-shard`), after entering the cgroup `--enter` names when given.
-  if let "--certify" :: rest := args then return ← Certify.Cli.run rest ["--certify"] { test := true }
-  if let "--enter" :: cg :: "--certify" :: rest := args then
-    IO.FS.writeFile (cgDir cg / "cgroup.procs") s!"{← IO.Process.getPID}\n"
-    return ← Certify.Cli.run rest ["--certify"] { test := true }
+  -- `replay-shard`), after entering the cgroup `--enter` names when given, with the replay faults
+  -- `--fault KIND K` names.
+  let (enter, args) := match args with
+    | "--enter" :: cg :: rest => (some cg, rest)
+    | _ => (none, args)
+  if let some (fs, rest) := entryFaults args [] then
+    if let some cg := enter then
+      IO.FS.writeFile (cgDir cg / "cgroup.procs") s!"{← IO.Process.getPID}\n"
+    return ← Certify.Cli.run rest ["--certify"] { test := true, faults := fs }
   let sysroot ← findSysroot
   let tmp ← IO.FS.createTempDir
   let deleg ← delegation
@@ -705,6 +784,7 @@ def main (args : List String) : IO UInt32 := do
       if only.isNone || only == some "admission" then admissionTests c
       if only.isNone || only == some "cli" then cliTests c
       if only.isNone || only == some "replay" then replayTests c
+      if only.isNone || only == some "cleanup" then cleanupTests c
       if only.isNone || only == some "check-final" then checkFinalTests c : T Unit).run #[]
   if (← IO.getEnv "KEEP").isNone then IO.FS.removeDirAll tmp
   else IO.println s!"kept {tmp}"

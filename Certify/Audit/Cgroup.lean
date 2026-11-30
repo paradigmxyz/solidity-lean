@@ -19,6 +19,10 @@ reads back as required:
   /proc/self/cgroup names that cgroup and that its memory.max and memory.swap.max read back as MB
   MiB and 0. Its record starts with the `ADMITTED` line the accounting requires.
 
+Every exit of the replay after it delegated, normal or not (a refusal, a spawn that throws, a record
+it cannot read), kills and reaps the workers it started and removes the shard cgroups it made, and
+the replay reports the cgroups it could not remove.
+
 `certify` reads only the system's /sys/fs/cgroup and /proc. Fixture trees are read only by the test
 executable (`Runtime.test`, from CERTIFY_TEST_CGROUP_ROOT and CERTIFY_TEST_PROC_ROOT), where the
 replay runs its checks on them and then refuses, so a fixture never replays anything and never
@@ -121,8 +125,11 @@ structure Delegation where
   shards : Array String
 
 /-- Delegates in the admitted cgroup CG (see the module doc): the coordinator's leaf, the memory
-controller for CG's children, and one cgroup of MB MiB without swap per shard, each read back. -/
-def delegate (r : Roots) (cg : String) (n mb : Nat) (tag : String) : M Delegation := do
+controller for CG's children, and one cgroup of MB MiB without swap per shard, each read back.
+Each shard cgroup is added to MADE as soon as it exists, so the caller removes every one it made
+however the delegation ends. FAIL_AT (a test fault) fails the creation of that shard's cgroup. -/
+def delegate (r : Roots) (cg : String) (n mb : Nat) (tag : String) (made : IO.Ref (Array String))
+    (failAt : Option Nat := none) : M Delegation := do
   let base := r.dir cg
   let coord := s!"{cg}/{tag}-coordinator"
   io (IO.FS.createDir (r.dir coord)) fun e => s!"cannot create the cgroup {coord}: {e}"
@@ -141,7 +148,9 @@ def delegate (r : Roots) (cg : String) (n mb : Nat) (tag : String) : M Delegatio
   let mut shards := #[]
   for k in [0:n] do
     let s := s!"{cg}/{tag}-shard-{k}"
+    if failAt == some k then throw s!"cannot create the cgroup {s}: test fault"
     io (IO.FS.createDir (r.dir s)) fun e => s!"cannot create the cgroup {s}: {e}"
+    made.modify (·.push s)
     put (r.dir s / "memory.max") s!"{mb * MiB}\n"
     put (r.dir s / "memory.swap.max") "0\n"
     let m ← memoryMax r s
@@ -182,12 +191,29 @@ def usage (r : Roots) (cg : String) : IO (Option Nat × Option Nat) := do
       return (ls.find? (·.startsWith "oom_kill ")).bind fun l => digits? (String.ofList (l.toList.drop 9))) <|> pure none
   return (peak, oom)
 
-/-- Removes the cgroups a delegation created (empty once their processes ended); returns those it
-could not remove. -/
-def release (r : Roots) (d : Delegation) : IO (Array String) := do
+/-- Whether cgroup CG holds no process (its cgroup.procs is empty or unreadable). -/
+def empty (r : Roots) (cg : String) : IO Bool := do
+  try return (← IO.FS.readFile (r.dir cg / "cgroup.procs")).trimAscii.toString.isEmpty
+  catch _ => return true
+
+/-- Removes the shard cgroups SHARDS: kills whatever still runs in each (cgroup.kill), waits up to
+two seconds for it to leave, and removes the cgroup; returns those it could not remove. -/
+def release (r : Roots) (shards : Array String) : IO (Array String) := do
   let mut failed := #[]
-  for s in d.shards do
-    try IO.FS.removeDir (r.dir s) catch _ => failed := failed.push s
+  for s in shards do
+    unless ← (r.dir s).pathExists do continue
+    unless ← empty r s do
+      try IO.FS.writeFile (r.dir s / "cgroup.kill") "1\n" catch _ => pure ()
+    let mut gone := false
+    for _ in [0:100] do
+      if ← empty r s then
+        try
+          IO.FS.removeDir (r.dir s)
+          gone := true
+        catch _ => pure ()
+      if gone then break
+      IO.sleep 20
+    unless gone do failed := failed.push s
   return failed
 
 end Certify.Audit.Cgroup

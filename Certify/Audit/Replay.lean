@@ -400,8 +400,33 @@ def runWorker (rt : Runtime) (args : List String) : IO UInt32 := do
     write s!"{admitted}\n{out}" p.text (String.join (proofs.toList.map (s!"{·}\n")))
     return st
 
+/-- The stdio of a shard's worker process. -/
+abbrev workerStdio : IO.Process.StdioConfig := { stdin := .null, stdout := .null, stderr := .inherit }
+
+/-- A shard's worker process. -/
+abbrev Worker := IO.Process.Child workerStdio
+
+/-- Kills (SIGKILL) and then reaps every worker of WORKERS not yet reaped, marking each reaped;
+returns how many it killed. -/
+def stopWorkers (workers : IO.Ref (Array (Option Worker))) : IO Nat := do
+  let ws ← workers.get
+  let mut killed := 0
+  for w? in ws do
+    if let some w := w? then
+      try
+        w.kill
+        killed := killed + 1
+      catch _ => pure ()
+  for w? in ws do
+    if let some w := w? then
+      try discard w.wait catch _ => pure ()
+  workers.set (ws.map fun _ => none)
+  return killed
+
 /-- `replay`: admits the run (`Certify.Audit.Cgroup`), runs every shard as a worker process in
-its own capped cgroup, records each worker's exit status, and accounts for the records. -/
+its own capped cgroup, records each worker's exit status, and accounts for the records. Once it
+delegates, every exit (a refusal, an exception from a spawn, a wait or a record) first kills and
+reaps the workers it started and removes the shard cgroups it made. -/
 def runReplay (rt : Runtime) (selfPrefix : List String) (args : List String) : IO UInt32 := do
   let cmd := "replay"
   let (o, pos) ← match parseArgs replaySpec args with
@@ -446,41 +471,70 @@ def runReplay (rt : Runtime) (selfPrefix : List String) (args : List String) : I
     return ← refuse cmd s!"memory admission: {cg} admits {n} shard(s) of {mb} MB (memory.max {limit}, memory.swap.max 0), but its cgroup root is a fixture (CERTIFY_TEST_CGROUP_ROOT, CERTIFY_TEST_PROC_ROOT): a fixture run is never replayed"
       #[("theorem", .str thmS)]
   let tag := s!"certify-replay-{← IO.Process.getPID}"
-  let d ← match ← (Cgroup.delegate roots cg n mb tag).run with
-    | .ok d => pure d
-    | .error e => return ← refuse cmd s!"memory admission: {cg} admits {n} shard(s) of {mb} MB but cannot be delegated: {e}" #[("theorem", .str thmS)]
-  -- Every shard is a worker process of its own, in its own cgroup.
-  let self := (← IO.appPath).toString
-  let mut children : Array (IO.Process.Child { stdin := .null, stdout := .null, stderr := .inherit }) := #[]
-  for k in [0:n], s in d.shards do
-    let child ← IO.Process.spawn {
-      cmd := self, stdin := .null, stdout := .null, stderr := .inherit
-      args := (selfPrefix ++ ["replay-shard", modS, thmS, stmtS, pre, "--shard", toString k, "--of", toString n,
-        "--cgroup", s, "--memory", toString mb] ++ defectArgs o).toArray }
-    children := children.push child
-  let mut statuses := #[]
-  let mut usages := #[]
-  for k in [0:n], child in children, s in d.shards do
-    let st ← child.wait
-    let base := shardBase pre k n
-    let (peak, oom) ← Cgroup.usage roots s
-    -- A worker that died before writing its record leaves the reason here.
-    for ext in [".plan", ".proofs"] do
-      unless ← System.FilePath.pathExists (base ++ ext) do IO.FS.writeFile (base ++ ext) ""
-    unless ← System.FilePath.pathExists (base ++ ".out") do
-      IO.FS.writeFile (base ++ ".out")
-        s!"replay: the worker of shard {k} of {n} exited {st} without a record (oom_kill {oom.getD 0})\n"
-    IO.FS.writeFile (base ++ ".status") s!"{st}\n"
-    statuses := statuses.push (JVal.ofNat st.toNat)
-    usages := usages.push (JVal.obj #[("shard", .ofNat k), ("cgroup", .str s),
-      ("memory_peak", match peak with | some p => .ofNat p | none => .null),
-      ("oom_kill", match oom with | some p => .ofNat p | none => .null)])
-  let unreleased ← Cgroup.release roots d
-  let doc? := optVal o "--document" <|> docDefault?.map (·.1)
-  accountAndWrite cmd pre n receipt thmS stmtS toolchain doc?
-    #[("statuses", .arr statuses), ("prefix", .str pre),
-      ("admission", .obj #[("cgroup", .str cg), ("memory_max", .ofNat limit), ("memory_per_shard_mb", .ofNat mb),
-        ("shards", .arr usages), ("unreleased", JVal.strs unreleased.toList)])]
+  -- What the coordinator made and started, so that every exit path can undo it: the shard cgroups
+  -- (each added as soon as it exists) and the workers not yet reaped.
+  let made ← IO.mkRef (#[] : Array String)
+  let workers ← IO.mkRef (#[] : Array (Option Worker))
+  let released ← IO.mkRef (none : Option (Nat × Array String))
+  let cleanup : IO (Nat × Array String) := do
+    if let some r ← released.get then return r
+    let killed ← stopWorkers workers
+    let unreleased ← Cgroup.release roots (← made.get)
+    released.set (some (killed, unreleased))
+    return (killed, unreleased)
+  let faultAt (f : Nat → Fault) (k : Nat) : Bool := rt.injects (f k)
+  -- Delegation, the workers and their records; an error is the refusal's message.
+  let shards : IO (Except String (Array JVal × Array JVal)) := do
+    let failAt := (List.range n).find? (faultAt Fault.delegate)
+    let d ← match ← (Cgroup.delegate roots cg n mb tag made failAt).run with
+      | .ok d => pure d
+      | .error e => return .error s!"memory admission: {cg} admits {n} shard(s) of {mb} MB but cannot be delegated: {e}"
+    -- Every shard is a worker process of its own, in its own cgroup.
+    let self := (← IO.appPath).toString
+    for k in [0:n], s in d.shards do
+      if faultAt Fault.spawn k then throw (IO.userError s!"cannot start the worker of shard {k} of {n}: test fault")
+      let child ← IO.Process.spawn {
+        cmd := if faultAt Fault.exec k then self ++ ".no-such-worker" else self
+        stdin := .null, stdout := .null, stderr := .inherit
+        args := (selfPrefix ++ ["replay-shard", modS, thmS, stmtS, pre, "--shard", toString k, "--of", toString n,
+          "--cgroup", s, "--memory", toString mb] ++ defectArgs o).toArray }
+      workers.modify (·.push (some child))
+    let mut statuses := #[]
+    let mut usages := #[]
+    for k in [0:n], s in d.shards do
+      let some child := (← workers.get)[k]?.join
+        | throw (IO.userError s!"the worker of shard {k} of {n} was never started")
+      let st ← child.wait
+      workers.modify (·.set! k none)
+      if faultAt Fault.record k then throw (IO.userError s!"cannot read the record of shard {k} of {n}: test fault")
+      let base := shardBase pre k n
+      let (peak, oom) ← Cgroup.usage roots s
+      -- A worker that died before writing its record leaves the reason here.
+      for ext in [".plan", ".proofs"] do
+        unless ← System.FilePath.pathExists (base ++ ext) do IO.FS.writeFile (base ++ ext) ""
+      unless ← System.FilePath.pathExists (base ++ ".out") do
+        IO.FS.writeFile (base ++ ".out")
+          s!"replay: the worker of shard {k} of {n} exited {st} without a record (oom_kill {oom.getD 0})\n"
+      IO.FS.writeFile (base ++ ".status") s!"{st}\n"
+      statuses := statuses.push (JVal.ofNat st.toNat)
+      usages := usages.push (JVal.obj #[("shard", .ofNat k), ("cgroup", .str s),
+        ("memory_peak", match peak with | some p => .ofNat p | none => .null),
+        ("oom_kill", match oom with | some p => .ofNat p | none => .null)])
+    return .ok (statuses, usages)
+  let outcome ← tryFinally
+    (tryCatch shards fun e => pure (.error s!"the replay stopped before every shard's record was written: {e}"))
+    (discard cleanup)
+  let (killed, unreleased) ← cleanup
+  let admission (usages : Array JVal) : JVal := .obj #[("cgroup", .str cg), ("memory_max", .ofNat limit),
+    ("memory_per_shard_mb", .ofNat mb), ("shards", .arr usages), ("unreleased", JVal.strs unreleased.toList),
+    ("workers_killed", .ofNat killed)]
+  match outcome with
+  | .error e =>
+    refuse cmd e #[("theorem", .str thmS), ("prefix", .str pre), ("admission", admission #[])]
+  | .ok (statuses, usages) =>
+    let doc? := optVal o "--document" <|> docDefault?.map (·.1)
+    accountAndWrite cmd pre n receipt thmS stmtS toolchain doc?
+      #[("statuses", .arr statuses), ("prefix", .str pre), ("admission", admission usages)]
 
 def accountUsage : String :=
   "PREFIX N FILE --theorem THEOREM --statement STATEMENT --toolchain DIR [--document FILE]"
