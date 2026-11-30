@@ -85,4 +85,124 @@ theorem tree_toSrcθ {E : EraseEnv} {wd : WhileData} {n : Nat} (hb : wd.base E =
 #guard_msgs in
 #print axioms tree_toSrcθ
 
+/-! ## The coupled leaves' sequents and their soundness -/
+
+/-- The hypotheses of an entry leaf with facts `K`, at the call valuation. -/
+def entryHypsC (E : EraseEnv) (K : Facts) : List F := Inv.factsF E.facts ++ Inv.factsF K
+
+/-- The hypotheses of an iteration leaf with facts `K`, at the MIR header valuation: its facts, the
+MIR-only invariant `X`, and the call's facts and the source invariant `Is` at the coupled valuation. -/
+def iterHypsC (E : EraseEnv) (wd : WhileData) (n : Nat) (θ : Nat → WExpr) (Is X : List F)
+    (K : Facts) : List F :=
+  Inv.factsF K ++ X ++ (Inv.factsF E.facts ++ Is).map (instF n wd.len θ)
+
+/-- **The coupled leaves' sequents are valid**: one statement per kind of leaf, each a `Seq.Valid` the
+generator emits and the kernel checks. -/
+structure CoupledValid (E : EraseEnv) (wd : WhileData) (n : Nat) (θ : Nat → WExpr) (Is X : List F)
+    (cases : List Facts) (T : Tree) (le li : List (Facts × Out)) : Prop where
+  entryBack : ∀ p ∈ le, ∀ hs, p.2 = .back hs →
+    (∀ j, j < wd.len →
+      Seq.Valid (entryHypsC E p.1, some (F.eq (Inv.sub n hs (θ j)) (wd.θ0 j)))) ∧
+    ∀ x ∈ X, Seq.Valid (entryHypsC E p.1, some (x.sub n hs))
+  entryExit : ∀ p ∈ le, ∀ T', p.2 = .exit T' →
+    Seq.Valid (entryHypsC E p.1, some (F.fact (instW n wd.len wd.θ0 wd.c) false)) ∧
+    ∀ s ∈ Inv.endSeqs [] (entryHypsC E p.1) T' (instT n wd.len wd.θ0 T), s.Valid
+  iterBack : ∀ p ∈ li, ∀ hs, p.2 = .back hs →
+    Seq.Valid (iterHypsC E wd n θ Is X p.1, some (F.fact (instW n wd.len θ wd.c) true)) ∧
+    (∀ j, j < wd.len → Seq.Valid (iterHypsC E wd n θ Is X p.1,
+      some (F.eq (Inv.sub n hs (θ j)) (instW n wd.len θ (wd.step j))))) ∧
+    ∀ x ∈ X, Seq.Valid (iterHypsC E wd n θ Is X p.1, some (x.sub n hs))
+  iterExit : ∀ p ∈ li, ∀ T', p.2 = .exit T' →
+    Seq.Valid (iterHypsC E wd n θ Is X p.1, some (F.fact (instW n wd.len θ wd.c) false)) ∧
+    ∀ s ∈ Inv.endSeqs [] (iterHypsC E wd n θ Is X p.1) T' (instT n wd.len θ T), s.Valid
+  cover : Seq.Valid (X ++ (Inv.factsF E.facts ++ Is).map (instF n wd.len θ) ++
+    cases.map Inv.noCase, none)
+
+theorem iterV_zero {E : EraseEnv} {wd : WhileData} {n : Nat} (hb : wd.base E = n) (ρ : Val) :
+    iterV E wd ρ 0 = extV ρ n wd.len fun j => (wd.θ0 j).eval ρ := by
+  simp only [iterV, headVal, hb]
+  rfl
+
+/-- **Valid coupled sequents give the coupled MIR obligations**, for a prefix that always reaches the
+loop (`G := fun _ => True`). -/
+theorem oblF_of_coupledValid {E : EraseEnv} {wd : WhileData} {Is : List F} {μ : Val → Val → Nat}
+    (ho : OblA E wd (InvP Is) μ) {n : Nat} (hb : wd.base E = n)
+    (hK : factsBelow (wd.base E) E.facts = true) {θ : Nat → WExpr} {X : List F}
+    {cases : List Facts} {T : Tree} {le li : List (Facts × Out)}
+    (cv : CoupledValid E wd n θ Is X cases T le li) :
+    OblF (recA E wd (InvP Is) μ (fun _ => True)) (toSrcθ E wd n θ) (fun σ => ∀ x ∈ X, x.Holds σ)
+      (fun ρ => E.facts.Hold ρ ∧ ρ.Ok) n cases
+      (fun ρ => (T.eval (srcVal E wd (fun _ => True) ρ)).obs) le li := by
+  have hiter : ∀ σ : Val, E.facts.Hold (trunc n σ) → IterP E wd (InvP Is) (trunc n σ) (toSrcθ E wd n θ σ) →
+      (∀ x ∈ X, x.Holds σ) → ∀ K : Facts, K.Hold σ → ∀ f ∈ iterHypsC E wd n θ Is X K, f.Holds σ := by
+    intro σ hA hP hX K hKσ f hf
+    have hEσ : E.facts.Hold (toSrcθ E wd n θ σ) :=
+      (hold_extV (trunc n σ) (wd.base E) wd.len _ hK).mpr hA
+    simp only [iterHypsC, List.mem_append, List.mem_map] at hf
+    rcases hf with (hf | hf) | ⟨g, hg, rfl⟩
+    · exact Inv.factsF_holds hKσ f hf
+    · exact hX f hf
+    · rw [← holds_toSrcθ hb θ σ g]
+      rcases hg with hg | hg
+      · exact Inv.factsF_holds hEσ g hg
+      · exact hP.1 g hg
+  have hentry : ∀ ρ : Val, E.facts.Hold ρ → ∀ K : Facts, K.Hold ρ → ∀ f ∈ entryHypsC E K, f.Holds ρ := by
+    intro ρ hE K hKρ f hf
+    simp only [entryHypsC, List.mem_append] at hf
+    rcases hf with hf | hf
+    · exact Inv.factsF_holds hE f hf
+    · exact Inv.factsF_holds hKρ f hf
+  refine oblF_coupled ho ?_ ?_ ?_ ?_ ?_
+  · intro ρ hlen hok hE p hp hh T' h2
+    obtain ⟨hc, hv⟩ := cv.entryExit p hp T' h2
+    have hH := hentry ρ hE p.1 hh
+    have hz : (instW n wd.len wd.θ0 wd.c).eval ρ = 0 := (hc ρ hH).mpr rfl
+    rw [eval_instW, ← iterV_zero hb] at hz
+    rw [srcVal_pos trivial, srcExit_eq (k := 0) hz (fun _ h => absurd h (Nat.not_lt_zero _)),
+      iterV_zero hb, ← eval_instT]
+    exact Inv.endSeqs_sound hv hok (fun _ h => absurd h List.not_mem_nil) hH
+  · intro ρ hlen hok hE p hp hh hs h2
+    obtain ⟨hθ, hX⟩ := cv.entryBack p hp hs h2
+    have hH := hentry ρ hE p.1 hh
+    refine ⟨fun j hj => ?_, fun x hx => ?_, trivial⟩
+    · have h := hθ j hj ρ hH
+      simp only [F.Holds, Inv.sub_eval hlen.ge hs] at h
+      exact h
+    · exact (Inv.F.sub_holds hlen.ge hs x).mp (hX x hx ρ hH)
+  · intro σ hl hok hA hP hX p hp hh T' h2
+    obtain ⟨hc, hv⟩ := cv.iterExit p hp T' h2
+    have hH := hiter σ hA hP hX p.1 hh
+    refine ⟨?_, ?_⟩
+    · rw [eval_toSrcθ hb]
+      exact (hc σ hH).mpr rfl
+    · rw [tree_toSrcθ hb]
+      exact Inv.endSeqs_sound hv hok (fun _ h => absurd h List.not_mem_nil) hH
+  · intro σ hl hok hA hP hX p hp hh hs h2
+    obtain ⟨hc, hθ, hXs⟩ := cv.iterBack p hp hs h2
+    have hH := hiter σ hA hP hX p.1 hh
+    refine ⟨?_, fun j hj => ?_, fun x hx => ?_⟩
+    · rw [eval_toSrcθ hb]
+      intro h0
+      exact absurd ((hc σ hH).mp h0) (by simp)
+    · have h := hθ j hj σ hH
+      simp only [F.Holds, Inv.sub_eval hl hs] at h
+      rw [eval_toSrcθ hb]
+      exact h
+    · exact (Inv.F.sub_holds hl hs x).mp (hXs x hx σ hH)
+  · intro σ hl hok hA hP hX
+    by_contra hno
+    have hall : ∀ c ∈ cases, ¬ c.Hold σ := fun c hc h => hno ⟨c, hc, h⟩
+    apply cv.cover σ
+    intro f hf
+    simp only [List.mem_append, List.mem_map] at hf
+    rcases hf with (hf | ⟨g, hg, rfl⟩) | ⟨c, hc, rfl⟩
+    · exact hX f hf
+    · exact hiter σ hA hP hX [] (fun _ h => absurd h List.not_mem_nil) _
+        (List.mem_append_right _ (List.mem_map_of_mem (List.mem_append.mpr hg)))
+    · exact Inv.noCase_holds (hall c hc)
+
+/-- info: 'Verify.LoopSource.Multi.oblF_of_coupledValid' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms oblF_of_coupledValid
+
 end Verify.LoopSource.Multi
