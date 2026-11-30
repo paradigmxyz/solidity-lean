@@ -45,11 +45,12 @@ axiom checks, walking it with polarity through Prop definitions, projections and
   definition documented as a "Named hypothesis") may occur only as a claim. Assumed anywhere, the statement is refused.
 - A hash, separation or environment premise (`*Separated`, `HashScope`, `ScopedSep`, `KeccakSep`, `CallEnvOk`,
   `CallWorldOk`, ...) may be assumed only with its satisfiable instance `∃ x₁ … xₙ, H₁ ∧ … ∧ Hₖ ∧ H` (the binders the
-  hypothesis depends on and the hypotheses that constrain them) proved by a theorem of the run's modules or claimed
-  outright by the statement. The refusal prints the instance to prove. An unsatisfiable premise such as
+  hypothesis depends on and the hypotheses that constrain them) proved by a theorem of the run's modules that final's
+  replay closure holds, or entailed outright by the statement (a conjunct, never one branch of a disjunction). A
+  witness theorem final never reaches is not replayed, so it does not count. The refusal prints the instance to prove. An unsatisfiable premise such as
   `NestedSlotsSeparated` can never pass.
 - A premise anywhere else (inside data, a decision, an inductive family) is refused.
-The findings are the report's `premises` probe. The registry in Premises.lean is the one place to add a premise.
+The findings are the report's `premises` probe (`Premises.Row`, derived `ToJson`/`FromJson`). The registry in Premises.lean is the one place to add a premise.
 
 ## First slice: UniswapV2ERC20.transfer (scope named; never advertised as Uniswap)
 Valid: selector transfer(address,uint256), well-formed calldata, callvalue 0, ANY caller, any to and value, any storage.
