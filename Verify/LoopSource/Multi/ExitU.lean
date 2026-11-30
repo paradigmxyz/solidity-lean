@@ -71,6 +71,18 @@ theorem runs_whileU {E : EraseEnv} {wd : WhileData} {I : Val → Val → Prop} {
     exact hprev _ (Nat.lt_of_not_le hlt) (Nat.find_spec hex)
   simp only [srcExit, dite_eq_left hex, hfind, hkσ]
 
+/-- **The first step count with a zero condition is `srcExit`.** -/
+theorem srcExit_eq {E : EraseEnv} {wd : WhileData} {ρ : Val} {k : Nat}
+    (hc : wd.c.eval (iterV E wd ρ k) = 0)
+    (hprev : ∀ k' < k, wd.c.eval (iterV E wd ρ k') ≠ 0) : srcExit E wd ρ = iterV E wd ρ k := by
+  have hex : ∃ k, wd.c.eval (iterV E wd ρ k) = 0 := ⟨k, hc⟩
+  classical
+  have hfind : Nat.find hex = k := by
+    apply le_antisymm (Nat.find_min' hex hc)
+    by_contra hlt
+    exact hprev _ (Nat.lt_of_not_le hlt) (Nat.find_spec hex)
+  simp only [srcExit, dite_eq_left hex, hfind]
+
 /-- info: 'Verify.LoopSource.Multi.runs_whileU' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in
 #print axioms runs_whileU

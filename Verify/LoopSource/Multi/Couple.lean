@@ -34,18 +34,6 @@ theorem iterV_at (E : EraseEnv) (wd : WhileData) (ρ : Val) :
   | 0 => ⟨fun j => ((entries wd.S1 wd.slots).getD j (.lit 0)).eval ρ, fun _ => WExpr.eval_lt _ _, rfl⟩
   | k + 1 => ⟨wd.stepV (iterV E wd ρ k), fun _ => WExpr.eval_lt _ _, rfl⟩
 
-/-- **The first step count with a zero condition is `srcExit`.** -/
-theorem srcExit_eq {E : EraseEnv} {wd : WhileData} {ρ : Val} {k : Nat}
-    (hc : wd.c.eval (iterV E wd ρ k) = 0)
-    (hprev : ∀ k' < k, wd.c.eval (iterV E wd ρ k') ≠ 0) : srcExit E wd ρ = iterV E wd ρ k := by
-  have hex : ∃ k, wd.c.eval (iterV E wd ρ k) = 0 := ⟨k, hc⟩
-  classical
-  have hfind : Nat.find hex = k := by
-    apply le_antisymm (Nat.find_min' hex hc)
-    by_contra hlt
-    exact hprev _ (Nat.lt_of_not_le hlt) (Nat.find_spec hex)
-  simp only [srcExit, dite_eq_left hex, hfind]
-
 /-- The source header valuation the coupling `θ` makes of a MIR header valuation. -/
 def toSrcθ (E : EraseEnv) (wd : WhileData) (n : Nat) (θ : Nat → WExpr) (σ : Val) : Val :=
   wd.at_ E (trunc n σ) (fun j => (θ j).eval σ)
