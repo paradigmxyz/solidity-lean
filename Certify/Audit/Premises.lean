@@ -453,13 +453,16 @@ partial def walk (candidates : Array (Name × Expr)) (p : Pos) (e : Expr) : Audi
 
 /-- The fields of a Prop inductive's constructors, with the inductive's polarity: a structure is
 a conjunction of its fields, several constructors a disjunction. Indexed or recursive families
-are not looked into. -/
+are not looked into, so one whose constructors reach a premise is refused as unknown. -/
 partial def walkInductive (candidates : Array (Name × Expr)) (p : Pos) (e : Expr) (iv : InductiveVal) :
     AuditM Unit := do
   let args := e.getAppArgs
   if iv.isRec || iv.numIndices > 0 || args.size != iv.numParams then
     for a in args do
       if ← dataMentions a then unknown p a
+    -- Its constructors' fields are not walked, so a premise among them has no known polarity.
+    if ← mentions iv.name then
+      unknown { p with path := s!"inductive {iv.name}" :: p.path } (mkConst iv.name)
     return
   let lvls := e.getAppFn.constLevels!
   -- Several constructors are a disjunction: none of their fields is entailed.

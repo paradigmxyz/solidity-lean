@@ -38,6 +38,16 @@ def MsgRunner : Type := Nat → Nat
 /-- **Named hypothesis**-style docstring on data: not a premise either. -/
 def dataHyp : Nat := 3
 def runWith (r : MsgRunner) (g : Nat) : Nat := r g
+/-- An indexed family whose constructor carries a runner premise. -/
+inductive IBad : Nat → Prop
+  | mk : StaticRunner 3 → IBad 0
+/-- A recursive one. -/
+inductive RBad : Prop
+  | base : StaticRunner 3 → RBad
+  | step : RBad → RBad
+/-- An indexed family that reaches no premise. -/
+inductive IGood : Nat → Prop
+  | mk : IGood 0
 end Stub
 
 open Stub
@@ -80,6 +90,14 @@ def r7 : Prop := ¬ StaticRunner 30
 -- Data named or documented like a premise is not one: a run built on a runner type.
 def d1 : Prop := ∀ r : MsgRunner, ∀ g, runWith r g = r g → dataHyp = 3
 #eval expect ``d1 false ""
+-- A premise inside an indexed or recursive family's constructors: polarity unknown, refused.
+def i1 : Prop := IBad 0 → 1 = 1
+#eval expect ``i1 true "[inductive Certify.Tests.Premises.Stub.IBad]"
+def i2 : Prop := RBad → 1 = 1
+#eval expect ``i2 true "[inductive Certify.Tests.Premises.Stub.RBad]"
+-- Its twin: an indexed family that reaches none is no obstacle.
+def i3 : Prop := IGood 0 → StaticRunner 3
+#eval expect ``i3 false "is a claim"
 -- Their twins: claimed, so proved by the statement.
 def a1 : Prop := StaticRunner 3 ∧ ∃ g, CalleesRun g
 #eval expect ``a1 false "is a claim"
