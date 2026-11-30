@@ -80,6 +80,7 @@ Outside the evaluator: SLOAD, KECCAK256, calls, logs, CREATE and other
 opcodes that solar's constructors don't run today. A creation that reverts is
 outside it too, so a refutation of a revert (missing arguments) is not
 covered. Each theorem of Deploy/Ctors.lean is about concrete argument words;
-Symbolic.lean and Deploy/CtorsAll.lean are about every argument word. Until the generic
-theorem is routed to the publisher, the driver's lifecycle tier ends
-UNSUPPORTED-lifecycle (exit 4) and never certifies.
+Symbolic.lean and Deploy/CtorsAll.lean are about every argument word. The driver's lifecycle
+tier certifies a creation when the kernel proves Deploys by deploys_of_check. When the kernel
+proves neither that nor its refutation (not_deploys_of_refutes), the tier ends
+UNSUPPORTED-lifecycle (exit 4) and certifies nothing.
