@@ -52,11 +52,12 @@ class Tally:
 
 
 def compared(case: ReportCase) -> bool:
-    """Whether the case failed in the fixture's comparison: EthLib's runner raised an assertion
-    (or pytest's Failed) and, for a state test, fixture_check named the fields that differ."""
-    if case.raised not in FIXTURE_FAILURES:
-        return False
-    return case.format != "state_test" or (case.verdict == "mismatch" and bool(case.mismatch))
+    """Whether the case failed in the fixture's comparison: a state test whose runner raised an
+    assertion (or pytest's Failed) and whose independent comparison, fixture_check, named the
+    fields that differ. No other format has that evidence: EthLib's blockchain runner, for one,
+    asserts on a block that does not decode before it compares anything."""
+    return (case.format == "state_test" and case.raised in FIXTURE_FAILURES
+            and case.verdict == "mismatch" and bool(case.mismatch))
 
 
 def kind_of(case: ReportCase) -> tuple[str, list[str]]:
@@ -86,7 +87,8 @@ def main() -> int:
     parser.add_argument("--out-of-scope", type=Path, required=True)
     parser.add_argument("--minimums", type=Path, required=True)
     args = parser.parse_args()
-    declared = {e.id for e in load_toml(OutOfScopeList, args.out_of_scope).case}
+    # An entry holds for its case at its fork and tier only.
+    declared = {(e.id, e.fork, e.tier) for e in load_toml(OutOfScopeList, args.out_of_scope).case}
     rows = load_jsonl(CaseRow, args.cases)
     by_name = {f"test_case[{row.id}]": row for row in rows}
     selection = load_json(Selection, args.stats)
@@ -124,10 +126,10 @@ def main() -> int:
                 tally.failed += 1
                 failures.append(Failure(case.case_id, case.fork, case.format, "disagreement",
                                         case.verdict or "", case.result, case.mismatch))
-            elif (case.result == "xfail" and case.case_id in declared
+            elif (case.result == "xfail" and (case.case_id, case.fork, selection.tier) in declared
                   and case.out_of_scope is not None and compared(case)):
                 tally.out_of_scope += 1
-            elif (case.result == "xfail" and case.case_id in declared
+            elif (case.result == "xfail" and (case.case_id, case.fork, selection.tier) in declared
                   and case.out_of_scope is not None):
                 # Out of scope excuses only a failed comparison of the fixture, never an
                 # operational error.

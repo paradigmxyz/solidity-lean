@@ -150,7 +150,8 @@ class OutOfScope:
     fork: str
     reason: str
     source: str
-    tier: str | None = None
+    # The tier the entry holds for (certified or all); it never applies at another.
+    tier: str
 
 
 @schema(closed=True)

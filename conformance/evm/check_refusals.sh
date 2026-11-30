@@ -12,13 +12,13 @@ py="$ethlib/.venv/bin/python"
 tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
 bad=0
 # Each expect call below must run and refuse: a run that checked fewer refusals than this fails.
-want=13
+want=17
 refused=0
 
 # run NAME DIR CASES [ENV...]: run the module in DIR on CASES; print its exit and output.
 run() {
   local name=$1 dir=$2 file=$3; shift 3
-  (cd "$ethlib" && env "$@" CONFORMANCE_ETHLIB="$ethlib" CONFORMANCE_CASES="$file" \
+  (cd "$ethlib" && env CONFORMANCE_TIER=refusal "$@" CONFORMANCE_ETHLIB="$ethlib" CONFORMANCE_CASES="$file" \
     "$py" -m pytest -c "$dir/pytest.ini" --rootdir "$dir" "$dir/test_evm_conformance.py" -q \
     -p no:warnings --junitxml="$tmp/$name.xml") > "$tmp/$name.log" 2>&1
 }
@@ -68,15 +68,15 @@ expect no-runner "has no runner" run no-runner "$here" "$tmp/sync.jsonl" ETHLIB_
 oos() {
   rm -rf "$tmp/c"; cp -r "$here" "$tmp/c"; printf '%s\n' "$1" > "$tmp/c/out-of-scope.toml"
 }
-oos "$(printf '[[case]]\nid = "%s"\nfork = "%s"\n' "$one" "$fork")"
+oos "$(printf '[[case]]\nid = "%s"\nfork = "%s"\ntier = "refusal"\n' "$one" "$fork")"
 expect no-reason "missing key 'reason'" run no-reason "$tmp/c" "$tmp/one.jsonl" ETHLIB_ARCHIVES="$ETHLIB_ARCHIVES"
-oos "$(printf '[[case]]\nid = "%s"\nfork = "%s"\nreason = " "\nsource = "s"\n' "$one" "$fork")"
+oos "$(printf '[[case]]\nid = "%s"\nfork = "%s"\ntier = "refusal"\nreason = " "\nsource = "s"\n' "$one" "$fork")"
 expect blank-reason "needs a reason and a source" run blank-reason "$tmp/c" "$tmp/one.jsonl" ETHLIB_ARCHIVES="$ETHLIB_ARCHIVES"
-oos "$(printf '[[case]]\nid = "%s"\nfork = "%s"\nreason = "r"\nsource = "s"\nseverity = "low"\n' "$one" "$fork")"
+oos "$(printf '[[case]]\nid = "%s"\nfork = "%s"\ntier = "refusal"\nreason = "r"\nsource = "s"\nseverity = "low"\n' "$one" "$fork")"
 expect unknown-key "unknown keys \['severity'\]" run unknown-key "$tmp/c" "$tmp/one.jsonl" ETHLIB_ARCHIVES="$ETHLIB_ARCHIVES"
-oos "$(printf '[[case]]\nid = "%s"\nfork = "%s"\nreason = "r"\nsource = "s"\n' "$one" "$fork")"
+oos "$(printf '[[case]]\nid = "%s"\nfork = "%s"\ntier = "refusal"\nreason = "r"\nsource = "s"\n' "$one" "$fork")"
 expect passing-out-of-scope "XPASS(strict)" run passing-out-of-scope "$tmp/c" "$tmp/one.jsonl" ETHLIB_ARCHIVES="$ETHLIB_ARCHIVES"
-oos "$(printf '[[case]]\nid = "not-a-case"\nfork = "%s"\nreason = "r"\nsource = "s"\n' "$fork")"
+oos "$(printf '[[case]]\nid = "not-a-case"\nfork = "%s"\ntier = "refusal"\nreason = "r"\nsource = "s"\n' "$fork")"
 expect stale-out-of-scope "test_out_of_scope_entries_are_selected" run stale-out-of-scope "$tmp/c" "$tmp/one.jsonl" ETHLIB_ARCHIVES="$ETHLIB_ARCHIVES"
 
 # A failure that is not the fixture comparison's: EthLib's runner replaced by a planted
@@ -131,7 +131,7 @@ expect all-skipped "every case was skipped" all_skipped
 oos_error() {
   local variant=$1 d="$tmp/o-$1"
   rm -rf "$d"; cp -r "$here" "$d"
-  printf '[[case]]\nid = "%s"\nfork = "%s"\nreason = "r"\nsource = "s"\n' "$one" "$fork" \
+  printf '[[case]]\nid = "%s"\nfork = "%s"\ntier = "refusal"\nreason = "r"\nsource = "s"\n' "$one" "$fork" \
     > "$d/out-of-scope.toml"
   sed -i 's/^        runners.runner(case)(ROOT, case)$/        raise RuntimeError("planted")/' \
     "$d/test_evm_conformance.py"
@@ -150,6 +150,30 @@ oos_error() {
 }
 expect oos-guarded "state_test .*: unexplained" oos_error guarded
 expect oos-unguarded "state_test .*: excused_error" oos_error unguarded
+
+# Without a tier, out-of-scope entries could not be matched to their tier: refused.
+expect no-tier "set CONFORMANCE_TIER" run no-tier "$here" "$tmp/one.jsonl" ETHLIB_ARCHIVES="$ETHLIB_ARCHIVES" CONFORMANCE_TIER=
+
+# An entry for the same id at another fork or another tier must not excuse the case: with the
+# runner replaced by a planted AssertionError, the run must fail.
+oos_scope() {
+  local name=$1 efork=$2 etier=$3 d="$tmp/$1"
+  rm -rf "$d"; cp -r "$here" "$d"
+  printf '[[case]]\nid = "%s"\nfork = "%s"\ntier = "%s"\nreason = "r"\nsource = "s"\n' \
+    "$one" "$efork" "$etier" > "$d/out-of-scope.toml"
+  sed -i 's/^        runners.runner(case)(ROOT, case)$/        raise AssertionError("planted")/' \
+    "$d/test_evm_conformance.py"
+  grep -q 'raise AssertionError("planted")' "$d/test_evm_conformance.py" || return 0
+  run "$name" "$d" "$tmp/one.jsonl" ETHLIB_ARCHIVES="$ETHLIB_ARCHIVES"
+}
+other_fork=Frontier; [ "$fork" = Frontier ] && other_fork=Homestead
+expect oos-other-fork "AssertionError: planted" oos_scope oos-other-fork "$other_fork" refusal
+expect oos-other-tier "AssertionError: planted" oos_scope oos-other-tier "$fork" another
+
+# Out of scope is for state tests only: an entry naming a case of another format is refused.
+rows "$cases" "$tmp/bc.jsonl" blockchain_test > /dev/null
+oos "$(printf '[[case]]\nid = "%s"\nfork = "%s"\ntier = "refusal"\nreason = "r"\nsource = "s"\n' "$one" "$fork")"
+expect oos-blockchain "out of scope only for state tests" run oos-blockchain "$tmp/c" "$tmp/bc.jsonl" ETHLIB_ARCHIVES="$ETHLIB_ARCHIVES"
 
 if [ "$refused" -ne "$want" ]; then
   echo "refusals checked: $refused of $want"; bad=1

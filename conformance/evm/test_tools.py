@@ -170,6 +170,12 @@ class Schema(unittest.TestCase):
         self.assertEqual(set(m.of("certified")), {("Osaka", "state_test"), ("Cancun", "state_test")})
         self.assertEqual(len([p for p in m.of("all") if p[1] == "state_test"]), 15)
 
+    def test_out_of_scope_entry_needs_its_tier(self):
+        from conformance_schema import OutOfScopeList
+        with self.assertRaisesRegex(SchemaError, "missing key 'tier'"):
+            parse(OutOfScopeList, {"case": [{"id": "a", "fork": "Osaka", "reason": "r",
+                                             "source": "s"}]})
+
     def test_committed_documents_parse(self):
         load_toml(Pins, HERE / "pins.toml")
         from conformance_schema import OutOfScopeList, load_json
@@ -467,11 +473,13 @@ def case_rows(ids, fork="Osaka"):
 class Summarize(Tmp):
     """summarize.py fails a run with any failure or skip, or whose accounting is off."""
 
-    def summarize(self, cases, rows=None, selected=None, declared=("b",), minimum=None):
+    def summarize(self, cases, rows=None, selected=None, declared=("b",), minimum=None,
+                  scope=("Osaka", "t")):
         """rows: the ids of the cases file (default: the reported ids); selected: per fork;
         declared: the ids out-of-scope.toml lists."""
         (self.tmp / "oos.toml").write_text("".join(
-            f'[[case]]\nid = "{i}"\nfork = "Osaka"\nreason = "r"\nsource = "s"\n' for i in declared))
+            f'[[case]]\nid = "{i}"\nfork = "{scope[0]}"\ntier = "{scope[1]}"\nreason = "r"\n'
+            f'source = "s"\n' for i in declared))
         ids = [c[0] for c in cases if c[1]] if rows is None else rows
         (self.tmp / "c.jsonl").write_text(case_rows(ids))
         sel = selected if selected is not None else {"Osaka": len(ids)}
@@ -509,6 +517,36 @@ class Summarize(Tmp):
             r = self.summarize([("a", "Osaka", "passed"), case])
             self.assertEqual(r.returncode, 1, name)
             self.assertIn("Osaka state_test b: excused_error", r.stdout, name)
+
+    def test_out_of_scope_holds_only_at_its_fork_and_tier(self):
+        # The reviewer's case: an entry for the same id at another fork or tier excuses nothing.
+        for scope in (("Cancun", "t"), ("Osaka", "certified")):
+            r = self.summarize([("a", "Osaka", "passed"), ("b", "Osaka", "xfail")], scope=scope)
+            self.assertEqual(r.returncode, 1, scope)
+            self.assertIn("Osaka state_test b: undeclared_xfail", r.stdout, scope)
+
+    def test_out_of_scope_never_excuses_a_blockchain_test(self):
+        # A blockchain runner's assertion is no evidence of a fixture comparison.
+        (self.tmp / "j2.xml").write_text(
+            '<testsuites><testsuite><testcase classname="m" name="test_case[b]"><properties>'
+            '<property name="case_id" value="b"/><property name="fork" value="Osaka"/>'
+            '<property name="format" value="blockchain_test"/>'
+            '<property name="out_of_scope" value="r"/><property name="raised" value="AssertionError"/>'
+            "</properties><skipped type='pytest.xfail' message='x'/></testcase></testsuite></testsuites>")
+        (self.tmp / "c.jsonl").write_text(json.dumps({"id": "b", "fork": "Osaka",
+                                                      "format": "blockchain_test", "path": "p",
+                                                      "ops": []}) + "\n")
+        (self.tmp / "c.stats.json").write_text(json.dumps({"tier": "t", "rows": [
+            {"fork": "Osaka", "format": "blockchain_test", "cases": 1, "selected": 1,
+             "without_code": 0}]}))
+        (self.tmp / "oos.toml").write_text(
+            '[[case]]\nid = "b"\nfork = "Osaka"\ntier = "t"\nreason = "r"\nsource = "s"\n')
+        (self.tmp / "min.toml").write_text(minimums_toml({"Osaka": 1}, fmt="blockchain_test"))
+        r = run("summarize.py", self.tmp / "s.json", self.tmp / "j2.xml",
+                "--cases", self.tmp / "c.jsonl", "--stats", self.tmp / "c.stats.json",
+                "--out-of-scope", self.tmp / "oos.toml", "--minimums", self.tmp / "min.toml")
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("Osaka blockchain_test b: excused_error", r.stdout)
 
     def test_out_of_scope_takes_a_failed_comparison(self):
         for raised in ("AssertionError", "Failed"):
