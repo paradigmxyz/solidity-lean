@@ -12,6 +12,8 @@ W4 = "Verify/Gas/Path/W4.lean"
 BUDGET = "Verify/Gas/Path/Budget.lean"
 W4PUB = "Verify/Gas/Path/W4Published.lean"
 W4VALUE = "Verify/Gas/Path/W4Value.lean"
+NONVAC = "Verify/Gas/Path/Nonvacuous.lean"
+PUBNONVAC = "Verify/Gas/Path/W4PublishedNonvacuous.lean"
 
 CONTROLS = [
     # (name, file, old, new, expect_refused, why)
@@ -71,6 +73,44 @@ CONTROLS = [
      "def valueRequired : Nat := 20",
      "def valueRequired : Nat := 19",
      True, "the value path's required gas one less"),
+    ("positive-nonvacuous", NONVAC, None, None, False, "the module as committed"),
+    ("positive-published-nonvacuous", PUBNONVAC, None, None, False, "the module as committed"),
+    ("nonvac-runWith-high-2^256", NONVAC,
+     "required (slot0 σ) v ≤ gas ∧ gas < 2 ^ 64 ∧ gas = 22177",
+     "2 ^ 256 ≤ gas ∧ gas < 2 ^ 64 ∧ gas = 22177",
+     True, "runWith_high's companion with required replaced by 2 ^ 256: no gas fits"),
+    ("nonvac-processMessage-2^256", NONVAC,
+     "required (slot0 σ) v ≤ gas ∧ gas < 2 ^ 64 ∧ gas = 2378",
+     "2 ^ 256 ≤ gas ∧ gas < 2 ^ 64 ∧ gas = 2378",
+     True, "processMessage_exact's companion with required replaced by 2 ^ 256"),
+    ("nonvac-frame-value-2^256", NONVAC,
+     "msg.value ≠ 0 ∧ valueRequired ≤ g ∧ g < 2 ^ 64 ∧ g = 20",
+     "msg.value ≠ 0 ∧ 2 ^ 256 ≤ g ∧ g < 2 ^ 64 ∧ g = 20",
+     True, "frame_value's companion with valueRequired replaced by 2 ^ 256"),
+    ("nonvac-runWith-value-2^256", NONVAC,
+     "v ≠ 0 ∧ v < 2 ^ 256 ∧ valueRequired ≤ gas ∧ gas < 2 ^ 64 ∧ gas = 20",
+     "v ≠ 0 ∧ v < 2 ^ 256 ∧ 2 ^ 256 ≤ gas ∧ gas < 2 ^ 64 ∧ gas = 20",
+     True, "runWith_value's companion with valueRequired replaced by 2 ^ 256"),
+    ("nonvac-resources-G-2^256", NONVAC,
+     "∃ call, SetCalls call ∧ G0 call < 2 ^ 64 ∧ G call < 2 ^ 64 ∧ G call = 2378 :=",
+     "∃ call, SetCalls call ∧ G0 call < 2 ^ 64 ∧ 2 ^ 256 ≤ G call ∧ G call < 2 ^ 64 :=",
+     True, "resources' companion with a call whose G is at least 2 ^ 256 and below 2 ^ 64"),
+    ("nonvac-resources-of-exact-2^256", NONVAC,
+     "∃ call, Valid call ∧ G' call = 2378 :=",
+     "∃ call, Valid call ∧ 2 ^ 256 ≤ G' call :=",
+     True, "resources_of_exact's companion with a valid call at G at least 2 ^ 256 (hG bounds G below 2 ^ 64)"),
+    ("nonvac-unsat-claimed", NONVAC,
+     "theorem no_gas_from_2_256_below_2_64 : ¬ ∃ gas : Nat, 2 ^ 256 ≤ gas ∧ gas < 2 ^ 64 := by",
+     "theorem no_gas_from_2_256_below_2_64 : ∃ gas : Nat, 2 ^ 256 ≤ gas ∧ gas < 2 ^ 64 := by",
+     True, "the unsatisfiable hypothesis claimed satisfiable"),
+    ("nonvac-compiled-gas-2^256", PUBNONVAC,
+     "theorem compiled_exact_nonvacuous :\n    ∃ (c : SolidCore.Solidity.TypeCheck.CheckedContract) (call call' call'' : Call)\n      (gas gas' gas'' : Nat),\n      Lowering.contract? = .ok c ∧\n      Valid call ∧ G call < 2 ^ 64 ∧ G call ≤ gas ∧ gas < 2 ^ 256 ∧ gas = 2378 ∧",
+     "theorem compiled_exact_nonvacuous :\n    ∃ (c : SolidCore.Solidity.TypeCheck.CheckedContract) (call call' call'' : Call)\n      (gas gas' gas'' : Nat),\n      Lowering.contract? = .ok c ∧\n      Valid call ∧ G call < 2 ^ 64 ∧ 2 ^ 256 ≤ gas ∧ gas < 2 ^ 256 ∧ gas = 2378 ∧",
+     True, "compiled_exact's companion with G replaced by 2 ^ 256: no gas below 2 ^ 256 fits"),
+    ("nonvac-compiled-invalid-value", PUBNONVAC,
+     "theorem compiled_exact_nonvacuous :\n    ∃ (c : SolidCore.Solidity.TypeCheck.CheckedContract) (call call' call'' : Call)\n      (gas gas' gas'' : Nat),\n      Lowering.contract? = .ok c ∧\n      Valid call ∧ G call < 2 ^ 64 ∧ G call ≤ gas ∧ gas < 2 ^ 256 ∧ gas = 2378 ∧\n      Valid call' ∧ G call' < 2 ^ 64 ∧ G call' ≤ gas' ∧ gas' < 2 ^ 256 ∧ gas' = 22177 ∧\n      Valid call'' ∧ call''.callvalue ≠ 0 ∧",
+     "theorem compiled_exact_nonvacuous :\n    ∃ (c : SolidCore.Solidity.TypeCheck.CheckedContract) (call call' call'' : Call)\n      (gas gas' gas'' : Nat),\n      Lowering.contract? = .ok c ∧\n      Valid call ∧ G call < 2 ^ 64 ∧ G call ≤ gas ∧ gas < 2 ^ 256 ∧ gas = 2378 ∧\n      Valid call' ∧ G call' < 2 ^ 64 ∧ G call' ≤ gas' ∧ gas' < 2 ^ 256 ∧ gas' = 22177 ∧\n      Valid call'' ∧ 2 ^ 256 ≤ call''.callvalue ∧",
+     True, "compiled_exact's companion with a value the published Valid excludes (v < 2 ^ 256)"),
     ("iff-claimed", BUDGET,
      "theorem not_outOfGas_iff_below_required (frame : EthFrame) : ¬ OutOfGasIffBelowRequired := by",
      "theorem not_outOfGas_iff_below_required (frame : EthFrame) : OutOfGasIffBelowRequired := by",
