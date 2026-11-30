@@ -3,7 +3,7 @@ import Certify.Cli
 /-! # Tests of the audit commands of `lake exe certify`
 
 ```
-lake build certifyTest && lake exe certifyTest [unit|replay|check-final]
+lake build certifyTest && lake exe certifyTest [unit|admission|cli|replay|check-final]
 ```
 
 Each case compiles small fixture modules with the toolchain's `lean` into a scratch directory and
@@ -18,7 +18,14 @@ substituted bytecode, a statement that imports the proof module, is True, or nee
 proof by `sorry`, an unused `sorry` or a declared axiom beside the final, and the hijacks by the
 proof module: an alias and a macro); the axioms cases those of the module-wide guard, with
 `native_decide`, `bv_decide`, `@[extern]`, `@[implemented_by]` and `unsafe` declarations. Prints
-one line per case and exits 1 when any fails. -/
+one line per case and exits 1 when any fails.
+
+The replay cases run in a delegated cgroup: the harness delegates in its own (run it in a cgroup it
+may write, such as `systemd-run --scope -p Delegate=yes`), and runs each replay in a child capped for
+its shards; without one they fail. The admission cases check the replay's refusals on fixture
+cgroup trees (no cgroup v2 entry, the root cgroup, memory.max missing, `max` or too small, swap allowed)
+and outside an admitted cgroup; the command-line cases the strict options (a refusal control cut
+short, an abbreviated, repeated or unknown option) and check-final's required proof module. -/
 
 open Lean System
 
@@ -29,6 +36,10 @@ structure Ctx where
   lean : String
   sysroot : String
   tmp : FilePath
+  /-- The delegated cgroup the replay cases run under (one capped child per case), or why there is
+  none: the harness delegates in its own cgroup when it may (see `delegation`). -/
+  deleg : Except String String
+  scopes : IO.Ref Nat
 
 structure Result where
   code : UInt32
@@ -45,12 +56,16 @@ def Result.nat (r : Result) (k : String) : Nat :=
 def Result.ok (r : Result) : Bool :=
   r.code == 0 && (r.json.getObjValAs? Bool "ok").toOption == some true
 
-/-- Runs `certify ARGS` with the fixture directory DIR as the search path. -/
-def certify (c : Ctx) (dir : FilePath) (args : List String) : IO Result := do
+/-- Runs `certify ARGS` with the fixture directory DIR as the search path (and ENV), in the cgroup
+CGROUP when given (the process enters it before it runs the command). -/
+def certify (c : Ctx) (dir : FilePath) (args : List String) (env : Array (String × Option String) := #[])
+    (cgroup : Option String := none) : IO Result := do
+  let enter := match cgroup with | some cg => ["--enter", cg] | none => []
   let o ← IO.Process.output {
-    cmd := c.self, args := ("--certify" :: args).toArray
+    cmd := c.self, args := (enter ++ "--certify" :: args).toArray
     env := #[("LEAN_PATH", some dir.toString), ("LEAN_SYSROOT", some c.sysroot),
-      ("CERTIFY_TRUSTED_ROOTS", none)] }
+      ("CERTIFY_TRUSTED_ROOTS", none), ("CERTIFY_TEST_CGROUP_ROOT", none),
+      ("CERTIFY_TEST_PROC_ROOT", none)] ++ env }
   let line := (o.stdout.splitOn "\n").filter (!·.isEmpty) |>.getLast?.getD ""
   return {
     code := o.exitCode, out := o.stdout, err := o.stderr
@@ -92,6 +107,67 @@ def contains (s pat : String) : Bool := (s.splitOn pat).length > 1
 def readFile (p : FilePath) : IO String := do
   if ← p.pathExists then IO.FS.readFile p else return ""
 
+/-! ## The memory admission the replay runs under -/
+
+def cgDir (cg : String) : FilePath := ⟨"/sys/fs/cgroup" ++ cg⟩
+
+def MiB : Nat := 1048576
+
+/-- Each replay shard's cap in the cases (MB). -/
+def replayMB : Nat := 2048
+
+/-- The harness's delegation: in its own cgroup S (which it may write, such as a systemd scope
+started with Delegate=yes), it moves every process of S into the leaf S/certify-test-harness and
+enables the memory controller for S's children; each replay case then runs in a child of S capped
+for its shards. Returns S, or why it cannot delegate. -/
+def delegation : IO (Except String String) := do
+  try
+    let s ← IO.FS.readFile "/proc/self/cgroup"
+    let some l := (s.splitOn "\n").find? (·.startsWith "0::") | return .error "no cgroup v2 entry in /proc/self/cgroup"
+    let p := String.ofList (l.toList.drop 3)
+    if p == "/" then return .error "the harness runs in the root cgroup"
+    let leaf := cgDir s!"{p}/certify-test-harness"
+    unless ← leaf.pathExists do IO.FS.createDir leaf
+    for q in (← IO.FS.readFile (cgDir p / "cgroup.procs")).splitOn "\n" do
+      unless q.isEmpty do
+        try IO.FS.writeFile (leaf / "cgroup.procs") (q ++ "\n") catch _ => pure ()
+    IO.FS.writeFile (cgDir p / "cgroup.subtree_control") "+memory\n"
+    return .ok p
+  catch e => return .error s!"cannot delegate in the harness's cgroup ({e}); run the tests in a delegated cgroup, such as under systemd-run --scope -p Delegate=yes"
+
+/-- A fresh admitted cgroup for a replay of N shards: a child of the delegation with memory.max
+for N shards of `replayMB` and the coordinator, and no swap. -/
+def admittedScope (c : Ctx) (n : Nat) : IO (Except String String) := do
+  match c.deleg with
+  | .error why => return .error why
+  | .ok p =>
+    let i ← c.scopes.modifyGet fun i => (i, i + 1)
+    let cg := s!"{p}/t{i}"
+    try
+      IO.FS.createDir (cgDir cg)
+      IO.FS.writeFile (cgDir cg / "memory.max") s!"{(n * replayMB + 512) * MiB}\n"
+      IO.FS.writeFile (cgDir cg / "memory.swap.max") "0\n"
+      return .ok cg
+    catch e => return .error s!"cannot create the cgroup {cg}: {e}"
+
+/-- Removes a case's cgroup and the cgroups the replay made in it (all empty once it ended). -/
+def removeScope (cg : String) : IO Unit := do
+  try
+    for e in ← (cgDir cg).readDir do
+      if ← e.path.isDir then try IO.FS.removeDir e.path catch _ => pure ()
+    IO.FS.removeDir (cgDir cg)
+  catch _ => pure ()
+
+/-- Runs `certify replay ARGS --memory replayMB` of N shards in a fresh admitted cgroup. -/
+def certifyAdmitted (c : Ctx) (dir : FilePath) (n : Nat) (args : List String) : IO Result := do
+  match ← admittedScope c n with
+  | .error why =>
+    return { code := 99, out := s!"no admitted cgroup for the replay: {why}", err := "", json := .null }
+  | .ok cg =>
+    let r ← certify c dir (args ++ ["--memory", toString replayMB]) (cgroup := some cg)
+    removeScope cg
+    return r
+
 /-! ## The replay -/
 
 def deepGood := "theorem deepLemma (n : Nat) : n + 0 = n := Nat.add_zero n\n"
@@ -107,11 +183,15 @@ def replayModules (deep : String) (extra : List (String × String) := [])
    ("Statement", "def Statement : Prop := (3 + 0) + 4 = 3 + 4\ndef Other : Prop := 3 + 4 = 4 + 3\n")] ++
   extra ++ [("Final", final)]
 
+def replayArgs (c : Ctx) (pre : String) (n : Nat) (flags : List String := [])
+    (stmt := "Statement") : List String :=
+  ["replay"] ++ flags ++ ["Final", "final", stmt, (c.tmp / pre).toString,
+    "--receipt", (c.tmp / (pre ++ ".receipt")).toString, "--toolchain", c.sysroot,
+    "--shards", toString n]
+
 def replay (c : Ctx) (dir : FilePath) (pre : String) (n : Nat) (flags : List String := [])
     (stmt := "Statement") : IO Result :=
-  certify c dir (["replay"] ++ flags ++ ["Final", "final", stmt, (c.tmp / pre).toString,
-    "--receipt", (c.tmp / (pre ++ ".receipt")).toString, "--toolchain", c.sysroot,
-    "--shards", toString n])
+  certifyAdmitted c dir n (replayArgs c pre n flags stmt)
 
 def account (c : Ctx) (pre : String) (n : Nat) : IO Result :=
   certify c c.tmp ["replay-account", (c.tmp / pre).toString, toString n,
@@ -143,6 +223,16 @@ def replayTests (c : Ctx) : T Unit := do
   check "one shard and three shards plan the same closure"
     ((← readFile (shardFile c "g1" 0 1 "plan")) == (← readFile (shardFile c "g3" 0 3 "plan")) &&
       !(← readFile (shardFile c "g1" 0 1 "plan")).isEmpty)
+  -- Every shard ran in its own cgroup capped at replayMB without swap, and said so first.
+  let outs ← (List.range 3).mapM fun k => readFile (shardFile c "g3" k 3 "out")
+  check "each shard's record starts with its memory admission"
+    ((List.range 3).all fun k => (outs[k]!).startsWith s!"ADMITTED shard {k} of 3 in " &&
+      contains ((outs[k]!.splitOn "\n").head!) s!": memory.max {replayMB * MiB} bytes, memory.swap.max 0") (outs.headD "")
+  let adm := (g3.json.getObjVal? "admission").toOption.getD .null
+  check "the replay reports its admission and released its shards' cgroups"
+    ((adm.getObjValAs? Nat "memory_per_shard_mb").toOption == some replayMB &&
+      (match (adm.getObjVal? "shards").toOption with | some (.arr xs) => xs.size == 3 | _ => false) &&
+      (adm.getObjVal? "unreleased").toOption == some (.arr #[])) adm.compress
   let r1 := (Json.parse (← readFile (c.tmp / "g1.receipt"))).toOption.getD .null
   let r3 := (Json.parse (← readFile (c.tmp / "g3.receipt"))).toOption.getD .null
   let get (j : Json) (k : String) : Json := (j.getObjVal? k).toOption.getD .null
@@ -174,7 +264,7 @@ def replayTests (c : Ctx) : T Unit := do
         "sorry_present", "constants", "shards", "checker", "toolchain"].mergeSort (· ≤ ·)))
   -- The receipt as the interchange's replay_receipt document.
   let doc := c.tmp / "gd.document.json"
-  let gd ← certify c good ["replay", "Final", "final", "Statement", (c.tmp / "gd").toString,
+  let gd ← certifyAdmitted c good 1 ["replay", "Final", "final", "Statement", (c.tmp / "gd").toString,
     "--receipt", (c.tmp / "gd.receipt").toString, "--toolchain", c.sysroot, "--document", doc.toString]
   let dj := (Json.parse (← readFile doc)).toOption.getD .null
   let rj := (Json.parse (← readFile (c.tmp / "gd.receipt"))).toOption.getD .null
@@ -198,7 +288,7 @@ namespace Certified.q.Final
 theorem final : Statement := fun p => Classical.em p
 end Certified.q.Final
 ")]
-  let rq ← certify c good ["replay", (good / "request.json").toString, "--shards", "2"]
+  let rq ← certifyAdmitted c good 2 ["replay", (good / "request.json").toString, "--shards", "2"]
   let qd := (Json.parse (← readFile (good / "replay_receipt.json"))).toOption.getD .null
   let qb := (qd.getObjVal? "body").toOption.getD .null
   check "replay REQUEST replays the request's final and writes its replay_receipt beside it"
@@ -280,6 +370,12 @@ end Certified.q.Final
   IO.FS.writeFile (shardFile c "h" 0 3 "proofs") (String.join ((p0.drop 1).map (· ++ "\n")))
   bumpCount "h" 0 (p0.length - 1)
   refused "shards that leave a proof unchecked" (← account c "h" 3)
+  copyRecords c "g3" "na" 3
+  let o1 := shardFile c "na" 1 3 "out"
+  IO.FS.writeFile o1 ("\n".intercalate (((← IO.FS.readFile o1).splitOn "\n").filter (!·.startsWith "ADMITTED ")))
+  let na ← account c "na" 3
+  refused "a shard that does not report its memory admission" na
+  check "the missing admission is named" (contains (na.str "error") "shard 1 of 3 does not report its memory admission") (na.str "error")
   copyRecords c "g3" "p" 3
   IO.FS.writeFile (shardFile c "p" 1 3 "plan") ((← IO.FS.readFile (shardFile c "p" 1 3 "plan")) ++ "Extra.c Extra.c def\n")
   refused "shards with different closures" (← account c "p" 3)
@@ -433,6 +529,100 @@ def checkFinalTests (c : Ctx) : T Unit := do
   guarded "implemented_by" "def n_impl (x : Nat) : Nat := x\n@[implemented_by n_impl] def n_spec (x : Nat) : Nat := x\n" "is implemented_by"
   guarded "unsafe" "unsafe def n_unsafe : Nat := 0\n" "is unsafe"
 
+/-! ## The replay's memory admission and strict command lines -/
+
+/-- A fixture cgroup tree and /proc: PROC_LINE as /proc/self/cgroup, and FILES in the cgroup /step. -/
+def cgFixture (c : Ctx) (name procLine : String) (files : List (String × String)) :
+    IO (Array (String × Option String)) := do
+  let d := c.tmp / name
+  if ← d.pathExists then IO.FS.removeDirAll d
+  IO.FS.createDirAll (d / "cg" / "step")
+  IO.FS.createDirAll (d / "proc" / "self")
+  IO.FS.writeFile (d / "proc" / "self" / "cgroup") (procLine ++ "\n")
+  IO.FS.writeFile (d / "cg" / "step" / "cgroup.procs") "4242\n"
+  for (f, v) in files do IO.FS.writeFile (d / "cg" / "step" / f) (v ++ "\n")
+  return #[("CERTIFY_TEST_CGROUP_ROOT", some (d / "cg").toString), ("CERTIFY_TEST_PROC_ROOT", some (d / "proc").toString)]
+
+def usageErr (name : String) (r : Result) (pat : String) : T Unit :=
+  check s!"{name} is a usage error naming it" (r.code == 2 && !r.ok && contains (r.str "message") pat)
+    s!"exit {r.code}: {r.out}{r.err}"
+
+def admissionTests (c : Ctx) : T Unit := do
+  let good ← fixture c "adm" (replayModules deepGood)
+  -- 2 shards of 1024 MB: 2 GiB.
+  let args (pre : String) := replayArgs c pre 2 ++ ["--memory", "1024"]
+  let ok := [("memory.max", toString (4 * 1024 * MiB)), ("memory.swap.max", "0")]
+  let refusedWith (name pat : String) (env : Array (String × Option String)) : T Unit := do
+    let r ← certify c good (args name) env
+    refused name r
+    check s!"{name}: named" (contains (r.str "error") "memory admission: " && contains (r.str "error") pat) (r.str "error")
+    check s!"{name}: no shard ran" !(← (shardFile c name 0 2 "out").pathExists)
+  refusedWith "a replay outside any cgroup v2" "has no cgroup v2 entry" (← cgFixture c "f-nov2" "1:name=systemd:/step" ok)
+  refusedWith "a replay in the root cgroup" "runs in the root cgroup" (← cgFixture c "f-root" "0::/" ok)
+  refusedWith "a replay whose cgroup has no memory.max" "cannot read" (← cgFixture c "f-nomax" "0::/step" [("memory.swap.max", "0")])
+  refusedWith "a replay whose memory.max is max" "is max (no limit)" (← cgFixture c "f-max" "0::/step" [("memory.max", "max"), ("memory.swap.max", "0")])
+  refusedWith "a replay whose memory.max is not a byte count" "holds no byte count" (← cgFixture c "f-junk" "0::/step" [("memory.max", "8G"), ("memory.swap.max", "0")])
+  refusedWith "a replay whose memory.max is below its shards' caps" "more than memory.max 1073741824" (← cgFixture c "f-small" "0::/step" [("memory.max", "1073741824"), ("memory.swap.max", "0")])
+  refusedWith "a replay that may swap without limit" "memory.swap.max is max, not 0" (← cgFixture c "f-swapmax" "0::/step" [("memory.max", toString (4 * 1024 * MiB)), ("memory.swap.max", "max")])
+  refusedWith "a replay that may swap" "memory.swap.max is 1048576, not 0" (← cgFixture c "f-swap" "0::/step" [("memory.max", toString (4 * 1024 * MiB)), ("memory.swap.max", "1048576")])
+  refusedWith "a replay without memory.swap.max" "cannot read" (← cgFixture c "f-noswap" "0::/step" [("memory.max", toString (4 * 1024 * MiB))])
+  -- The valid fixture passes every check and is still refused: a fixture never replays.
+  refusedWith "a replay on a valid fixture" "admits 2 shard(s) of 1024 MB (memory.max 4294967296, memory.swap.max 0), but its cgroup root is a fixture" (← cgFixture c "f-ok" "0::/step" ok)
+  let w ← certify c good ["replay-shard", "Final", "final", "Statement", (c.tmp / "fw").toString, "--shard", "0", "--of", "1",
+    "--cgroup", "/step", "--memory", "1024"] (← cgFixture c "f-worker" "0::/step/certify-replay-1-shard-0" ok)
+  refused "a replay worker on a fixture" w
+  check "it is named" (contains (w.str "error") "never runs on a fixture") (w.str "error")
+  -- The system's cgroups: the harness's own cgroup admits no replay (no memory.max of its own).
+  let r ← certify c good (args "f-real")
+  refused "a replay in the harness's own cgroup, outside an admitted one" r
+  check "it is refused by the admission" (contains (r.str "error") "memory admission: ") (r.str "error")
+  -- A worker started by hand outside the cgroup the replay made for it.
+  let w ← certify c good ["replay-shard", "Final", "final", "Statement", (c.tmp / "hw").toString, "--shard", "0", "--of", "1",
+    "--cgroup", "/no-such-cgroup-of-certify", "--memory", "1024"]
+  refused "a replay worker that cannot enter its cgroup" w
+  check "it is named, and it imported nothing" (contains (w.str "error") "is not admitted" &&
+    !contains (← readFile (shardFile c "hw" 0 1 "out")) "CLOSURE") (w.str "error")
+
+def cliTests (c : Ctx) : T Unit := do
+  let good ← fixture c "cli" (replayModules deepGood)
+  let base := replayArgs c "cli" 1 ++ ["--memory", "1024"]
+  -- A refusal control cut short is never ignored.
+  usageErr "a --tamper with one value" (← certify c good (base ++ ["--tamper", "Nat.add_zero"])) "--tamper takes 2 value(s), got 1"
+  usageErr "a --tamper whose second value is an option" (← certify c good ((replayArgs c "cli" 1).dropLast.dropLast ++ ["--memory", "1024", "--tamper", "Nat.add_zero", "--shards", "1"]))
+    "--tamper takes 2 value(s), got the option --shards"
+  usageErr "an --omit without its value" (← certify c good (base ++ ["--omit"])) "--omit takes 1 value(s), got 0"
+  usageErr "an abbreviated option" (← certify c good (base ++ ["--shard", "2"])) "unknown option --shard"
+  usageErr "a repeated option" (← certify c good (base ++ ["--shards", "3"])) "--shards is given twice"
+  usageErr "an unknown option" (← certify c good (base ++ ["--trust", "x"])) "unknown option --trust"
+  usageErr "a replay without --memory" (← certify c good (replayArgs c "cli" 1)) "--memory MB"
+  usageErr "a replay with --memory 0" (← certify c good (replayArgs c "cli" 1 ++ ["--memory", "0"])) "--memory 0 is not a positive number"
+  check "none of them left a record" !(← (shardFile c "cli" 0 1 "out").pathExists)
+  usageErr "replay-account with an unknown option" (← certify c c.tmp ["replay-account", (c.tmp / "g3").toString, "3",
+    (c.tmp / "x.receipt").toString, "--theorem", "final", "--statement", "Statement", "--toolchain", c.sysroot, "--doc", "x"]) "unknown option --doc"
+  -- check-final: the proof module is always given, and it must be one the final is built from.
+  let hex := "608060"
+  let d ← finalPkg c "cli-cf"
+  usageErr "check-final without the proof module" (← certify c d ["check-final", "n"]) "PROOF_MODULE is required"
+  IO.FS.writeFile (d / "request.json") ("{\"schema\": \"solar-certify\", \"version\": \"1.2\", \"kind\": \"certify_request\", \"body\": " ++
+    "{\"name\": \"n\", \"contract\": \"C\", \"module\": \"Certified.n\", \"tier\": \"certified\", " ++
+    "\"source\": {\"path\": \"n.sol\", \"sha256\": \"00\"}, \"documents\": [], \"constructor_args\": [], " ++
+    "\"lean\": {\"heartbeats\": 200000, \"max_rec_depth\": null}, \"report\": \"req-report.json\"}}\n")
+  usageErr "check-final REQUEST without the proof module" (← certify c d ["check-final", (d / "request.json").toString]) "PROOF_MODULE is required"
+  check "it wrote no report" !(← (d / "req-report.json").pathExists)
+  let r ← certify c d ["check-final", "n", "n.Nope", hex]
+  refused "check-final with a proof module the final does not import" r
+  check "it is named" (contains (r.str "error") "n.Final does not import the proof module n.Nope") (r.str "error")
+  let r ← certify c d ["check-final", "n", "n.Final", hex]
+  refused "check-final with the final's own module as the proof module" r
+  check "it is named" (contains (r.str "error") "is not a module apart from n.Statement and n.Final") (r.str "error")
+  let r ← certify c d ["check-final", "n", "n.Statement", hex]
+  refused "check-final with the statement module as the proof module" r
+  usageErr "check-final with --report cut short" (← certify c d ["check-final", "n", "n.Helper", hex, "--report"]) "--report takes 1 value(s), got 0"
+  usageErr "check-final with an abbreviated option" (← certify c d ["check-final", "n", "n.Helper", hex, "--rep", "x"]) "unknown option --rep"
+  usageErr "axioms with --report cut short" (← certify c d ["axioms", "n", "n.Final", "--report"]) "--report takes 1 value(s), got 0"
+  let r ← certify c d ["check-final", "n", "n.Helper", hex]
+  check "check-final with its proof module still accepts the good statement" r.ok s!"{r.out}"
+
 /-! ## Units -/
 
 open Certify.Audit in
@@ -454,15 +644,24 @@ end CertifyTest
 
 open CertifyTest in
 def main (args : List String) : IO UInt32 := do
-  if let "--certify" :: rest := args then return ← Certify.Cli.run rest
+  -- As `certify` (its shards run as this executable with `--certify` before `replay-shard`), after
+  -- entering the cgroup `--enter` names when given.
+  if let "--certify" :: rest := args then return ← Certify.Cli.run rest ["--certify"]
+  if let "--enter" :: cg :: "--certify" :: rest := args then
+    IO.FS.writeFile (cgDir cg / "cgroup.procs") s!"{← IO.Process.getPID}\n"
+    return ← Certify.Cli.run rest ["--certify"]
   let sysroot ← findSysroot
   let tmp ← IO.FS.createTempDir
+  let deleg ← delegation
+  if let .error why := deleg then IO.println s!"no delegated cgroup: {why}"
   let c : Ctx := {
     self := (← IO.appPath).toString, lean := (sysroot / "bin" / "lean").toString
-    sysroot := (← IO.FS.realPath sysroot).toString, tmp }
+    sysroot := (← IO.FS.realPath sysroot).toString, tmp, deleg, scopes := ← IO.mkRef 0 }
   let only := args.head?
   let (_, fails) ← (do
       if only.isNone || only == some "unit" then unitTests
+      if only.isNone || only == some "admission" then admissionTests c
+      if only.isNone || only == some "cli" then cliTests c
       if only.isNone || only == some "replay" then replayTests c
       if only.isNone || only == some "check-final" then checkFinalTests c : T Unit).run #[]
   if (← IO.getEnv "KEEP").isNone then IO.FS.removeDirAll tmp

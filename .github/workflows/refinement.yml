@@ -137,13 +137,19 @@ jobs:
           lake build -KleanMemory=7000 SolidCore SolidCoreSolarW4 SolidCoreSolarC4 SolidCoreSolarMulX SolidCoreSolarBank SolidCoreSolarBankSource SolidCoreSolarTotality SolidCoreSolarAssemblyEnv SolidCoreSolarRunOracle SolidCoreSolarRevert SolidCoreSolarCreate ContractsC4Spec SolidCore.Refinement.Axioms.Audit SolidCore.Refinement.Axioms.Main SolidCore.Refinement.Axioms.C4 SolidCore.Refinement.Axioms.MulX SolidCore.Refinement.Axioms.W4 SolidCore.Refinement.Axioms.CounterGeneric SolidCore.Refinement.Axioms.Contracts SolidCore.Refinement.Axioms.Token SolidCore.Refinement.Axioms.VerifyCounter SolidCore.Refinement.Axioms.Lanes
 
       # The certification library solar's certify driver runs (Certify/README.md): every module,
-      # its tests (#guard_msgs) and lake exe certifyTest, the audit commands' fixtures.
+      # its tests (#guard_msgs) and lake exe certifyTest, the audit commands' fixtures. The replay
+      # cases run in a delegated cgroup: a scope with a memory cap and no swap, owned by the
+      # runner's user, in which the tests cap each replay shard (Certify/README.md).
       - name: Build and test the Certify library
         env:
           LEAN_NUM_THREADS: "2"
         run: |
           lake build -KleanMemory=6000 Certify certify certifyTest
-          lake exe certifyTest
+          sudo systemd-run --scope --quiet -p Delegate=yes -p MemoryMax=12G -p MemorySwapMax=0 \
+            env "PATH=$PATH" "HOME=$HOME" "U=$(id -u)" "G=$(id -g)" bash -c '
+              d=/sys/fs/cgroup$(sed -n "s/^0:://p" /proc/self/cgroup)
+              chown "$U:$G" "$d" "$d/cgroup.procs" "$d/cgroup.subtree_control" "$d/cgroup.threads"
+              exec setpriv --reuid="$U" --regid="$G" --init-groups lake exe certifyTest'
 
       - name: Save the Lake build
         if: always()
