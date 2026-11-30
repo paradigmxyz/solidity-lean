@@ -1,3 +1,7 @@
+import Certify.WP.Core
+import Certify.WP.Refine
+import Certify.WP.Gas
+
 /-! # Certify
 
 The certification library solar's certify driver runs (Certify/README.md). This root imports its
