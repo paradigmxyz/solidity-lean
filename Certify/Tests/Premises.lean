@@ -235,5 +235,8 @@ def f1 : Prop := (Wrap.mk (∀ k : Nat, k < 0 → True)).P
 #eval expectSat ``f1 "∃ k, k < 0"
 def f2 : Prop := (fun Q : Prop => Q) (∀ k : Nat, k < 0 → True)
 #eval expectSat ``f2 "∃ k, k < 0"
+def Pin (c : Nat) : Prop := c = 5 ∧ ∀ x : Nat, x < c → True
+def f3 : Prop := ∃ c : Nat, Pin c
+#eval expectSat ``f3 "∃ c, c = 5 ∧ ∃ x, x < c"
 
 end Certify.Tests.Premises

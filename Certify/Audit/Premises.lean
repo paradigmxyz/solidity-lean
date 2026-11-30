@@ -461,6 +461,26 @@ partial def desugarFields (ty : Expr) : MetaM Expr := do
       else mkExistsFVar x rest
   | _ => return mkConst ``True
 
+/-- The conjuncts of `e` read through definitions, projections and applied lambdas (one step at a
+time, as the walk reads them), stopping at a premise, a shape, a logical atom or an inductive. -/
+partial def normConjuncts (e : Expr) (fuel : Nat := 1024) : MetaM (List Expr) := do
+  if fuel == 0 then return [e]
+  let e := e.consumeMData
+  if e.isAppOfArity ``And 2 then
+    return (← normConjuncts (e.getArg! 0) (fuel - 1)) ++ (← normConjuncts (e.getArg! 1) (fuel - 1))
+  match e.getAppFn with
+  | .const c _ =>
+    if atomLogic.contains c || atomShapes.contains c || (← isPremise c) then return [e]
+    if let some (.inductInfo _) := (← getEnv).find? c then return [e]
+    match ← step e with
+    | some e' => normConjuncts e' (fuel - 1)
+    | none => return [e]
+  | .fvar _ => return [e]
+  | _ =>
+    match ← step e with
+    | some e' => normConjuncts e' (fuel - 1)
+    | none => return [e]
+
 mutual
 
 /-- The instance of `e`'s hypotheses, or none when it has none. Throws where the walk cannot tell
@@ -531,7 +551,7 @@ partial def satExists (ty p : Expr) (fuel : Nat) : MetaM (Option Expr) := do
     let body := (mkApp p x).headBeta
     let some r ← sat body fuel | return none
     let mut pins : Array Expr := #[]
-    for k in conjuncts body do
+    for k in ← normConjuncts body fuel do
       if k.containsFVar x.fvarId! && (← sat k fuel).isNone then pins := pins.push k
     let inner := pins.foldr mkAnd' r
     let n := match p.consumeMData with | .lam n .. => n | _ => `x
