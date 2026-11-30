@@ -4,12 +4,12 @@
 For a pinned input triple (source file + sha256, solar-verify spec annotations, compile options `-Ogas --evm-version osaka`)
 and the runtime bytes `code` that the solar binary built in the same run emits (byte-equal, fresh, never a reference artifact):
 
-    Certified EthLib code Valid Allowed Post G   -- Verify/Shapes.lean
+    Certified S p code Valid Allowed Post G   -- Verify/Shapes.lean; S = solidCore fuel, p = the checked source
       inhabited : ∃ call, Valid call
-      equiv     : Equiv      -- every Valid call: EVM run of code ≈ SolidCore run of src (storage, return data, revert data, logs)
+      equiv     : Equiv      -- every Valid call, every gas < 2^256: each EVM result of code is the SolidCore result or a failure that changes nothing
       terminates: Terminates -- every Valid call: the source run terminates (ranking certificates, no fuel-as-proof)
       meets     : Meets      -- every Valid call: Post holds of the source result (success or an Allowed revert)
-      resources : Resources  -- every Valid call with gas ≥ G runs out of gas never; G is a proved bound
+      resources : Resources  -- every Valid call: G call < 2^64, and from G call gas on the EVM result equals the SolidCore result
 
 with every premise printed in the statement and the transitive axioms only propext, Classical.choice, Quot.sound.
 The driver states this type, checks the proof term against it, replays the closure in the kernel and binds `code`.
@@ -55,27 +55,5 @@ not quantify over "all other slots" in a way that reintroduces collision-freedom
 StaticRunner/CalleesRun discharged.
 Negative controls by execution: altered bytecode/jump, missing debit, wrong post, mismatched environment.
 
-## Status (2026-11-15)
-UniswapV2ERC20.transfer (`Contracts/UniswapV2/ERC20/Certified/Transfer.lean`), stated literally:
-- `certified_any_caller` = `certified` (`Certified` at the fixed caller 0x2000) and `ResourcesFrom` for every caller
-  `a < 2^160` other than the contract. It claims nothing else.
-- `TargetPost` and `Allowed` are stated for calls from the fixed caller 0x2000 only.
-- `Valid` needs the call's storage to cover the constructor's slot.
-- E6 (fresh emission of `code` by the solar run, its binding, and the cold leanchecker replay) is pending: the statements are
-  about `CtxGas.code` as exported at the pinned solar commit.
-- The Counter / loop driver rerun is a separate regression gate, not part of this statement.
-- The loop obligations of Counter.bump (7/7 annotated, 9/9 Spacer, discharged on the loop-VC lane branch) and the CI-library
-  builds are sub-edges: they are not a completed loop edge and not an end-to-end receipt.
-
-| Missing edge | Owner |
-|---|---|
-| E6: fresh binding, cold replay, hashes | driver lane |
-| `TargetPost` / `Allowed` from any caller | erc20-certified lane |
-| Mutation controls (negatives by execution) | refuter lane |
-| Frontend: solc AST vs solar HIR study | AST vs HIR study |
-
-## Reclassified (kept as lemmas until connected)
-- Contracts/UniswapV2/PairSpec/Published.lean published_of_stages: composition interface taking every stage as a hypothesis. Not a Pair proof.
-- PairSpec Negative.lean: formula checks on example states, not mutated program executions.
-- Factory/Create2 lemmas and CreateNode (eval_create2Bytes, EvmCreate2): createPair is translated since the frontend covers its one assembly block (Stmt.assemblyCreate2, CREATE2 of the init code's bytes as an open-world request), and the whole Factory passes contract_ok. Lemmas until createPair's E3 (source -> MIR with a creation node) is proved.
-- ERC20 EndToEndAll.published: vacuous (NestedSlotsSeparated), StaticRunner/CalleesRun assumed, its generated stage modules are not in the CI build.
+What is proved today, and which edges are still missing, is in solar's
+[docs/CERTIFIED.md](https://github.com/paradigmxyz/solar/blob/alpharush/verify-soundness/docs/CERTIFIED.md).
