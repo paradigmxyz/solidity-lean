@@ -79,15 +79,23 @@ last one holds:
    `ADMITTED shard K of N in CGROUP: memory.max BYTES bytes, memory.swap.max 0`, and the accounting
    refuses a shard record without exactly one such line.
 
-After the workers exit the replay removes the shard cgroups (the result's `admission.unreleased`
-lists any it could not) and reports each shard's memory.peak and oom_kill count under
+However the replay ends once it has delegated (all workers exited, a refusal, or an exception from a
+spawn, a wait or a record), it first kills (SIGKILL) and reaps every worker it started and has not
+reaped, then removes the shard cgroups it made, killing anything still in one through its
+`cgroup.kill` (the result's `admission.workers_killed` counts the workers it killed and
+`admission.unreleased` lists any cgroup it could not remove), and reports each shard's memory.peak and oom_kill count under
 `admission.shards`; the coordinator leaf stays in C (with the processes it moved) until whoever made C
 removes it. A driver therefore starts the replay inside a fresh step cgroup C of a delegated
 parent, with C/memory.max = N × MB MiB (or more), C/memory.swap.max = 0, reads both back, and puts
 only the replay's process (and its launcher) in C; solar's `tools/certify/admit.sh replay` does
-exactly this under `CERTIFY_CGROUP_PARENT`. `CERTIFY_TEST_CGROUP_ROOT` and `CERTIFY_TEST_PROC_ROOT` point
-the checks at fixture trees for the tests: with either set, the replay runs every check and then
-refuses, so a fixture never replays anything.
+exactly this under `CERTIFY_CGROUP_PARENT`.
+
+`certify` reads only the system's /sys/fs/cgroup and /proc, and refuses every command (exit 1, before
+it reads or removes anything) while `CERTIFY_TEST_CGROUP_ROOT` or `CERTIFY_TEST_PROC_ROOT` is set.
+Only the test executable, `certifyTest`, runs the commands with the test runtime
+(Certify/Audit/Runtime.lean), which reads fixture trees from those variables (the replay then runs
+every check and refuses, so a fixture never replays anything) and injects the faults its cleanup
+cases need.
 
 Options are read strictly by every command: an option that is not exactly one the command knows,
 one given twice, or one missing any of its values (including a value that is itself an option) is a
