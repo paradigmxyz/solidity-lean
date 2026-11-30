@@ -3,6 +3,7 @@ import Verify.Gas.Loop.Test.BumpGen
 import Verify.Gas.Loop.Test.BumpFinal
 import Verify.Gas.Loop.Test.Tree
 import Verify.Gas.Loop.Family
+import Verify.Gas.Loop.Test.NonvacuousCheck
 
 /-!
 # Non-vacuity companions of the per-call gas theorems
@@ -19,6 +20,9 @@ Controls: `not_fits_of_exit` (an exit gas at or above `2 ^ 64` leaves no call in
 `bump_per_call` with that exit has no companion: `bump_per_call_exit_unsat`); `Bump.not_fits_succ` (one
 more iteration than the largest does not fit).
 -/
+
+-- A companion binds every data binder of its theorem, also those no hypothesis mentions.
+set_option linter.unusedVariables false
 
 open SolarTV SolarTV.Machine SolidCore.Refinement SolidCore.Refinement.Generic
 open Verify.Gas.FixedFuel Verify.LoopSource.Interface
@@ -163,16 +167,6 @@ theorem fits_iff_nonvacuous :
     ∃ perIter exit n : Nat, 0 < perIter ∧ exit < 2 ^ 64 ∧ callGas perIter exit n < 2 ^ 64 :=
   ⟨1414400, 3536012, 13042098468400, by decide, by decide, Test.Bump.gas_kmax_lit⟩
 
-/-- **Companion of `total_per_call`.** -/
-theorem total_per_call_nonvacuous :
-    ∃ (o : SolarTV.Machine.Oracle) (p : SolarTV.EVM.Program.Program) (Valid : Call → Prop)
-      (L : LoopRecord) (E B X : Nat) (iters : Call → Nat),
-      (∀ call, Valid call → Loops (SolarTV.EVM.Program.block o call p)
-        (0, [], SolarTV.Machine.State.initial call) L E B X (iters call)) ∧ ∃ call, Valid call :=
-  ⟨Shapes.oracle, SolarTV.Export.Counter.evm7, fun call => Gen.Counter.Valid (Test.Bump.iters call) call,
-    Gen.Counter.record, 2, 2, 3, Test.Bump.iters,
-    fun call hv => Gen.Counter.loops Shapes.oracle _ call hv, _, Test.Bump.valid_kmax⟩
-
 /-- **Companion of `resources_per_call`.** -/
 theorem resources_per_call_nonvacuous :
     ∃ (S : SolarTV.Sem) (ps : S.Prog) (p : SolidCore.Refinement.Solar.Assemble.Program) (code : ByteArray)
@@ -226,18 +220,6 @@ theorem equiv_past_nonvacuous :
     3536012, Verify.LoopSource.Equiv.CounterClosed.counter_equiv_closed hc, fun _ hv => bounded_sub hv,
     _, Test.Bump.past_max []⟩
 
-/-- **Companion of `not_resources_past`** and of `not_certified_past`: a valid call past the fit. -/
-theorem not_resources_past_nonvacuous :
-    ∃ (Valid : Call → Prop) (V : Nat → Call → Prop) (iters : Call → Nat) (perIter exit : Nat)
-      (call : Call), Valid call ∧ Past V iters perIter exit call :=
-  ⟨Past BumpCallBounded Test.Bump.iters 1414400 3536012, BumpCallBounded, Test.Bump.iters, 1414400,
-    3536012, _, Test.Bump.past_max [], Test.Bump.past_max []⟩
-
-theorem not_certified_past_nonvacuous :
-    ∃ (Valid : Call → Prop) (V : Nat → Call → Prop) (iters : Call → Nat) (perIter exit : Nat)
-      (call : Call), Valid call ∧ Past V iters perIter exit call :=
-  not_resources_past_nonvacuous
-
 /-- **Companion of `exists_per_call_of_join`.** -/
 theorem exists_per_call_of_join_nonvacuous :
     ∃ (S : SolarTV.Sem) (ε : Type) (X : Except ε S.Prog) (code : ByteArray) (V : Nat → Call → Prop)
@@ -273,9 +255,6 @@ theorem tier1_fits_nonvacuous :
     ∃ sel a pi ex : Nat, sel < 2 ^ 32 ∧ a < 2 ^ 256 ∧ callGas pi ex a < 2 ^ 64 :=
   ⟨2987308228, 13042098468400, 1414400, 3536012, by decide, by decide, Test.Bump.gas_kmax_lit⟩
 
-/-- **Companion of `not_fits_of_exit`**: an exit of `2 ^ 64`. -/
-theorem not_fits_of_exit_nonvacuous : ∃ ex : Nat, 2 ^ 64 ≤ ex := ⟨2 ^ 64, Nat.le_refl _⟩
-
 /-- **Companion of `fit_of_le`**: bump's trees at 0 and at the largest fitting count. -/
 theorem fit_of_le_nonvacuous :
     ∃ (c : SolidCore.Refinement.Solar.Assemble.Cert) (t tmax : LTree), LTree.Le t tmax ∧
@@ -310,27 +289,215 @@ theorem resources_of_tree_nonvacuous :
     Stage.refl _ _ _, fun call hv => treeRuns_of_loops (Gen.Counter.loops Shapes.oracle _ call hv.1),
     fun call hv => by rw [Test.Tree.tree_gas]; exact hv.2, _, Test.Bump.valid_kmax, Test.Bump.gas_kmax⟩
 
+end Verify.Gas.Loop
+
+/-! ## Companions with the exact binders and hypotheses of their theorems
+
+Each companion below states its theorem's data binders, in order, as `∃`, and its hypotheses, in order,
+as the leading conjuncts (a conclusion written as `∀ x, H x → C` contributes `x` and `H x`).
+`#audit_nonvacuous` at the end of this module checks every one against its theorem. -/
+
+namespace Verify.Gas.Loop
+
+open Verify.Gas.FixedFuel.Counted (Cfg)
+
+/-- The call `bump(13042098468400)`, the largest whose gas fits. -/
+abbrev kcall : Call := bumpCall [] 13042098468400
+
+/-- The final EVM IR's block step on that call. -/
+abbrev kstep : Cfg → Option (Verify.Gas.FixedFuel.Res ⊕ Cfg) :=
+  SolarTV.EVM.Program.block Shapes.oracle kcall SolarTV.Export.Counter.evm7
+
+/-- Its entry configuration. -/
+abbrev kinit : Cfg := (0, [], SolarTV.Machine.State.initial kcall)
+
+theorem kloops :
+    Loops kstep kinit Gen.Counter.record 2 2 3 (Test.Bump.iters kcall) :=
+  Gen.Counter.loops Shapes.oracle _ _ Test.Bump.valid_kmax
+
+theorem kwithin : Within kstep 0 kinit kinit := ⟨0, Nat.le_refl _, .refl _⟩
+
+theorem total_per_call_nonvacuous :
+    ∃ (o : SolarTV.Machine.Oracle) (p : SolarTV.EVM.Program.Program) (Valid : Call → Prop)
+      (L : LoopRecord) (E B X : Nat) (iters : Call → Nat) (call : Call),
+      (∀ call, Valid call → Loops (SolarTV.EVM.Program.block o call p)
+        (0, [], SolarTV.Machine.State.initial call) L E B X (iters call)) ∧ Valid call :=
+  ⟨Shapes.oracle, SolarTV.Export.Counter.evm7, fun call => Gen.Counter.Valid (Test.Bump.iters call) call,
+    Gen.Counter.record, 2, 2, 3, Test.Bump.iters, kcall,
+    fun call hv => Gen.Counter.loops Shapes.oracle _ call hv, Test.Bump.valid_kmax⟩
+
 theorem total_of_tree_nonvacuous :
     ∃ (o : SolarTV.Machine.Oracle) (p : SolarTV.EVM.Program.Program) (Valid : Call → Prop)
-      (t : Call → LTree),
+      (t : Call → LTree) (call : Call),
       (∀ call, Valid call → TreeRuns (SolarTV.EVM.Program.block o call p) (t call)
-        (0, [], SolarTV.Machine.State.initial call) (fun _ => False)) ∧ ∃ call, Valid call :=
+        (0, [], SolarTV.Machine.State.initial call) (fun _ => False)) ∧ Valid call :=
   ⟨Shapes.oracle, SolarTV.Export.Counter.evm7, fun call => Gen.Counter.Valid (Test.Bump.iters call) call,
-    Test.Tree.tree, fun call hv => treeRuns_of_loops (Gen.Counter.loops Shapes.oracle _ call hv), _,
+    Test.Tree.tree, kcall, fun call hv => treeRuns_of_loops (Gen.Counter.loops Shapes.oracle _ call hv),
     Test.Bump.valid_kmax⟩
 
-/-- **Companion of `treeRuns_of_loops`**, of `TreeRuns.ends` and of `TreeRuns.leads`: bump's run from
-the entry of the call `bump(13042098468400)`. -/
+theorem not_resources_past_nonvacuous :
+    ∃ (S : SolarTV.Sem) (ps : S.Prog) (code : ByteArray) (Valid : Call → Prop) (V : Nat → Call → Prop)
+      (iters : Call → Nat) (perIter exit : Nat) (call : Call),
+      Valid call ∧ Past V iters perIter exit call := by
+  obtain ⟨c, -, -⟩ := Gen.CounterJoin.counter_join_generated (K := 0) (by decide)
+  exact ⟨stmtSem, c, SolarTV.Milestone.X.code, Past BumpCallBounded Test.Bump.iters 1414400 3536012,
+    BumpCallBounded, Test.Bump.iters, 1414400, 3536012, _, Test.Bump.past_max [], Test.Bump.past_max []⟩
+
+theorem not_certified_past_nonvacuous :
+    ∃ (S : SolarTV.Sem) (ps : S.Prog) (code : ByteArray) (Valid : Call → Prop)
+      (Allowed Post : Call → Observable → Prop) (V : Nat → Call → Prop) (iters : Call → Nat)
+      (perIter exit : Nat) (call : Call), Valid call ∧ Past V iters perIter exit call := by
+  obtain ⟨c, -, -⟩ := Gen.CounterJoin.counter_join_generated (K := 0) (by decide)
+  exact ⟨stmtSem, c, SolarTV.Milestone.X.code, Past BumpCallBounded Test.Bump.iters 1414400 3536012,
+    fun _ _ => True, BumpPost, BumpCallBounded, Test.Bump.iters, 1414400, 3536012, _,
+    Test.Bump.past_max [], Test.Bump.past_max []⟩
+
+theorem not_fits_of_exit_nonvacuous :
+    ∃ (V : Nat → Call → Prop) (iters : Call → Nat) (pi ex : Nat) (call : Call), 2 ^ 64 ≤ ex :=
+  ⟨BumpCallBounded, Test.Bump.iters, 1414400, 2 ^ 64, kcall, Nat.le_refl _⟩
+
+theorem callGas_mono_nonvacuous : ∃ perIter exit n m : Nat, n ≤ m :=
+  ⟨1414400, 3536012, 0, 13042098468400, Nat.zero_le _⟩
+
+theorem LTree.gas_mono_nonvacuous : ∃ (w : Nat) (t t' : LTree), LTree.Le t t' :=
+  ⟨Test.Bump.perIter, .seq (.leaf 2) (.loop 0 (.leaf 2) 3),
+    .seq (.leaf 2) (.loop 13042098468400 (.leaf 2) 3), .seq (.leaf 2) (.loop (Nat.zero_le _) (.leaf 2))⟩
+
+theorem reach_trans_nonvacuous :
+    ∃ (ς : Type) (step : ς → Option (Verify.Gas.FixedFuel.Res ⊕ ς)) (j k : Nat) (x y z : ς),
+      Reach step j x y ∧ Reach step k y z :=
+  ⟨Cfg, kstep, 0, 0, kinit, kinit, kinit, .refl _, .refl _⟩
+
+theorem within_trans_nonvacuous :
+    ∃ (ς : Type) (step : ς → Option (Verify.Gas.FixedFuel.Res ⊕ ς)) (j k : Nat) (x y z : ς),
+      Within step j x y ∧ Within step k y z :=
+  ⟨Cfg, kstep, 0, 0, kinit, kinit, kinit, kwithin, kwithin⟩
+
+theorem Leads.mono_nonvacuous :
+    ∃ (ς : Type) (step : ς → Option (Verify.Gas.FixedFuel.Res ⊕ ς)) (k k' : Nat) (x : ς) (Q : ς → Prop),
+      Leads step k x Q ∧ k ≤ k' :=
+  ⟨Cfg, kstep, 0, 0, kinit, (· = kinit), .inl ⟨kinit, kwithin, rfl⟩, Nat.le_refl _⟩
+
+theorem Leads.seq_nonvacuous :
+    ∃ (ς : Type) (step : ς → Option (Verify.Gas.FixedFuel.Res ⊕ ς)) (k1 k2 : Nat) (x : ς) (Q1 Q2 : ς → Prop),
+      Leads step k1 x Q1 ∧ ∀ y, Q1 y → Leads step k2 y Q2 :=
+  ⟨Cfg, kstep, 0, 0, kinit, (· = kinit), (· = kinit), .inl ⟨kinit, kwithin, rfl⟩,
+    fun y hy => .inl ⟨y, ⟨0, Nat.le_refl _, .refl _⟩, hy⟩⟩
+
+theorem TreeRuns.leads_nonvacuous :
+    ∃ (ς : Type) (step : ς → Option (Verify.Gas.FixedFuel.Res ⊕ ς)) (t : LTree) (x : ς) (Q : ς → Prop),
+      TreeRuns step t x Q :=
+  ⟨Cfg, kstep, _, kinit, fun _ => False, treeRuns_of_loops kloops⟩
+
+theorem TreeRuns.ends_nonvacuous :
+    ∃ (ς : Type) (step : ς → Option (Verify.Gas.FixedFuel.Res ⊕ ς)) (t : LTree) (x : ς),
+      TreeRuns step t x (fun _ => False) :=
+  ⟨Cfg, kstep, _, kinit, treeRuns_of_loops kloops⟩
+
 theorem treeRuns_of_loops_nonvacuous :
-    ∃ (call : Call) (L : LoopRecord) (E B X K : Nat),
-      Loops (SolarTV.EVM.Program.block Shapes.oracle call SolarTV.Export.Counter.evm7)
-        (0, [], SolarTV.Machine.State.initial call) L E B X K :=
-  ⟨bumpCall [] 13042098468400, Gen.Counter.record, 2, 2, 3, _,
-    Gen.Counter.loops Shapes.oracle _ _ Test.Bump.valid_kmax⟩
+    ∃ (ς : Type) (step : ς → Option (Verify.Gas.FixedFuel.Res ⊕ ς)) (init : ς) (R : LoopRecord) (E B X K : Nat),
+      Loops step init R E B X K :=
+  ⟨Cfg, kstep, kinit, Gen.Counter.record, 2, 2, 3, _, kloops⟩
+
+theorem iters1_call_nonvacuous :
+    ∃ (sel a : Nat) (σ : List (Nat × Nat)), sel < 2 ^ 32 ∧ a < 2 ^ 256 :=
+  ⟨2987308228, 13042098468400, [], by decide, by decide⟩
+
+theorem own1_nonvacuous : ∃ (sel K : Nat) (call : Call), sel < 2 ^ 32 ∧ Tier1 sel K call :=
+  ⟨2987308228, 13042098468400, _, by decide, [], _, by decide, Nat.le_refl _, rfl⟩
+
+theorem le1_nonvacuous : ∃ (sel K : Nat) (call : Call), sel < 2 ^ 32 ∧ Tier1 sel K call :=
+  own1_nonvacuous
 
 end Verify.Gas.Loop
 
-/-! The axioms of every companion and control above. -/
+namespace Verify.Gas.Loop.Test.Bump
+
+/-- **Companion of `bump_not_certified_past`**: the checked contract and, as its valid calls, the calls
+past the fit, of which `bump(2 ^ 256 - 1)` is one. -/
+theorem bump_not_certified_past_nonvacuous :
+    ∃ (c : SolidCore.Solidity.TypeCheck.CheckedContract) (Valid : Call → Prop),
+      Valid (bumpCall [] (2 ^ 256 - 1)) := by
+  obtain ⟨c, -, -⟩ := Gen.CounterJoin.counter_join_generated (K := 0) (by decide)
+  exact ⟨c, Loop.Past BumpCallBounded iters perIter exit, past_max []⟩
+
+theorem fits_call_nonvacuous : ∃ a : Nat, a < 2 ^ 256 ∧ Loop.callGas perIter exit a < 2 ^ 64 :=
+  ⟨13042098468400, by decide, gas_kmax_lit⟩
+
+theorem iters_bumpCall_nonvacuous : ∃ (σ : List (Nat × Nat)) (a : Nat), a < 2 ^ 256 :=
+  ⟨[], 13042098468400, by decide⟩
+
+theorem own_nonvacuous : ∃ (K : Nat) (call : Call), BumpCallBounded K call :=
+  ⟨13042098468400, _, [], _, Nat.le_refl _, by decide, rfl⟩
+
+theorem le_nonvacuous : ∃ (K : Nat) (call : Call), BumpCallBounded K call := own_nonvacuous
+
+theorem tier_le_nonvacuous : ∃ K : Nat, Loop.callGas perIter exit K < 2 ^ 64 :=
+  ⟨13042098468400, gas_kmax_lit⟩
+
+end Verify.Gas.Loop.Test.Bump
+
+theorem Verify.Gas.Loop.Test.BumpFinal.certified_congr_nonvacuous :
+    ∃ (S : SolarTV.Sem) (p : S.Prog) (code : ByteArray) (V V' : Call → Prop)
+      (A P : Call → Observable → Prop) (G : Call → Nat),
+      (∀ call, V' call → V call) ∧ (∀ call, V call → V' call) ∧ Shapes.Certified S p code V A P G := by
+  obtain ⟨c, -, h⟩ := Test.Bump.bump_per_call
+  exact ⟨stmtSem, c, SolarTV.Milestone.X.code, _, _, _, _, _, fun _ h => h, fun _ h => h, h⟩
+
+theorem Verify.Gas.Loop.Test.BumpGen.covers_nonvacuous :
+    ∃ (σ : List (Nat × Nat)) (a : Nat), a < 2 ^ 256 ∧ Verify.Gas.Loop.callGas 1414400 3536012 a < 2 ^ 64 :=
+  ⟨[], 13042098468400, by decide, Bump.gas_kmax_lit⟩
+
+theorem Verify.Gas.Loop.Test.BumpGen.iters_eq_nonvacuous :
+    ∃ (σ : List (Nat × Nat)) (a : Nat), a < 2 ^ 256 :=
+  ⟨[], 13042098468400, by decide⟩
+
+theorem Verify.Gas.Loop.Test.Tree.fit_nested_nonvacuous :
+    ∃ (c : SolidCore.Refinement.Solar.Assemble.Cert) (E K Kmax a K' Kmax' b x' X : Nat),
+      K ≤ Kmax ∧ K' ≤ Kmax' ∧
+      (LTree.seq (.leaf E) (.loop Kmax (.seq (.leaf a) (.loop Kmax' (.leaf b) x')) X)).gas
+        (Verify.Gas.Loop.blockCost c) + EthLib.Execution.Evm.memoryGasCost c.top < 2 ^ 64 :=
+  ⟨Gen.Counter.cert, 2, 0, 0, 0, 0, 0, 2, 3, 3, Nat.le_refl _, Nat.le_refl _, by decide +kernel⟩
+
+/-! ## The checks: every companion against its theorem, and mutants the checker refuses -/
+
+#check_nonvacuous Verify.Gas.FixedFuel.Gen.CounterJoin.counter_join_generated
+  Verify.Gas.FixedFuel.Gen.CounterJoin.counter_join_generated_nonvacuous
+#check_nonvacuous Verify.Gas.FixedFuel.Gen.Counter.resources_evmir
+  Verify.Gas.FixedFuel.Gen.Counter.resources_evmir_nonvacuous
+
+namespace Verify.Gas.Loop.Test.Mutant
+
+/-- `fits_iff`'s companion with its second hypothesis (`exit < 2 ^ 64`) dropped. -/
+theorem fits_iff_dropped : ∃ perIter exit n : Nat, 0 < perIter ∧ callGas perIter exit n < 2 ^ 64 :=
+  ⟨1414400, 3536012, 13042098468400, by decide, Test.Bump.gas_kmax_lit⟩
+
+/-- `fits_iff`'s companion with its two hypotheses swapped. -/
+theorem fits_iff_swapped : ∃ perIter exit n : Nat, exit < 2 ^ 64 ∧ 0 < perIter :=
+  ⟨1414400, 3536012, 0, by decide, by decide⟩
+
+/-- `not_resources_past`'s companion with its first binders (`S ps code`) dropped, as it was before. -/
+theorem not_resources_past_unbound :
+    ∃ (Valid : Call → Prop) (V : Nat → Call → Prop) (iters : Call → Nat) (perIter exit : Nat)
+      (call : Call), Valid call ∧ Past V iters perIter exit call :=
+  ⟨Past BumpCallBounded Test.Bump.iters 1414400 3536012, BumpCallBounded, Test.Bump.iters, 1414400,
+    3536012, _, Test.Bump.past_max [], Test.Bump.past_max []⟩
+
+end Verify.Gas.Loop.Test.Mutant
+
+/-- error: Verify.Gas.Loop.Test.Mutant.fits_iff_dropped does not state the hypotheses of Verify.Gas.Loop.fits_iff: hypothesis 2 (exit < 2 ^ 64) is not the companion's next conjunct -/
+#guard_msgs in
+#check_nonvacuous Verify.Gas.Loop.fits_iff Verify.Gas.Loop.Test.Mutant.fits_iff_dropped
+
+/-- error: Verify.Gas.Loop.Test.Mutant.fits_iff_swapped does not state the hypotheses of Verify.Gas.Loop.fits_iff: hypothesis 1 (0 < perIter) is not the companion's next conjunct -/
+#guard_msgs in
+#check_nonvacuous Verify.Gas.Loop.fits_iff Verify.Gas.Loop.Test.Mutant.fits_iff_swapped
+
+/-- error: Verify.Gas.Loop.Test.Mutant.not_resources_past_unbound does not state the hypotheses of Verify.Gas.Loop.not_resources_past: binder S: the companion binds Call → Prop, not Sem -/
+#guard_msgs in
+#check_nonvacuous Verify.Gas.Loop.not_resources_past Verify.Gas.Loop.Test.Mutant.not_resources_past_unbound
+
+/-! The axioms of every theorem of this module. -/
 
 /-- info: 'Verify.Gas.Loop.not_fits_of_exit' depends on axioms: [propext, Quot.sound] -/
 #guard_msgs (whitespace := lax) in
@@ -339,6 +506,18 @@ end Verify.Gas.Loop
 /-- info: 'Verify.Gas.Loop.tier1_fits' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs (whitespace := lax) in
 #print axioms Verify.Gas.Loop.tier1_fits
+
+/-- info: 'Verify.Gas.Loop.Test.Bump.gas_kmax_lit' depends on axioms: [propext] -/
+#guard_msgs (whitespace := lax) in
+#print axioms Verify.Gas.Loop.Test.Bump.gas_kmax_lit
+
+/-- info: 'Verify.Gas.Loop.Test.Bump.gas_zero_lit' depends on axioms: [propext] -/
+#guard_msgs (whitespace := lax) in
+#print axioms Verify.Gas.Loop.Test.Bump.gas_zero_lit
+
+/-- info: 'Verify.Gas.Loop.Test.Bump.fits_call' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms Verify.Gas.Loop.Test.Bump.fits_call
 
 /-- info: 'Verify.Gas.Loop.Test.Bump.fits_zero' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs (whitespace := lax) in
@@ -351,6 +530,10 @@ end Verify.Gas.Loop
 /-- info: 'Verify.Gas.Loop.Test.Bump.gas_kmax' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs (whitespace := lax) in
 #print axioms Verify.Gas.Loop.Test.Bump.gas_kmax
+
+/-- info: 'Verify.Gas.Loop.Test.Bump.valid_kmax' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms Verify.Gas.Loop.Test.Bump.valid_kmax
 
 /-- info: 'Verify.Gas.Loop.Test.Bump.bump_per_call_nonvacuous' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs (whitespace := lax) in
@@ -384,6 +567,10 @@ end Verify.Gas.Loop
 #guard_msgs (whitespace := lax) in
 #print axioms Verify.Gas.Loop.Test.BumpFinal.single_nonvacuous
 
+/-- info: 'Verify.Gas.Loop.Test.BumpFinal.expected_witness' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms Verify.Gas.Loop.Test.BumpFinal.expected_witness
+
 /-- info: 'Verify.Gas.Loop.Test.BumpFinal.expected_certified_nonvacuous' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs (whitespace := lax) in
 #print axioms Verify.Gas.Loop.Test.BumpFinal.expected_certified_nonvacuous
@@ -400,10 +587,6 @@ end Verify.Gas.Loop
 #guard_msgs (whitespace := lax) in
 #print axioms Verify.Gas.Loop.fits_iff_nonvacuous
 
-/-- info: 'Verify.Gas.Loop.total_per_call_nonvacuous' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs (whitespace := lax) in
-#print axioms Verify.Gas.Loop.total_per_call_nonvacuous
-
 /-- info: 'Verify.Gas.Loop.resources_per_call_nonvacuous' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs (whitespace := lax) in
 #print axioms Verify.Gas.Loop.resources_per_call_nonvacuous
@@ -415,14 +598,6 @@ end Verify.Gas.Loop
 /-- info: 'Verify.Gas.Loop.equiv_past_nonvacuous' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs (whitespace := lax) in
 #print axioms Verify.Gas.Loop.equiv_past_nonvacuous
-
-/-- info: 'Verify.Gas.Loop.not_resources_past_nonvacuous' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs (whitespace := lax) in
-#print axioms Verify.Gas.Loop.not_resources_past_nonvacuous
-
-/-- info: 'Verify.Gas.Loop.not_certified_past_nonvacuous' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs (whitespace := lax) in
-#print axioms Verify.Gas.Loop.not_certified_past_nonvacuous
 
 /-- info: 'Verify.Gas.Loop.exists_per_call_of_join_nonvacuous' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs (whitespace := lax) in
@@ -440,10 +615,6 @@ end Verify.Gas.Loop
 #guard_msgs (whitespace := lax) in
 #print axioms Verify.Gas.Loop.tier1_fits_nonvacuous
 
-/-- info: 'Verify.Gas.Loop.not_fits_of_exit_nonvacuous' depends on axioms: [propext] -/
-#guard_msgs (whitespace := lax) in
-#print axioms Verify.Gas.Loop.not_fits_of_exit_nonvacuous
-
 /-- info: 'Verify.Gas.Loop.fit_of_le_nonvacuous' depends on axioms: [propext, Quot.sound] -/
 #guard_msgs (whitespace := lax) in
 #print axioms Verify.Gas.Loop.fit_of_le_nonvacuous
@@ -452,10 +623,207 @@ end Verify.Gas.Loop
 #guard_msgs (whitespace := lax) in
 #print axioms Verify.Gas.Loop.resources_of_tree_nonvacuous
 
+/-- info: 'Verify.Gas.Loop.kloops' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms Verify.Gas.Loop.kloops
+
+/-- info: 'Verify.Gas.Loop.kwithin' depends on axioms: [propext, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms Verify.Gas.Loop.kwithin
+
+/-- info: 'Verify.Gas.Loop.total_per_call_nonvacuous' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms Verify.Gas.Loop.total_per_call_nonvacuous
+
 /-- info: 'Verify.Gas.Loop.total_of_tree_nonvacuous' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs (whitespace := lax) in
 #print axioms Verify.Gas.Loop.total_of_tree_nonvacuous
 
+/-- info: 'Verify.Gas.Loop.not_resources_past_nonvacuous' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms Verify.Gas.Loop.not_resources_past_nonvacuous
+
+/-- info: 'Verify.Gas.Loop.not_certified_past_nonvacuous' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms Verify.Gas.Loop.not_certified_past_nonvacuous
+
+/-- info: 'Verify.Gas.Loop.not_fits_of_exit_nonvacuous' depends on axioms: [propext, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms Verify.Gas.Loop.not_fits_of_exit_nonvacuous
+
+/-- info: 'Verify.Gas.Loop.callGas_mono_nonvacuous' does not depend on any axioms -/
+#guard_msgs (whitespace := lax) in
+#print axioms Verify.Gas.Loop.callGas_mono_nonvacuous
+
+/-- info: 'Verify.Gas.Loop.LTree.gas_mono_nonvacuous' does not depend on any axioms -/
+#guard_msgs (whitespace := lax) in
+#print axioms Verify.Gas.Loop.LTree.gas_mono_nonvacuous
+
+/-- info: 'Verify.Gas.Loop.reach_trans_nonvacuous' depends on axioms: [propext, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms Verify.Gas.Loop.reach_trans_nonvacuous
+
+/-- info: 'Verify.Gas.Loop.within_trans_nonvacuous' depends on axioms: [propext, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms Verify.Gas.Loop.within_trans_nonvacuous
+
+/-- info: 'Verify.Gas.Loop.Leads.mono_nonvacuous' depends on axioms: [propext, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms Verify.Gas.Loop.Leads.mono_nonvacuous
+
+/-- info: 'Verify.Gas.Loop.Leads.seq_nonvacuous' depends on axioms: [propext, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms Verify.Gas.Loop.Leads.seq_nonvacuous
+
+/-- info: 'Verify.Gas.Loop.TreeRuns.leads_nonvacuous' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms Verify.Gas.Loop.TreeRuns.leads_nonvacuous
+
+/-- info: 'Verify.Gas.Loop.TreeRuns.ends_nonvacuous' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms Verify.Gas.Loop.TreeRuns.ends_nonvacuous
+
 /-- info: 'Verify.Gas.Loop.treeRuns_of_loops_nonvacuous' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs (whitespace := lax) in
 #print axioms Verify.Gas.Loop.treeRuns_of_loops_nonvacuous
+
+/-- info: 'Verify.Gas.Loop.iters1_call_nonvacuous' depends on axioms: [propext] -/
+#guard_msgs (whitespace := lax) in
+#print axioms Verify.Gas.Loop.iters1_call_nonvacuous
+
+/-- info: 'Verify.Gas.Loop.own1_nonvacuous' depends on axioms: [propext] -/
+#guard_msgs (whitespace := lax) in
+#print axioms Verify.Gas.Loop.own1_nonvacuous
+
+/-- info: 'Verify.Gas.Loop.le1_nonvacuous' depends on axioms: [propext] -/
+#guard_msgs (whitespace := lax) in
+#print axioms Verify.Gas.Loop.le1_nonvacuous
+
+/-- info: 'Verify.Gas.Loop.Test.Bump.bump_not_certified_past_nonvacuous' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms Verify.Gas.Loop.Test.Bump.bump_not_certified_past_nonvacuous
+
+/-- info: 'Verify.Gas.Loop.Test.Bump.fits_call_nonvacuous' depends on axioms: [propext] -/
+#guard_msgs (whitespace := lax) in
+#print axioms Verify.Gas.Loop.Test.Bump.fits_call_nonvacuous
+
+/-- info: 'Verify.Gas.Loop.Test.Bump.iters_bumpCall_nonvacuous' depends on axioms: [propext] -/
+#guard_msgs (whitespace := lax) in
+#print axioms Verify.Gas.Loop.Test.Bump.iters_bumpCall_nonvacuous
+
+/-- info: 'Verify.Gas.Loop.Test.Bump.own_nonvacuous' depends on axioms: [propext] -/
+#guard_msgs (whitespace := lax) in
+#print axioms Verify.Gas.Loop.Test.Bump.own_nonvacuous
+
+/-- info: 'Verify.Gas.Loop.Test.Bump.le_nonvacuous' depends on axioms: [propext] -/
+#guard_msgs (whitespace := lax) in
+#print axioms Verify.Gas.Loop.Test.Bump.le_nonvacuous
+
+/-- info: 'Verify.Gas.Loop.Test.Bump.tier_le_nonvacuous' depends on axioms: [propext] -/
+#guard_msgs (whitespace := lax) in
+#print axioms Verify.Gas.Loop.Test.Bump.tier_le_nonvacuous
+
+/-- info: 'Verify.Gas.Loop.Test.BumpFinal.certified_congr_nonvacuous' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms Verify.Gas.Loop.Test.BumpFinal.certified_congr_nonvacuous
+
+/-- info: 'Verify.Gas.Loop.Test.BumpGen.covers_nonvacuous' depends on axioms: [propext] -/
+#guard_msgs (whitespace := lax) in
+#print axioms Verify.Gas.Loop.Test.BumpGen.covers_nonvacuous
+
+/-- info: 'Verify.Gas.Loop.Test.BumpGen.iters_eq_nonvacuous' depends on axioms: [propext] -/
+#guard_msgs (whitespace := lax) in
+#print axioms Verify.Gas.Loop.Test.BumpGen.iters_eq_nonvacuous
+
+/-- info: 'Verify.Gas.Loop.Test.Tree.fit_nested_nonvacuous' depends on axioms: [propext] -/
+#guard_msgs (whitespace := lax) in
+#print axioms Verify.Gas.Loop.Test.Tree.fit_nested_nonvacuous
+
+/-- info: 'Verify.Gas.Loop.Test.Mutant.fits_iff_dropped' depends on axioms: [propext] -/
+#guard_msgs (whitespace := lax) in
+#print axioms Verify.Gas.Loop.Test.Mutant.fits_iff_dropped
+
+/-- info: 'Verify.Gas.Loop.Test.Mutant.fits_iff_swapped' depends on axioms: [propext] -/
+#guard_msgs (whitespace := lax) in
+#print axioms Verify.Gas.Loop.Test.Mutant.fits_iff_swapped
+
+/-- info: 'Verify.Gas.Loop.Test.Mutant.not_resources_past_unbound' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms Verify.Gas.Loop.Test.Mutant.not_resources_past_unbound
+
+/-- info: Verify.Gas.Loop.LTree.gas_eq | no hypotheses | -
+Verify.Gas.Loop.LTree.gas_mono | 1 hypotheses | Verify.Gas.Loop.LTree.gas_mono_nonvacuous: matched
+Verify.Gas.Loop.Leads.mono | 2 hypotheses | Verify.Gas.Loop.Leads.mono_nonvacuous: matched
+Verify.Gas.Loop.Leads.seq | 2 hypotheses | Verify.Gas.Loop.Leads.seq_nonvacuous: matched
+Verify.Gas.Loop.Test.Bump.bump_not_certified_past | 1 hypotheses | Verify.Gas.Loop.Test.Bump.bump_not_certified_past_nonvacuous: matched
+Verify.Gas.Loop.Test.Bump.bump_past | 1 hypotheses | Verify.Gas.Loop.Test.Bump.bump_past_nonvacuous: matched
+Verify.Gas.Loop.Test.Bump.bump_per_call | no hypotheses | -
+Verify.Gas.Loop.Test.Bump.bump_per_call_exit_unsat | no hypotheses | -
+Verify.Gas.Loop.Test.Bump.exit_eq | no hypotheses | -
+Verify.Gas.Loop.Test.Bump.fits_call | 2 hypotheses | Verify.Gas.Loop.Test.Bump.fits_call_nonvacuous: matched
+Verify.Gas.Loop.Test.Bump.fits_kmax | no hypotheses | -
+Verify.Gas.Loop.Test.Bump.fits_max | no hypotheses | -
+Verify.Gas.Loop.Test.Bump.fits_zero | no hypotheses | -
+Verify.Gas.Loop.Test.Bump.gas_kmax | no hypotheses | -
+Verify.Gas.Loop.Test.Bump.gas_kmax_lit | no hypotheses | -
+Verify.Gas.Loop.Test.Bump.gas_zero_lit | no hypotheses | -
+Verify.Gas.Loop.Test.Bump.iters_bumpCall | 1 hypotheses | Verify.Gas.Loop.Test.Bump.iters_bumpCall_nonvacuous: matched
+Verify.Gas.Loop.Test.Bump.le | 1 hypotheses | Verify.Gas.Loop.Test.Bump.le_nonvacuous: matched
+Verify.Gas.Loop.Test.Bump.not_fits_succ | no hypotheses | -
+Verify.Gas.Loop.Test.Bump.own | 1 hypotheses | Verify.Gas.Loop.Test.Bump.own_nonvacuous: matched
+Verify.Gas.Loop.Test.Bump.past_max | no hypotheses | -
+Verify.Gas.Loop.Test.Bump.per_iter | no hypotheses | -
+Verify.Gas.Loop.Test.Bump.resources_evmir_per_call | no hypotheses | -
+Verify.Gas.Loop.Test.Bump.tier_le | 1 hypotheses | Verify.Gas.Loop.Test.Bump.tier_le_nonvacuous: matched
+Verify.Gas.Loop.Test.Bump.valid_kmax | no hypotheses | -
+Verify.Gas.Loop.Test.BumpFinal.certified_congr | 3 hypotheses | Verify.Gas.Loop.Test.BumpFinal.certified_congr_nonvacuous: matched
+Verify.Gas.Loop.Test.BumpFinal.expected_certified | no hypotheses | -
+Verify.Gas.Loop.Test.BumpFinal.expected_part | no hypotheses | -
+Verify.Gas.Loop.Test.BumpFinal.expected_witness | no hypotheses | -
+Verify.Gas.Loop.Test.BumpFinal.single | no hypotheses | -
+Verify.Gas.Loop.Test.BumpGen.covers | 2 hypotheses | Verify.Gas.Loop.Test.BumpGen.covers_nonvacuous: matched
+Verify.Gas.Loop.Test.BumpGen.exit_eq | no hypotheses | -
+Verify.Gas.Loop.Test.BumpGen.iters_eq | 1 hypotheses | Verify.Gas.Loop.Test.BumpGen.iters_eq_nonvacuous: matched
+Verify.Gas.Loop.Test.BumpGen.per_iter | no hypotheses | -
+Verify.Gas.Loop.Test.BumpGen.resources | no hypotheses | -
+Verify.Gas.Loop.Test.Mutant.fits_iff_dropped | no hypotheses | -
+Verify.Gas.Loop.Test.Mutant.fits_iff_swapped | no hypotheses | -
+Verify.Gas.Loop.Test.Mutant.not_resources_past_unbound | no hypotheses | -
+Verify.Gas.Loop.Test.Tree.fit_nested | 3 hypotheses | Verify.Gas.Loop.Test.Tree.fit_nested_nonvacuous: matched
+Verify.Gas.Loop.Test.Tree.gas_nested | no hypotheses | -
+Verify.Gas.Loop.Test.Tree.gas_seq | no hypotheses | -
+Verify.Gas.Loop.Test.Tree.resources_tree | no hypotheses | -
+Verify.Gas.Loop.Test.Tree.tree_gas | no hypotheses | -
+Verify.Gas.Loop.TreeRuns.ends | 1 hypotheses | Verify.Gas.Loop.TreeRuns.ends_nonvacuous: matched
+Verify.Gas.Loop.TreeRuns.leads | 1 hypotheses | Verify.Gas.Loop.TreeRuns.leads_nonvacuous: matched
+Verify.Gas.Loop.callGas_mono | 1 hypotheses | Verify.Gas.Loop.callGas_mono_nonvacuous: matched
+Verify.Gas.Loop.callGas_succ | no hypotheses | -
+Verify.Gas.Loop.certified_per_call | 4 hypotheses | Verify.Gas.Loop.certified_per_call_nonvacuous: matched
+Verify.Gas.Loop.equiv_past | 2 hypotheses | Verify.Gas.Loop.equiv_past_nonvacuous: matched
+Verify.Gas.Loop.exists_per_call_of_join | 6 hypotheses | Verify.Gas.Loop.exists_per_call_of_join_nonvacuous: matched
+Verify.Gas.Loop.fit_of_le | 2 hypotheses | Verify.Gas.Loop.fit_of_le_nonvacuous: matched
+Verify.Gas.Loop.fits_iff | 2 hypotheses | Verify.Gas.Loop.fits_iff_nonvacuous: matched
+Verify.Gas.Loop.fuel_single | no hypotheses | -
+Verify.Gas.Loop.gasBoundL_iters | no hypotheses | -
+Verify.Gas.Loop.gasBoundL_single | no hypotheses | -
+Verify.Gas.Loop.gasBoundL_tree | no hypotheses | -
+Verify.Gas.Loop.iters1_call | 2 hypotheses | Verify.Gas.Loop.iters1_call_nonvacuous: matched
+Verify.Gas.Loop.kloops | no hypotheses | -
+Verify.Gas.Loop.kwithin | no hypotheses | -
+Verify.Gas.Loop.le1 | 2 hypotheses | Verify.Gas.Loop.le1_nonvacuous: matched
+Verify.Gas.Loop.le_kmax | 4 hypotheses | Verify.Gas.Loop.le_kmax_nonvacuous: matched
+Verify.Gas.Loop.nonvac_per_call_of_join | 4 hypotheses | Verify.Gas.Loop.nonvac_per_call_of_join_nonvacuous: matched
+Verify.Gas.Loop.not_certified_past | 2 hypotheses | Verify.Gas.Loop.not_certified_past_nonvacuous: matched
+Verify.Gas.Loop.not_fits_of_exit | 1 hypotheses | Verify.Gas.Loop.not_fits_of_exit_nonvacuous: matched
+Verify.Gas.Loop.not_resources_past | 2 hypotheses | Verify.Gas.Loop.not_resources_past_nonvacuous: matched
+Verify.Gas.Loop.own1 | 2 hypotheses | Verify.Gas.Loop.own1_nonvacuous: matched
+Verify.Gas.Loop.reach_trans | 2 hypotheses | Verify.Gas.Loop.reach_trans_nonvacuous: matched
+Verify.Gas.Loop.resources_of_tree | 7 hypotheses | Verify.Gas.Loop.resources_of_tree_nonvacuous: matched
+Verify.Gas.Loop.resources_per_call | 7 hypotheses | Verify.Gas.Loop.resources_per_call_nonvacuous: matched
+Verify.Gas.Loop.tier1_fits | 3 hypotheses | Verify.Gas.Loop.tier1_fits_nonvacuous: matched
+Verify.Gas.Loop.total_of_tree | 2 hypotheses | Verify.Gas.Loop.total_of_tree_nonvacuous: matched
+Verify.Gas.Loop.total_per_call | 2 hypotheses | Verify.Gas.Loop.total_per_call_nonvacuous: matched
+Verify.Gas.Loop.treeRuns_of_loops | 1 hypotheses | Verify.Gas.Loop.treeRuns_of_loops_nonvacuous: matched
+Verify.Gas.Loop.within_trans | 2 hypotheses | Verify.Gas.Loop.within_trans_nonvacuous: matched -/
+#guard_msgs (whitespace := lax) in
+#audit_nonvacuous
