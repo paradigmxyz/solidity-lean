@@ -10,6 +10,8 @@ import json, pathlib, subprocess, sys
 
 W4 = "Verify/Gas/Path/W4.lean"
 BUDGET = "Verify/Gas/Path/Budget.lean"
+W4PUB = "Verify/Gas/Path/W4Published.lean"
+W4VALUE = "Verify/Gas/Path/W4Value.lean"
 
 CONTROLS = [
     # (name, file, old, new, expect_refused, why)
@@ -51,6 +53,24 @@ CONTROLS = [
      "theorem required_ne_charged (o : U256) : required o o ≠ charged o o := by",
      "theorem required_ne_charged (o : U256) : required o o = charged o o := by",
      True, "required claimed equal to charged on the no-op rewrite"),
+    ("positive-w4published", W4PUB, None, None, False, "the module as committed"),
+    ("positive-w4value", W4VALUE, None, None, False, "the module as committed"),
+    ("compiled-one-below", W4PUB,
+     "theorem compiled_exact : ∃ c, Lowering.contract? = .ok c ∧ Compiled S c Shape.code Valid G := by",
+     "theorem compiled_exact : ∃ c, Lowering.contract? = .ok c ∧\n    Compiled S c Shape.code Valid (fun call => G call - 1) := by",
+     True, "the published w4's Compiled claimed at G - 1"),
+    ("resources-one-below", W4PUB,
+     "theorem resources_exact : ∃ c, Lowering.contract? = .ok c ∧ Resources S c Shape.code Valid G := by",
+     "theorem resources_exact : ∃ c, Lowering.contract? = .ok c ∧\n    Resources S c Shape.code Valid (fun call => G call - 1) := by",
+     True, "the published w4's Resources claimed at G - 1"),
+    ("refutation-at-G", W4PUB,
+     "    ¬ Resources S c Shape.code Valid (fun call => G call - 1) := by",
+     "    ¬ Resources S c Shape.code Valid G := by",
+     True, "Resources claimed to fail at G itself"),
+    ("value-path-19", W4VALUE,
+     "def valueRequired : Nat := 20",
+     "def valueRequired : Nat := 19",
+     True, "the value path's required gas one less"),
     ("iff-claimed", BUDGET,
      "theorem not_outOfGas_iff_below_required (frame : EthFrame) : ¬ OutOfGasIffBelowRequired := by",
      "theorem not_outOfGas_iff_below_required (frame : EthFrame) : OutOfGasIffBelowRequired := by",
