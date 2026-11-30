@@ -2,27 +2,41 @@
 
     python3 summarize.py OUT.json JUNIT.xml... [--expect CASES_FILE...]
 
-Writes the counts as JSON to OUT.json and as a Markdown table to stdout (and to
+Writes the Summary to OUT.json and its counts as a Markdown table to stdout (and to
 $GITHUB_STEP_SUMMARY when set). Exits 1 when a case failed or errored, was skipped, passed
 while listed out of scope, or when the reports do not hold exactly the cases of the cases files.
 """
 
-import json
 import os
 import sys
-import xml.etree.ElementTree as ET
-from collections import Counter, defaultdict
+from collections import Counter
+from dataclasses import dataclass
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from conformance_schema import (  # noqa: E402
+    CaseRow,
+    Count,
+    Failure,
+    Summary,
+    dump_json,
+    load_jsonl,
+    read_junit,
+)
 
-def outcome(case: ET.Element) -> str:
-    for child in case:
-        if child.tag in ("failure", "error"):
-            # A strict xfail that passed is reported as a failure: [XPASS(strict)].
-            return "failed"
-        if child.tag == "skipped":
-            return "out_of_scope" if child.get("type") == "pytest.xfail" else "skipped"
-    return "passed"
+
+@dataclass
+class Tally:
+    passed: int = 0
+    failed: int = 0
+    out_of_scope: int = 0
+    skipped: int = 0
+
+
+def kind_of(result: str, message: str) -> str:
+    if result == "failure":
+        return "assertion" if message.startswith("AssertionError") else "exception"
+    return {"error": "error", "skipped": "skipped"}.get(result, result)
 
 
 def main() -> int:
@@ -35,52 +49,59 @@ def main() -> int:
     if not reports:
         print("usage: summarize.py OUT.json JUNIT.xml... [--expect CASES...]", file=sys.stderr)
         return 1
-    counts: dict[tuple[str, str], Counter] = defaultdict(Counter)
-    failures, seen = [], Counter()
+    tallies: dict[tuple[str, str], Tally] = {}
+    failures: list[Failure] = []
+    accounting: list[str] = []
+    seen: Counter = Counter()
     for report in reports:
-        for case in ET.parse(report).getroot().iter("testcase"):
-            props = {p.get("name"): p.get("value") for p in case.iter("property")}
-            name = case.get("name", "")
-            if "fork" not in props:
-                # The module's own checks, such as the out-of-scope entries.
-                result = outcome(case)
-                if result != "passed":
-                    failures.append(f"{name}: {result}")
+        for case in read_junit(report):
+            if case.case_id is None:
+                if case.result != "passed":
+                    failures.append(Failure(case.name, "", "", "module", case.message[:500]))
                 continue
-            result = outcome(case)
-            counts[(props["fork"], props["format"])][result] += 1
-            seen[name.split("[", 1)[1][:-1] if "[" in name else name] += 1
-            if result in ("failed", "skipped"):
-                failures.append(f"{props['fork']} {props['format']} {name}: {result}")
-    wanted = Counter()
-    for path in expect:
-        for line in Path(path).read_text().splitlines():
-            if line.strip():
-                wanted[json.loads(line)["id"]] += 1
+            tally = tallies.setdefault((case.fork, case.format), Tally())
+            seen[case.case_id] += 1
+            if case.result == "passed":
+                tally.passed += 1
+            elif case.result == "xfail":
+                tally.out_of_scope += 1
+            else:
+                if case.result == "skipped":
+                    tally.skipped += 1
+                else:
+                    tally.failed += 1
+                failures.append(Failure(case.case_id, case.fork, case.format,
+                                        kind_of(case.result, case.message), case.message[:500]))
+    wanted: Counter = Counter(row.id for path in expect for row in load_jsonl(CaseRow, path))
     if expect and seen != wanted:
         missing = sorted((wanted - seen).keys())[:5]
         extra = sorted((seen - wanted).keys())[:5]
-        failures.append(f"reports hold {sum(seen.values())} cases, the cases files "
-                        f"{sum(wanted.values())}: missing {missing}, extra {extra}")
-    table = ["| fork | format | cases | passed | failed | out of scope | skipped |",
+        accounting.append(f"reports hold {sum(seen.values())} cases, the cases files "
+                          f"{sum(wanted.values())}: missing {missing}, extra {extra}")
+    if not tallies:
+        accounting.append("the reports hold no case")
+    counts = [Count(fork, fmt, t.passed + t.failed + t.out_of_scope + t.skipped, t.passed,
+                    t.failed, t.out_of_scope, t.skipped) for (fork, fmt), t in sorted(tallies.items())]
+    summary = Summary(counts, failures, accounting)
+    Path(args[0]).write_text(dump_json(summary))
+    print(render(summary))
+    if path := os.environ.get("GITHUB_STEP_SUMMARY"):
+        with open(path, "a") as out:
+            out.write(render(summary))
+    return 1 if failures or accounting else 0
+
+
+def render(summary: Summary) -> str:
+    lines = ["| fork | format | cases | passed | failed | out of scope | skipped |",
              "|---|---|---:|---:|---:|---:|---:|"]
-    data = {}
-    for (fork, fmt), c in sorted(counts.items()):
-        total = sum(c.values())
-        data[f"{fork} {fmt}"] = {"cases": total, **c}
-        table.append(f"| {fork} | {fmt} | {total} | {c['passed']} | {c['failed']} | "
-                     f"{c['out_of_scope']} | {c['skipped']} |")
-    if not counts:
-        failures.append("the reports hold no case")
-    Path(args[0]).write_text(json.dumps({"counts": data, "failures": failures}, indent=1) + "\n")
-    text = "\n".join(table) + "\n"
-    if failures:
-        text += f"\n{len(failures)} failing:\n" + "\n".join(f"- {f}" for f in failures[:200]) + "\n"
-    print(text)
-    if summary := os.environ.get("GITHUB_STEP_SUMMARY"):
-        with open(summary, "a") as out:
-            out.write(text)
-    return 1 if failures else 0
+    lines += [f"| {c.fork} | {c.format} | {c.cases} | {c.passed} | {c.failed} | "
+              f"{c.out_of_scope} | {c.skipped} |" for c in summary.counts]
+    text = "\n".join(lines) + "\n"
+    problems = summary.accounting + [f"{f.fork} {f.format} {f.id}: {f.kind}"
+                                     for f in summary.failures]
+    if problems:
+        text += f"\n{len(problems)} failing:\n" + "\n".join(f"- {p}" for p in problems[:200]) + "\n"
+    return text
 
 
 if __name__ == "__main__":

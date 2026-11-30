@@ -32,9 +32,23 @@ expect() {
   fi
 }
 
-head -1 "$cases" > "$tmp/one.jsonl"
-one=$("$py" -c 'import json,sys; print(json.loads(open(sys.argv[1]).readline())["id"])' "$tmp/one.jsonl")
-fork=$("$py" -c 'import json,sys; print(json.loads(open(sys.argv[1]).readline())["fork"])' "$tmp/one.jsonl")
+# rows CASES OUT [FORMAT]: write the first case of CASES to OUT, with its format replaced if given,
+# and print its id and fork.
+rows() {
+  "$py" -I - "$here" "$@" <<'EOF'
+import sys
+from dataclasses import replace
+sys.path.insert(0, sys.argv[1])
+from conformance_schema import CaseRow, dump_jsonl, load_jsonl
+row = load_jsonl(CaseRow, sys.argv[2])[0]
+if len(sys.argv) > 4:
+    row = replace(row, format=sys.argv[4])
+open(sys.argv[3], "w").write(dump_jsonl([row]))
+print(row.id)
+print(row.fork)
+EOF
+}
+{ read -r one; read -r fork; } < <(rows "$cases" "$tmp/one.jsonl")
 
 # The baseline: the case passes, so each refusal below is the setup's doing.
 if ! run baseline "$here" "$tmp/one.jsonl" ETHLIB_ARCHIVES="$ETHLIB_ARCHIVES"; then
@@ -44,7 +58,7 @@ fi
 expect no-archives "set ETHLIB_ARCHIVES" run no-archives "$here" "$tmp/one.jsonl" ETHLIB_ARCHIVES=
 : > "$tmp/empty.jsonl"
 expect no-cases "selects no case" run no-cases "$here" "$tmp/empty.jsonl" ETHLIB_ARCHIVES="$ETHLIB_ARCHIVES"
-sed 's/"format": "state_test"/"format": "blockchain_test_sync"/' "$tmp/one.jsonl" > "$tmp/sync.jsonl"
+rows "$cases" "$tmp/sync.jsonl" blockchain_test_sync > /dev/null
 expect no-runner "has no runner" run no-runner "$here" "$tmp/sync.jsonl" ETHLIB_ARCHIVES="$ETHLIB_ARCHIVES"
 
 # Copies of this directory with a bad out-of-scope list.
@@ -52,7 +66,11 @@ oos() {
   rm -rf "$tmp/c"; cp -r "$here" "$tmp/c"; printf '%s\n' "$1" > "$tmp/c/out-of-scope.toml"
 }
 oos "$(printf '[[case]]\nid = "%s"\nfork = "%s"\n' "$one" "$fork")"
-expect no-reason "needs a reason and a source" run no-reason "$tmp/c" "$tmp/one.jsonl" ETHLIB_ARCHIVES="$ETHLIB_ARCHIVES"
+expect no-reason "missing key 'reason'" run no-reason "$tmp/c" "$tmp/one.jsonl" ETHLIB_ARCHIVES="$ETHLIB_ARCHIVES"
+oos "$(printf '[[case]]\nid = "%s"\nfork = "%s"\nreason = " "\nsource = "s"\n' "$one" "$fork")"
+expect blank-reason "needs a reason and a source" run blank-reason "$tmp/c" "$tmp/one.jsonl" ETHLIB_ARCHIVES="$ETHLIB_ARCHIVES"
+oos "$(printf '[[case]]\nid = "%s"\nfork = "%s"\nreason = "r"\nsource = "s"\nseverity = "low"\n' "$one" "$fork")"
+expect unknown-key "unknown keys \['severity'\]" run unknown-key "$tmp/c" "$tmp/one.jsonl" ETHLIB_ARCHIVES="$ETHLIB_ARCHIVES"
 oos "$(printf '[[case]]\nid = "%s"\nfork = "%s"\nreason = "r"\nsource = "s"\n' "$one" "$fork")"
 expect passing-out-of-scope "XPASS(strict)" run passing-out-of-scope "$tmp/c" "$tmp/one.jsonl" ETHLIB_ARCHIVES="$ETHLIB_ARCHIVES"
 oos "$(printf '[[case]]\nid = "not-a-case"\nfork = "%s"\nreason = "r"\nsource = "s"\n' "$fork")"

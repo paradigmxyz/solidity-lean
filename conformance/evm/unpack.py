@@ -8,14 +8,16 @@ check_pins.py has compared with pins.toml.
 """
 
 import sys
-import tomllib
 from pathlib import Path
 
+HERE = Path(__file__).resolve().parent
 ethlib = Path(sys.argv[1]).resolve()
 sys.path.insert(0, str(ethlib / "bindings/python/tests"))
+sys.path.insert(0, str(HERE))
 import archives  # noqa: E402
+from conformance_schema import Pins, load_toml  # noqa: E402
 
-pins = tomllib.loads((Path(__file__).resolve().parent / "pins.toml").read_text())
+pins = load_toml(Pins, HERE / "pins.toml")
 if archives.CACHE is None:
     sys.exit("unpack: set ETHLIB_ARCHIVES")
-print(archives.unpack(pins["fixtures"]["archive"], *sys.argv[2:]))
+print(archives.unpack(pins.fixtures.archive, *sys.argv[2:]))

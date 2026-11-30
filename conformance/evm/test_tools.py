@@ -12,18 +12,32 @@ import shutil
 import subprocess
 import sys
 import tempfile
-import textwrap
 import unittest
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parent.parent
 REV = "2cd5d14a6a2f6fd22ef6b68423e45cfa3a21001a"
+sys.path.insert(0, str(HERE))
+from conformance_schema import (  # noqa: E402
+    CaseRow,
+    Count,
+    Failure,
+    LakeManifest,
+    OpcodeTable,
+    Pins,
+    SchemaError,
+    Summary,
+    dump_json,
+    load_jsonl,
+    load_toml,
+    parse,
+)
 
 
 def run(script, *args, cwd=None):
     return subprocess.run([sys.executable, "-I", str(HERE / script), *map(str, args)],
-                          capture_output=True, text=True, cwd=cwd)
+                          capture_output=True, text=True, cwd=cwd, check=False)
 
 
 def git(cwd, *args):
@@ -50,7 +64,7 @@ class CheckPins(Tmp):
         (r / "lake-manifest.json").write_text(json.dumps({"packages": pkgs}))
         (r / "lakefile.lean").write_text(
             f'require EthLib from git\n  "https://github.com/ethereum/EthLib.git" @ "{lake_rev}"\n')
-        (r / "lean-toolchain").write_text((toolchain or (REPO / "lean-toolchain").read_text()))
+        (r / "lean-toolchain").write_text(toolchain or (REPO / "lean-toolchain").read_text())
         return r
 
     def ethlib(self, toolchain=None, archive=None):
@@ -58,10 +72,9 @@ class CheckPins(Tmp):
         (e / "tests").mkdir(parents=True)
         git(e, "init", "-q")
         (e / "lean-toolchain").write_text(toolchain or (REPO / "lean-toolchain").read_text())
-        import tomllib
-        pins = tomllib.loads((HERE / "pins.toml").read_text())["fixtures"]
-        a = {"url": pins["url"], "size": pins["size"], "sha256": pins["sha256"], **(archive or {})}
-        name = pins["archive"]
+        pins = load_toml(Pins, HERE / "pins.toml").fixtures
+        a = {"url": pins.url, "size": pins.size, "sha256": pins.sha256, **(archive or {})}
+        name = pins.archive
         (e / "tests/sources.toml").write_text(
             f'[archives."{name}"]\nurl = "{a["url"]}"\nsize = {a["size"]}\nsha256 = "{a["sha256"]}"\n')
         git(e, "add", "-A")
@@ -117,34 +130,73 @@ def push(n):
     return f"{0x5F + n:02x}" + "00" * n
 
 
+class Schema(unittest.TestCase):
+    """parse refuses what a schema does not allow, and an open schema ignores unknown keys."""
+
+    def test_closed_refuses_unknown_key(self):
+        with self.assertRaisesRegex(SchemaError, r"unknown keys \['extra'\]"):
+            parse(CaseRow, {"id": "a", "fork": "f", "format": "s", "path": "p", "ops": [],
+                            "extra": 1})
+
+    def test_refuses_missing_key(self):
+        with self.assertRaisesRegex(SchemaError, "missing key 'ops'"):
+            parse(CaseRow, {"id": "a", "fork": "f", "format": "s", "path": "p"})
+
+    def test_refuses_wrong_types(self):
+        with self.assertRaisesRegex(SchemaError, r"\$.ops\[0\]: expected str"):
+            parse(CaseRow, {"id": "a", "fork": "f", "format": "s", "path": "p", "ops": [1]})
+        with self.assertRaisesRegex(SchemaError, "expected int, got bool"):
+            parse(Count, {"fork": "f", "format": "s", "cases": True, "passed": 0, "failed": 0,
+                          "out_of_scope": 0, "skipped": 0})
+        with self.assertRaisesRegex(SchemaError, "expected a list"):
+            parse(LakeManifest, {"packages": {}})
+
+    def test_open_ignores_unknown_and_takes_none(self):
+        m = parse(LakeManifest, {"version": "1", "packages": [{"name": "x", "rev": None, "dir": "d"}]})
+        self.assertEqual((m.packages[0].name, m.packages[0].rev), ("x", None))
+
+    def test_committed_documents_parse(self):
+        load_toml(Pins, HERE / "pins.toml")
+        from conformance_schema import OutOfScopeList, load_json
+        load_toml(OutOfScopeList, HERE / "out-of-scope.toml")
+        self.assertEqual(len(load_json(OpcodeTable, HERE / "opcodes.json").opcodes), 50)
+
+
+def opcode_table(names):
+    return {"about": "t", "runtimes": [],
+            "opcodes": {n: {"byte": b, "runtimes": 1} for n, b in names.items()}}
+
+
 class Select(Tmp):
     """select_cases.py keeps a case only when all its opcodes are certified, and refuses empty runs."""
 
     def fixtures(self, codes):
+        """codes: a list of code hex strings (Osaka), or of (fork, code) pairs."""
         root = self.tmp / "fx"
         (root / "fixtures/.meta").mkdir(parents=True)
         (root / "fixtures/state_tests").mkdir(parents=True)
         index, data = [], {}
-        for i, code in enumerate(codes):
-            cid = f"t[fork_Osaka-state_test-{i}]"
-            index.append({"id": cid, "fork": "Osaka", "format": "state_test",
+        for i, item in enumerate(codes):
+            fork, code = item if isinstance(item, tuple) else ("Osaka", item)
+            cid = f"t[fork_{fork}-state_test-{i}]"
+            index.append({"id": cid, "fork": fork, "format": "state_test",
                           "json_path": "state_tests/a.json"})
             data[cid] = {"pre": {"0xaa": {"code": "0x" + code}},
                          "transaction": {"to": "0xaa", "data": ["0x"]},
-                         "post": {"Osaka": [{"indexes": {"data": 0}}]}}
+                         "post": {fork: [{"indexes": {"data": 0}}]}}
         (root / "fixtures/.meta/index.json").write_text(json.dumps({"test_cases": index}))
         (root / "fixtures/state_tests/a.json").write_text(json.dumps(data))
         return root
 
     def opcodes(self, names):
         p = self.tmp / "ops.json"
-        p.write_text(json.dumps({"opcodes": {n: {"byte": b} for n, b in names.items()}}))
+        p.write_text(json.dumps(opcode_table(names)))
         return p
 
     def select(self, root, ops, tier="certified", forks="Osaka"):
         out = self.tmp / "out.jsonl"
         r = run("select_cases.py", root, ops, out, "--forks", forks, "--tier", tier)
-        rows = [json.loads(line) for line in out.read_text().splitlines()] if out.exists() else []
+        rows = load_jsonl(CaseRow, out) if out.exists() else []
         return r, rows
 
     def test_keeps_only_certified_opcodes(self):
@@ -152,13 +204,13 @@ class Select(Tmp):
         root = self.fixtures(["6001600101", "47", "6047"])
         r, rows = self.select(root, self.opcodes({"ADD": "0x01", "PUSH1": "0x60"}))
         self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertEqual([x["id"] for x in rows],
+        self.assertEqual([x.id for x in rows],
                          ["t[fork_Osaka-state_test-0]", "t[fork_Osaka-state_test-2]"])
 
     def test_all_keeps_everything(self):
         root = self.fixtures(["47", ""])
         r, rows = self.select(root, self.opcodes({"ADD": "0x01"}), tier="all")
-        self.assertEqual(len(rows), 2)
+        self.assertEqual((r.returncode, len(rows)), (0, 2))
 
     def test_refuses_case_without_code_in_certified(self):
         root = self.fixtures([""])
@@ -169,6 +221,21 @@ class Select(Tmp):
         r, _ = self.select(self.fixtures(["01"]), self.opcodes({}))
         self.assertEqual(r.returncode, 1)
         self.assertIn("lists no opcode", r.stderr)
+
+    def test_refuses_a_malformed_opcode_table(self):
+        p = self.tmp / "ops.json"
+        p.write_text(json.dumps({"opcodes": {"ADD": {"byte": "0x01"}}}))
+        r, _ = self.select(self.fixtures(["01"]), p)
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("SchemaError", r.stderr)
+
+    def test_refuses_a_malformed_fixture(self):
+        root = self.fixtures(["01"])
+        (root / "fixtures/state_tests/a.json").write_text(json.dumps(
+            {"t[fork_Osaka-state_test-0]": {"pre": {"0xaa": {"code": 1}}}}))
+        r, _ = self.select(root, self.opcodes({"ADD": "0x01"}))
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("SchemaError", r.stderr)
 
     def test_refuses_missing_fork(self):
         r, _ = self.select(self.fixtures(["01"]), self.opcodes({"ADD": "0x01"}), forks="Osaka,Cancun")
@@ -198,16 +265,27 @@ class Select(Tmp):
 
 
 def junit(path, cases):
+    """cases: (case id or module test name, fork or None, result[, message])."""
     body = []
-    for name, fork, result in cases:
-        props = (f'<properties><property name="fork" value="{fork}"/>'
+    for case in cases:
+        cid, fork, result = case[:3]
+        message = case[3] if len(case) > 3 else "AssertionError: x"
+        props = (f'<properties><property name="case_id" value="{cid}"/>'
+                 f'<property name="fork" value="{fork}"/>'
                  f'<property name="format" value="state_test"/></properties>') if fork else ""
-        inner = {"passed": "", "failed": "<failure message='x'/>",
+        name = f"test_case[{cid}]" if fork else cid
+        inner = {"passed": "", "failed": f'<failure message="{message}"/>',
+                 "error": f'<error message="{message}"/>',
                  "skipped": "<skipped type='pytest.skip' message='x'/>",
                  "xfail": "<skipped type='pytest.xfail' message='x'/>"}[result]
         body.append(f'<testcase classname="m" name="{name}">{props}{inner}</testcase>')
     path.write_text(f'<testsuites><testsuite>{"".join(body)}</testsuite></testsuites>')
     return path
+
+
+def case_rows(ids, fork="Osaka"):
+    return "".join(json.dumps({"id": i, "fork": fork, "format": "state_test", "path": "p",
+                               "ops": []}) + "\n" for i in ids)
 
 
 class Summarize(Tmp):
@@ -217,28 +295,28 @@ class Summarize(Tmp):
         args = [self.tmp / "s.json", junit(self.tmp / "j.xml", cases)]
         if expect is not None:
             e = self.tmp / "e.jsonl"
-            e.write_text("".join(json.dumps({"id": i}) + "\n" for i in expect))
+            e.write_text(case_rows(expect))
             args += ["--expect", e]
         return run("summarize.py", *args)
 
     def test_passes_a_clean_run(self):
-        r = self.summarize([("test_case[a]", "Osaka", "passed"), ("test_case[b]", "Osaka", "xfail")],
+        r = self.summarize([("a", "Osaka", "passed"), ("b", "Osaka", "xfail")],
                            expect=["a", "b"])
         self.assertEqual(r.returncode, 0, r.stdout)
         self.assertIn("| Osaka | state_test | 2 | 1 | 0 | 1 | 0 |", r.stdout)
 
     def test_refuses_a_failure(self):
-        self.assertEqual(self.summarize([("test_case[a]", "Osaka", "failed")]).returncode, 1)
+        self.assertEqual(self.summarize([("a", "Osaka", "failed")]).returncode, 1)
 
     def test_refuses_a_skip(self):
-        self.assertEqual(self.summarize([("test_case[a]", "Osaka", "skipped")]).returncode, 1)
+        self.assertEqual(self.summarize([("a", "Osaka", "skipped")]).returncode, 1)
 
     def test_refuses_a_failed_module_check(self):
-        r = self.summarize([("test_case[a]", "Osaka", "passed"), ("test_stale", None, "failed")])
+        r = self.summarize([("a", "Osaka", "passed"), ("test_stale", None, "failed")])
         self.assertEqual(r.returncode, 1)
 
     def test_refuses_a_missing_case(self):
-        r = self.summarize([("test_case[a]", "Osaka", "passed")], expect=["a", "b"])
+        r = self.summarize([("a", "Osaka", "passed")], expect=["a", "b"])
         self.assertEqual(r.returncode, 1)
         self.assertIn("missing ['b']", r.stdout)
 
@@ -246,32 +324,50 @@ class Summarize(Tmp):
         self.assertEqual(self.summarize([]).returncode, 1)
 
 
+def summary(counts, failures, accounting=()):
+    return Summary([Count("Osaka", "state_test", f + p, p, f, 0, 0) for f, p in counts],
+                   [Failure(i, "Osaka", "state_test", k, "") for i, k in failures],
+                   list(accounting))
+
+
 class CheckControl(Tmp):
     """check_control.py accepts a control only when it fails the expected cases and passes others."""
 
-    def check(self, failed, passed, failures, expect):
-        s = self.tmp / "s.json"
-        s.write_text(json.dumps({"counts": {"Osaka state_test": {"failed": failed, "passed": passed}},
-                                 "failures": failures}))
+    def check(self, s, expect):
+        p = self.tmp / "s.json"
+        p.write_text(dump_json(s))
         e = self.tmp / "e"
         e.write_text("\n".join(expect) + "\n")
-        return run("check_control.py", s, e)
+        return run("check_control.py", p, e)
 
     def test_accepts(self):
-        self.assertEqual(self.check(1, 5, ["Osaka state_test test_case[x]: failed"], ["x"]).returncode, 0)
+        self.assertEqual(self.check(summary([(1, 5)], [("x", "assertion")]), ["x"]).returncode, 0)
 
     def test_refuses_no_failure(self):
-        self.assertEqual(self.check(0, 5, [], ["x"]).returncode, 1)
+        self.assertEqual(self.check(summary([(0, 5)], []), ["x"]).returncode, 1)
 
     def test_refuses_all_broken(self):
-        self.assertEqual(self.check(5, 0, ["x"], ["x"]).returncode, 1)
+        self.assertEqual(self.check(summary([(5, 0)], [("x", "assertion")]), ["x"]).returncode, 1)
 
     def test_refuses_other_failures(self):
-        self.assertEqual(self.check(1, 5, ["y"], ["x"]).returncode, 1)
+        self.assertEqual(self.check(summary([(1, 5)], [("y", "assertion")]), ["x"]).returncode, 1)
+
+    def test_refuses_a_prefix_of_the_id(self):
+        self.assertEqual(self.check(summary([(1, 5)], [("xy", "assertion")]), ["x"]).returncode, 1)
 
     def test_refuses_empty_expect(self):
-        self.assertEqual(self.check(1, 5, ["y"], ["# nothing"]).returncode, 1)
+        self.assertEqual(self.check(summary([(1, 5)], [("y", "assertion")]), ["# nothing"]).returncode, 1)
+
+    def test_refuses_a_malformed_summary(self):
+        p = self.tmp / "s.json"
+        p.write_text(json.dumps({"counts": {}, "failures": ["x"]}))
+        e = self.tmp / "e"
+        e.write_text("x\n")
+        r = run("check_control.py", p, e)
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("SchemaError", r.stderr)
 
 
 if __name__ == "__main__":
     unittest.main()
+
