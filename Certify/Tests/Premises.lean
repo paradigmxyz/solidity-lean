@@ -6,7 +6,8 @@ Each case states a small statement over stub premises (named as the registry and
 recognise them) and checks the audit's verdict: refused or not, and the reason. The refusing cases
 are the controls of each refusal: a runner premise assumed directly, through a definition, through
 a structure field, through an `Iff`, inside data and through a "Named hypothesis" docstring; a
-witness premise with no witness, with a witness of a weaker instance, with a witness that drops a
+witness premise with no witness, with a witness of a weaker instance, with one branch of a
+disjunction as its witness, with a witness that drops a
 hypothesis constraining it, and an unsatisfiable one; a premise in a spec's assumption list. The
 accepting cases are their twins: a runner premise the statement claims, a witness premise with its
 exact instance proved, an empty assumption list. -/
@@ -126,6 +127,16 @@ namespace w9
 def S : Prop := ∀ _j : Nat, (∃ k, FootSeparated k) ∧ ∀ k, FootSeparated k → k < 3
 end w9
 #eval expect ``w9.S true "no theorem of the run proves"
+-- A disjunct is not entailed: one branch of an `Or` the statement claims is no witness.
+namespace w11
+def S : Prop := ((∃ k, FootSeparated k) ∨ True) ∧ ∀ k, FootSeparated k → k < 3
+end w11
+#eval expect ``w11.S true "no theorem of the run proves"
+-- The same claim as a conjunct is.
+namespace w12
+def S : Prop := ((∃ k, FootSeparated k) ∧ True) ∧ ∀ k, FootSeparated k → k < 3
+end w12
+#eval expect ``w12.S false "proved by statement_claim"
 -- A closed hypothesis needs a proof of itself: an unsatisfiable one never has one.
 namespace w10
 def S : Prop := AllSeparated 0 → False

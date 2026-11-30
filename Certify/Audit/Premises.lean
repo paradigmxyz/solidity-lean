@@ -18,8 +18,8 @@ registered premise:
   among the candidates the caller passes (the run's own modules), whose type is the instance the
   audit builds, `∃ x₁ … xₙ, H₁ ∧ … ∧ Hₖ ∧ H`, where `H` is the hypothesis the premise occurs in,
   `x₁ … xₙ` are the binders of the statement `H` depends on and `H₁ … Hₖ` the statement's
-  hypotheses that constrain them; or a claim the statement itself makes outright (outside every
-  binder and hypothesis) that is that instance. Without one it is refused, and the refusal prints
+  hypotheses that constrain them; or a claim the statement itself entails outright (outside every
+  binder and hypothesis, and never one branch of a disjunction) that is that instance. Without one it is refused, and the refusal prints
   the instance to prove.
 * a premise in any other position (inside data, a decision, an indexed or recursive inductive, past
   the unfolding budget) is refused: its polarity is unknown.
@@ -171,6 +171,9 @@ structure Pos where
   root? : Option (Array Expr × Expr) := none
   path : List String := []
   fuel : Nat := 400
+  /-- The statement entails what is walked: false below a disjunct (a constructor of an inductive
+  with several), so that no branch is taken for a fact. -/
+  entailed : Bool := true
 
 /-- What the walk collects: the findings, and the statement's closed claims (the propositions
 it asserts outright, outside every binder and hypothesis), which are witnesses too. -/
@@ -394,7 +397,8 @@ partial def walk (candidates : Array (Name × Expr)) (p : Pos) (e : Expr) : Audi
   unless ← mentionsE e do return
   if p.fuel == 0 then return ← unknown p e
   let p := { p with fuel := p.fuel - 1 }
-  if p.pol && p.root?.isNone && p.locals.isEmpty && !e.hasLooseBVars && !e.hasFVar then fact e
+  if p.entailed && p.pol && p.root?.isNone && p.locals.isEmpty && !e.hasLooseBVars && !e.hasFVar then
+    fact e
   match e with
   | .forallE n t b bi =>
     if ← isProp t then
@@ -441,6 +445,8 @@ partial def walkInductive (candidates : Array (Name × Expr)) (p : Pos) (e : Exp
       if ← dataMentions a then unknown p a
     return
   let lvls := e.getAppFn.constLevels!
+  -- Several constructors are a disjunction: none of their fields is entailed.
+  let p := if iv.ctors.length == 1 then p else { p with entailed := false }
   for k in iv.ctors do
     let some (.ctorInfo cv) := (← getEnv).find? k | continue
     let ty ← instantiateForall (cv.type.instantiateLevelParams cv.levelParams lvls) args
