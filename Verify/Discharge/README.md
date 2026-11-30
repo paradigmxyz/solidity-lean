@@ -28,7 +28,7 @@ DISCHARGE_LOCK=Verify/Discharge/frozen/v2/<C>.sha256 DISCHARGE_SOURCE_ROOT=<sola
 
 One runner, one library build (Reconstruct/, which compiles Verify/Obligation and
 Verify/Discharge from this repository's sources), backends tried in the order
-DISCHARGE_BACKENDS gives, default `smt=vc_smt;vc_valid=vc_valid`30`: cvc5 reconstruction first,
+DISCHARGE_BACKENDS gives, default `smt=vc_smt;vc_valid=vc_valid@30`: cvc5 reconstruction first,
 `vc_valid` as the fallback with 30 s. The script states every obligation itself
 (`theorem obligation : <ob>.Valid := ...`), so every backend is checked against the exported
 statement, and applies the same checks to all: the manifest format and version, the hashes of
@@ -62,7 +62,8 @@ increment's goal and the assertion defining the new count read as `+ 2`, Vault w
 and ArrayMax max#8's goals negated) and requires every backend to fail on it by a counterexample
 or an incomplete answer, never a timeout, while the same untouched rows are proved.
 
-## Results on the frozen version-2 locks
+## Recorded results
 
-results/v2/ holds the run of the default backends on the four locked exports
-(results/v2/README.md).
+results/v2/ holds a run of the default backends on the four version-2 locks: per export the
+results.tsv, summary.tsv and inputs.sha256 discharge.sh writes, and smt-negatives.tsv from
+test/smt-negatives.sh.
