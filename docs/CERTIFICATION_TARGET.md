@@ -55,5 +55,5 @@ not quantify over "all other slots" in a way that reintroduces collision-freedom
 StaticRunner/CalleesRun discharged.
 Negative controls by execution: altered bytecode/jump, missing debit, wrong post, mismatched environment.
 
-What is proved today, and which edges are still missing, is in solar's
-[docs/CERTIFIED.md](https://github.com/paradigmxyz/solar/blob/alpharush/verify-soundness/docs/CERTIFIED.md).
+What is proved today, and which edges are still missing, is stated in solar's docs/CERTIFIED.md,
+which the compiler's certified-translation branch adds.
