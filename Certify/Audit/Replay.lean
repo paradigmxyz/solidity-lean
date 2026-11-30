@@ -1,10 +1,10 @@
-import Certify.Audit.Common
+import Certify.Audit.Cgroup
 
 /-! # `certify replay`: the kernel replay of a theorem's constant closure
 
 ```
-certify replay REQUEST [--shards N]
-certify replay MODULE THEOREM STATEMENT PREFIX --receipt FILE --toolchain DIR [--shards N] [--document FILE]
+certify replay REQUEST --memory MB [--shards N]
+certify replay MODULE THEOREM STATEMENT PREFIX --receipt FILE --toolchain DIR --memory MB [--shards N] [--document FILE]
 certify replay-account PREFIX N FILE --theorem THEOREM --statement STATEMENT --toolchain DIR [--document FILE]
 ```
 
@@ -21,16 +21,20 @@ certify replay-account PREFIX N FILE --theorem THEOREM --statement STATEMENT --t
 Nothing is skipped for its module or package: Init, Std, Lean and Mathlib constants of the closure
 are checked like this package's own.
 
-With `--shards N` the closure's groups (an inductive block is one group) are dealt round-robin to
-N shards in the plan's order, each a Lean task of this process on its own kernel environment: a
-shard checks every constant but the proofs of other shards' theorems, which it takes as axioms of
-the same type, whose types it checks. Each shard leaves its record, PREFIX.K-of-N.{plan,proofs,
-out,status}: the closure, one "NAME GROUP KIND" line per constant sorted by name; the theorems whose
-proofs it checked, sorted; its report (CLOSURE, AXIOMS, SHARD, then REPLAYED only on success); and
-its exit status.
+The closure's groups (an inductive block is one group) are dealt round-robin to N shards (default
+1) in the plan's order. Each shard is a worker process of its own (this executable, re-invoked as
+`replay-shard`) on its own kernel environment, in a cgroup of its own capped at MB MiB with no swap:
+`replay` refuses to start unless its own cgroup admits the run, and a worker refuses to import anything
+unless it is in its capped cgroup (`Certify.Audit.Cgroup`, Certify/README.md). A shard checks every
+constant but the proofs of other shards' theorems, which it takes as axioms of the same type, whose
+types it checks. Each shard leaves its record, PREFIX.K-of-N.{plan,proofs,out,status}: the closure,
+one "NAME GROUP KIND" line per constant sorted by name; the theorems whose proofs it checked,
+sorted; its report (ADMITTED, CLOSURE, AXIOMS, SHARD, then REPLAYED only on success); and its
+worker's exit status. Options are read strictly (`Certify.Audit.parseArgs`): an unknown,
+repeated or incomplete option is a usage error.
 
 `replay-account` (which `replay` runs on its records) counts the replay only when every shard
-exits 0 and reports replaying the closure of THEOREM as shard K of N without a test-only defect, all
+exits 0, reports its memory admission (one ADMITTED line) and reports replaying the closure of THEOREM as shard K of N without a test-only defect, all
 shards planned the same closure (sorted, each constant once, THEOREM a theorem of it), it holds no
 axiom beyond the three, and the shards' checked proofs are an exact disjoint union of its theorems;
 and only when this executable's kernel is the toolchain DIR's (the same Lean commit). It then
@@ -216,6 +220,8 @@ def account (pre : String) (n : Nat) (thm stmt toolchain : String) :
       throw s!"shard {k} of {n} of the closure replay exits {trimWs status}: the kernel rejects the closure\n{tail}"
     if (lines out).any (·.startsWith "TEST ") then
       throw s!"shard {k} of {n} ran with a test-only defect (--tamper or --omit)"
+    let [_] := (lines out).filterMap (Cgroup.parseAdmitted · k n)
+      | throw s!"shard {k} of {n} does not report its memory admission (one ADMITTED line, as Certify.Audit.Cgroup writes it)"
     let done := (lines out).filterMap parseReplayed
     let [(c, p, t, dk, dn)] := done
       | throw s!"shard {k} of {n} does not report replaying the closure of {thm}"
@@ -329,22 +335,78 @@ def accountAndWrite (cmd pre : String) (n : Nat) (receipt thm stmt toolchain : S
 
 /-! ## The commands -/
 
-/-- Options `--key value` (and the test-only flags) out of an argument list. -/
-partial def opts (args : List String) (acc : Std.HashMap String (List String) := {})
-    (pos : Array String := #[]) : Except String (Std.HashMap String (List String) × Array String) :=
-  match args with
-  | "--tamper" :: a :: b :: rest => opts rest (acc.insert "--tamper" [a, b]) pos
-  | k :: v :: rest =>
-    if k.startsWith "--" then opts rest (acc.insert k [v]) pos else opts (v :: rest) acc (pos.push k)
-  | [k] => if k.startsWith "--" then .error s!"{k} has no value" else .ok (acc, pos.push k)
-  | [] => .ok (acc, pos)
-
 def replayUsage : String :=
-  "REQUEST [--shards N] | MODULE THEOREM STATEMENT PREFIX --receipt FILE --toolchain DIR [--shards N] [--document FILE]"
+  "REQUEST --memory MB [--shards N] | MODULE THEOREM STATEMENT PREFIX --receipt FILE --toolchain DIR --memory MB [--shards N] [--document FILE]"
 
-def runReplay (args : List String) : IO UInt32 := do
+def shardUsage : String :=
+  "MODULE THEOREM STATEMENT PREFIX --shard K --of N --cgroup CGROUP --memory MB [--tamper NAME DONOR] [--omit NAME]"
+
+/-- The options of `replay` and `replay-shard` and the number of values each takes. -/
+def replaySpec : List (String × Nat) :=
+  [("--receipt", 1), ("--document", 1), ("--toolchain", 1), ("--shards", 1), ("--memory", 1),
+   ("--tamper", 2), ("--omit", 1)]
+
+def shardSpec : List (String × Nat) :=
+  [("--shard", 1), ("--of", 1), ("--cgroup", 1), ("--memory", 1), ("--tamper", 2), ("--omit", 1)]
+
+/-- A positive decimal number, or none. -/
+def positive? (s : String) : Option Nat := (digits? s).filter (· > 0)
+
+/-- The test-only defects of an option list, as the worker's arguments. -/
+def defectArgs (o : Std.HashMap String (List String)) : List String :=
+  (match o["--tamper"]? with | some [a, b] => ["--tamper", a, b] | _ => []) ++
+  (match o["--omit"]? with | some [a] => ["--omit", a] | _ => [])
+
+/-- `replay-shard`: one shard's worker. It enters its cgroup and checks its caps before it imports
+anything, then plans the closure and replays its shard, and writes the shard's .plan, .proofs and
+.out (the coordinator writes .status from its exit code). -/
+def runWorker (args : List String) : IO UInt32 := do
+  let cmd := "replay-shard"
+  let (o, modS, thmS, stmtS, pre) ← match parseArgs shardSpec args with
+    | .ok (o, #[modS, thmS, stmtS, pre]) => pure (o, modS, thmS, stmtS, pre)
+    | .ok _ => return ← usage cmd shardUsage
+    | .error e => return ← usage cmd s!"{e}; usage: {shardUsage}"
+  let (some k, some n, some cg, some mb) :=
+      ((optVal o "--shard").bind digits?, (optVal o "--of").bind positive?, optVal o "--cgroup",
+        (optVal o "--memory").bind positive?)
+    | usage cmd shardUsage
+  unless k < n do return ← usage cmd s!"--shard {k} is not below --of {n}"
+  let r ← Cgroup.roots
+  if r.fixture then
+    return ← refuse cmd "a replay worker never runs on a fixture cgroup root (CERTIFY_TEST_CGROUP_ROOT, CERTIFY_TEST_PROC_ROOT)"
+  let base := shardBase pre k n
+  let write (out plan proofs : String) : IO Unit := do
+    IO.FS.writeFile (base ++ ".plan") plan
+    IO.FS.writeFile (base ++ ".proofs") proofs
+    IO.FS.writeFile (base ++ ".out") out
+  let admitted ← match ← (Cgroup.enter r cg mb k n).run with
+    | .ok l => pure l
+    | .error e =>
+      write s!"replay: shard {k} of {n} is not admitted: {e}\n" "" ""
+      return ← refuse cmd s!"shard {k} of {n} is not admitted: {e}"
+  let tamper := (o["--tamper"]?).bind fun | [a, b] => some (a.toName, b.toName) | _ => none
+  let omitted := (o["--omit"]?).bind fun | [a] => some a.toName | _ => none
+  let env ← match ← (importEnv #[modS.toName]).toBaseIO with
+    | .ok env => pure env
+    | .error e =>
+      write s!"{admitted}\nreplay: cannot import {modS}: {e}\n" "" ""
+      return 1
+  match plan env thmS.toName stmtS.toName tamper omitted with
+  | .error msg =>
+    write s!"{admitted}\nreplay: {msg}\n" "" ""
+    return 1
+  | .ok p =>
+    let (st, out, proofs) ← runShard p k n
+    write s!"{admitted}\n{out}" p.text (String.join (proofs.toList.map (s!"{·}\n")))
+    return st
+
+/-- `replay`: admits the run (`Certify.Audit.Cgroup`), runs every shard as a worker process in
+its own capped cgroup, records each worker's exit status, and accounts for the records. -/
+def runReplay (selfPrefix : List String) (args : List String) : IO UInt32 := do
   let cmd := "replay"
-  let .ok (o, pos) := opts args | usage cmd replayUsage
+  let (o, pos) ← match parseArgs replaySpec args with
+    | .ok r => pure r
+    | .error e => return ← usage cmd s!"{e}; usage: {replayUsage}"
   -- `replay REQUEST`: NAME.Final's final, the records under REQUEST's directory (replay/), the
   -- receipt beside them and the replay_receipt document as replay_receipt.json there; the toolchain
   -- is this Lean's sysroot unless given.
@@ -357,64 +419,81 @@ def runReplay (args : List String) : IO UInt32 := do
         some ((dir / "replay_receipt.json").toString, (dir / "replay" / "receipt.json").toString))
     | _ => pure (pos, none)
   let #[modS, thmS, stmtS, pre] := pos | usage cmd replayUsage
-  let some receipt := (o["--receipt"]?.bind (·.head?)) <|> docDefault?.map (·.2)
+  let some receipt := optVal o "--receipt" <|> docDefault?.map (·.2)
     | usage cmd "--receipt FILE is required"
-  let some toolchain ← (match o["--toolchain"]?.bind (·.head?) with
+  let some toolchain ← (match optVal o "--toolchain" with
       | some t => pure (some t)
       | none => if docDefault?.isSome then return some (← findSysroot).toString else pure none)
     | usage cmd "--toolchain DIR is required"
-  let n ← match o["--shards"]? with
-    | some [s] => match digits? s with
-      | some n => if n > 0 then pure n else return ← usage cmd s!"--shards {s} is not a positive number"
+  let n ← match optVal o "--shards" with
+    | some s => match positive? s with
+      | some n => pure n
       | none => return ← usage cmd s!"--shards {s} is not a positive number"
-    | _ => pure 1
-  for k in o.keys do
-    unless ["--receipt", "--document", "--toolchain", "--shards", "--tamper", "--omit"].contains k do
-      return ← usage cmd s!"unknown option {k}"
-  let tamper := (o["--tamper"]?).bind fun | [a, b] => some (a.toName, b.toName) | _ => none
-  let omitted := (o["--omit"]?).bind fun | [a] => some a.toName | _ => none
-  let thm := thmS.toName
-  let stmt := stmtS.toName
+    | none => pure 1
+  let some mbS := optVal o "--memory" | usage cmd "--memory MB (each shard's memory cap) is required"
+  let some mb := positive? mbS | usage cmd s!"--memory {mbS} is not a positive number"
   -- No record of an earlier run may be accounted for as this one's.
   for k in [0:n] do
     for ext in [".plan", ".proofs", ".out", ".status"] do
       let f : System.FilePath := shardBase pre k n ++ ext
       if ← f.pathExists then IO.FS.removeFile f
-  let env ← importEnv #[modS.toName]
-  let p ← match plan env thm stmt tamper omitted with
-    | .ok p => pure p
-    | .error msg => return ← refuse cmd msg #[("theorem", .str thmS)]
-  let text := p.text
-  -- Every shard is a dedicated task of its own, with its own kernel environment.
-  let tasks ← (List.range n).mapM fun k =>
-    IO.asTask (prio := .dedicated) (runShard p k n)
+  -- The memory admission: refused unless the caps read back, before any module is imported.
+  let roots ← Cgroup.roots
+  let (cg, limit) ← match ← (Cgroup.admit roots n mb).run with
+    | .ok a => pure a
+    | .error e => return ← refuse cmd s!"memory admission: {e}" #[("theorem", .str thmS)]
+  if roots.fixture then
+    return ← refuse cmd s!"memory admission: {cg} admits {n} shard(s) of {mb} MB (memory.max {limit}, memory.swap.max 0), but its cgroup root is a fixture (CERTIFY_TEST_CGROUP_ROOT, CERTIFY_TEST_PROC_ROOT): a fixture run is never replayed"
+      #[("theorem", .str thmS)]
+  let tag := s!"certify-replay-{← IO.Process.getPID}"
+  let d ← match ← (Cgroup.delegate roots cg n mb tag).run with
+    | .ok d => pure d
+    | .error e => return ← refuse cmd s!"memory admission: {cg} admits {n} shard(s) of {mb} MB but cannot be delegated: {e}" #[("theorem", .str thmS)]
+  -- Every shard is a worker process of its own, in its own cgroup.
+  let self := (← IO.appPath).toString
+  let mut children : Array (IO.Process.Child { stdin := .null, stdout := .null, stderr := .inherit }) := #[]
+  for k in [0:n], s in d.shards do
+    let child ← IO.Process.spawn {
+      cmd := self, stdin := .null, stdout := .null, stderr := .inherit
+      args := (selfPrefix ++ ["replay-shard", modS, thmS, stmtS, pre, "--shard", toString k, "--of", toString n,
+        "--cgroup", s, "--memory", toString mb] ++ defectArgs o).toArray }
+    children := children.push child
   let mut statuses := #[]
-  for k in [0:n], t in tasks do
+  let mut usages := #[]
+  for k in [0:n], child in children, s in d.shards do
+    let st ← child.wait
     let base := shardBase pre k n
-    let (st, out, proofs) ← match ← IO.wait t with
-      | .ok r => pure r
-      | .error e => pure ((1 : UInt32), p.header ++ s!"replay: shard {k} of {n} failed: {e}\n", #[])
-    IO.FS.writeFile (base ++ ".plan") text
-    IO.FS.writeFile (base ++ ".proofs") (String.join (proofs.toList.map (s!"{·}\n")))
-    IO.FS.writeFile (base ++ ".out") out
+    let (peak, oom) ← Cgroup.usage roots s
+    -- A worker that died before writing its record leaves the reason here.
+    for ext in [".plan", ".proofs"] do
+      unless ← System.FilePath.pathExists (base ++ ext) do IO.FS.writeFile (base ++ ext) ""
+    unless ← System.FilePath.pathExists (base ++ ".out") do
+      IO.FS.writeFile (base ++ ".out")
+        s!"replay: the worker of shard {k} of {n} exited {st} without a record (oom_kill {oom.getD 0})\n"
     IO.FS.writeFile (base ++ ".status") s!"{st}\n"
     statuses := statuses.push (JVal.ofNat st.toNat)
-  let doc? := ((o["--document"]?).bind (·.head?)) <|> docDefault?.map (·.1)
+    usages := usages.push (JVal.obj #[("shard", .ofNat k), ("cgroup", .str s),
+      ("memory_peak", match peak with | some p => .ofNat p | none => .null),
+      ("oom_kill", match oom with | some p => .ofNat p | none => .null)])
+  let unreleased ← Cgroup.release roots d
+  let doc? := optVal o "--document" <|> docDefault?.map (·.1)
   accountAndWrite cmd pre n receipt thmS stmtS toolchain doc?
-    #[("statuses", .arr statuses), ("prefix", .str pre)]
+    #[("statuses", .arr statuses), ("prefix", .str pre),
+      ("admission", .obj #[("cgroup", .str cg), ("memory_max", .ofNat limit), ("memory_per_shard_mb", .ofNat mb),
+        ("shards", .arr usages), ("unreleased", JVal.strs unreleased.toList)])]
 
 def accountUsage : String :=
   "PREFIX N FILE --theorem THEOREM --statement STATEMENT --toolchain DIR [--document FILE]"
 
 def runAccount (args : List String) : IO UInt32 := do
   let cmd := "replay-account"
-  let .ok (o, pos) := opts args | usage cmd accountUsage
+  let (o, pos) ← match parseArgs [("--theorem", 1), ("--statement", 1), ("--toolchain", 1), ("--document", 1)] args with
+    | .ok r => pure r
+    | .error e => return ← usage cmd s!"{e}; usage: {accountUsage}"
   let #[pre, nS, receipt] := pos | usage cmd accountUsage
-  let some n := digits? nS | usage cmd s!"the shard count {nS} is not a positive number"
-  let (some [thm], some [stmt], some [toolchain]) := (o["--theorem"]?, o["--statement"]?, o["--toolchain"]?)
+  let some n := positive? nS | usage cmd s!"the shard count {nS} is not a positive number"
+  let (some thm, some stmt, some toolchain) := (optVal o "--theorem", optVal o "--statement", optVal o "--toolchain")
     | usage cmd accountUsage
-  unless o.keys.all (["--theorem", "--statement", "--toolchain", "--document"].contains ·) do
-    return ← usage cmd accountUsage
-  accountAndWrite cmd pre n receipt thm stmt toolchain ((o["--document"]?).bind (·.head?))
+  accountAndWrite cmd pre n receipt thm stmt toolchain (optVal o "--document")
 
 end Certify.Audit.Replay
