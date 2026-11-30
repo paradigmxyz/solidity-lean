@@ -1,4 +1,5 @@
 import Certify.Audit.Common
+import Certify.Audit.Premises
 
 /-! # `certify check-final`: the checker of a published statement
 
@@ -221,6 +222,15 @@ def check (name proofMod : String) (hex? : Option String) : IO (UInt32 × Array 
     return ← no s!"{stmt} is True" svalJ
   if axs.isEmpty then
     return ← no s!"{finalThm} depends on no axiom at all: a published statement's proof uses propext, Classical.choice or Quot.sound" svalJ
+  -- No premise the statement assumes instead of proving (Certify/Audit/Premises.lean): a runner
+  -- premise only where the statement claims it, a witness premise only with its satisfiable
+  -- instance proved by a theorem of the run's modules. The walk runs in the statement module's
+  -- environment; the witnesses are read from final's.
+  let (pfs, perr?) ← Premises.auditIO senv sval
+    (Premises.candidatesIn env (·.getRoot == finalMod.getRoot))
+  let svalJ := svalJ.push ("premises", .arr (pfs.map (·.toJVal)))
+  if let some why := perr? then
+    return ← no s!"premises: {why}" svalJ
   -- Every declaration of every module this run generated that the final reaches (the modules
   -- under NAME's root: the statement, the proofs, the stages, the joins and their obligations),
   -- not only the final's own closure: a declaration nothing uses still may not rest on sorryAx or
@@ -263,7 +273,7 @@ def report (name : String) (code : UInt32) (fs : Array (String × JVal)) : Certi
     statement := if code == 0 then some ("Certified." ++ name ++ ".Final.Statement") else none
     why := match field fs "error" with | .str e => some e | _ => none
     failureClass := if code == 0 then none else some "check_final" }
-  let probes := ["statement_value", "module_axioms", "fresh", "modules"].filterMap fun k =>
+  let probes := ["statement_value", "premises", "module_axioms", "fresh", "modules"].filterMap fun k =>
     match field fs k with
     | .null => none
     | v => some (k, v.toJson)
