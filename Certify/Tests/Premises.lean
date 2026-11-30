@@ -191,6 +191,13 @@ theorem weaker : ∃ k, FootSeparated k := ⟨0, (by decide : 0 < 3)⟩
 end w15
 #eval expect ``w15.S true "∃ (k : Nat), FootSeparated k ∧ k > 5"
 
+-- A later hypothesis under an applied lambda is read through, as the main walk reads it.
+namespace w16
+def S : Prop := ∀ k, FootSeparated k → (fun Q : Prop => Q) (k > 5 → k < 3)
+theorem weaker : ∃ k, FootSeparated k := ⟨0, (by decide : 0 < 3)⟩
+end w16
+#eval expect ``w16.S true "∃ (k : Nat), FootSeparated k ∧ k > 5"
+
 -- A disjunct is not entailed: one branch of an `Or` the statement claims is no witness.
 namespace w11
 def S : Prop := ((∃ k, FootSeparated k) ∨ True) ∧ ∀ k, FootSeparated k → k < 3
@@ -215,5 +222,18 @@ def s1 : Prop := specBad.Assumed → 1 = 1
 def specGood : Spec := ⟨[]⟩
 def s2 : Prop := specGood.Assumed → StaticRunner 3
 #eval expect ``s2 false "is a claim"
+
+-- The instance walk (sat) reads what the premise walk reads: projections, applied lambdas, and
+-- pins under a definition.
+def expectSat (n : Name) (want : String) : MetaM Unit := do
+  let some (.defnInfo d) := (← getEnv).find? n | throwError "no definition {n}"
+  let got := toString (← ppExpr (← instanceOfStatement d.value))
+  unless got == want do throwError "{n}: instance {got}, expected {want}"
+structure Wrap where
+  P : Prop
+def f1 : Prop := (Wrap.mk (∀ k : Nat, k < 0 → True)).P
+#eval expectSat ``f1 "∃ k, k < 0"
+def f2 : Prop := (fun Q : Prop => Q) (∀ k : Nat, k < 0 → True)
+#eval expectSat ``f2 "∃ k, k < 0"
 
 end Certify.Tests.Premises

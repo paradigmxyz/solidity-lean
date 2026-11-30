@@ -483,7 +483,13 @@ partial def sat (e : Expr) (fuel : Nat := 1024) : MetaM (Option Expr) := do
         | some r => return some (← mkExistsFVar x r)
   | .letE _ _ v b _ => sat (b.instantiate1 v) (fuel - 1)
   | _ =>
-    let some c := e.getAppFn.constName? | return none
+    let some c := e.getAppFn.constName? | do
+      -- A projection or an applied lambda is read through, as the main walk reads it; a local
+      -- predicate applied to data is an atom.
+      if e.getAppFn.isFVar then return none
+      match ← step e with
+      | some e' => return ← sat e' (fuel - 1)
+      | none => throwError "cannot read {e}: the walk cannot establish its hypotheses"
     if c == ``And && e.getAppNumArgs == 2 then
       match ← sat (e.getArg! 0) (fuel - 1), ← sat (e.getArg! 1) (fuel - 1) with
       | none, none => return none
