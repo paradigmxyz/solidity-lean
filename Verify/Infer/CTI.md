@@ -104,42 +104,6 @@ Each corpus/<problem>.jsonl holds, one JSON object per line (keys sorted):
 
 corpus/SUMMARY.tsv has one row per candidate.
 
-## The corpus
-
-14 problems, 65 candidates, 150 CTIs: 42 reached positives, 34 reached negatives, 46 negatives
-and 16 implication pairs not reached within k, 12 rank pairs (6 reached). Examples:
-
-- infer-counter-*/annotated: the two annotated invariants of bump are too weak in the
-  handwritten CHC, where old(count) and limit are head variables and the entry fact
-  count + n <= limit is lost at the head: the negative c0 + n > lim is never reached. With that
-  fact as a conjunct (annotated-frame) the candidate is inductive.
-- infer-counter-*/mut-weak-count: count bounded instead of equal gives implication pairs whose
-  pre-states are never reached; the candidate is not-inductive, and no state is called negative.
-- */mut-i-zero: i == 0 holds on entry; replay reaches the pre-state of its back-edge CTI, so the
-  pair becomes a positive and the candidate is rejected.
-- */guarded-dead: (i > n) => (count == 0) passes only because no state under the candidate has
-  i > n; the unguarded count == 0 is rejected.
-- solar-bump-spec-post: solar's own clauses of bump's loop with the postcondition claiming one
-  more. The annotated invariants and the eight candidates Houdini keeps on the unmutated source
-  (houdini-kept) have no initiation or preservation CTI; their only CTIs are reached negatives,
-  so the spec, not the candidate, is wrong. wrong-rank (decreases i - n) has reached rank pairs.
-- solar-bump-sdl22, aor22 (the require removed or weakened): the contract invariant
-  count <= limit fails at a reached exit.
-
-What solar's export shows:
-
-- Its back clause assumes the hand-written invariants and the Houdini candidates kept at the head
-  (they are in the guard), so its back relation is conditioned on them. A candidate that
-  contradicts them makes the back edge vacuous (solar-bump-spec-post/mut-off-by-one).
-- For crp26 (i starts at 1) the exported back clause is unsatisfiable on its own: the head guard
-  assumes count == old(count) + i, count == old(count) and i == 1 together (vacuous-back-edge on
-  every candidate).
-- ror22 (require(count + n < limit)) and aor26 (i-- for i++) are proved by solar-verify, so no
-  problem is exported. aor26's back edge always reverts (i-- underflows at 0 after count++), so
-  its decreases obligation holds only vacuously on normal paths.
-- The unmutated bump is proved, so its problem is never built: the correct goal over solar's
-  clauses is not in the corpus. The handwritten infer-counter problems stand in for it.
-
 ## Running
 
     python3 -m venv .venv-cti && .venv-cti/bin/pip install --require-hashes -r Verify/Infer/cti/requirements.txt
