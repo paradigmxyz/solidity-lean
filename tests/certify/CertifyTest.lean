@@ -584,32 +584,52 @@ def checkFinalTests (c : Ctx) : T Unit := do
   guarded "implemented_by" "def n_impl (x : Nat) : Nat := x\n@[implemented_by n_impl] def n_spec (x : Nat) : Nat := x\n" "is implemented_by"
   guarded "unsafe" "unsafe def n_unsafe : Nat := 0\n" "is unsafe"
   -- Premises (Certify/Audit/Premises.lean): a runner premise only as a claim, a witness premise
-  -- only with its satisfiable instance proved by a theorem of the run's modules.
+  -- only with its satisfiable instance proved by a theorem of final's replay closure in the run's
+  -- modules, or entailed by the statement. Each result is decoded once into Premises.Verdict.
   let premStub := "namespace SolidCore.Refinement.Solar.AssembleCallSeg\ndef StaticRunner (g : Nat) : Prop := g < 10\nend SolidCore.Refinement.Solar.AssembleCallSeg\n" ++
     "namespace SolidCore.Refinement.Shapes\ndef FootSeparated (k : Nat) : Prop := k < 3\nend SolidCore.Refinement.Shapes\n"
-  let witness := "theorem n_wit : ∃ k, SolidCore.Refinement.Shapes.FootSeparated k := ⟨0, (by decide : 0 < 3)⟩\n"
+  let inst := "(∃ k, SolidCore.Refinement.Shapes.FootSeparated k)"
+  let witness := s!"theorem n_wit : {inst} := ⟨0, (by decide : 0 < 3)⟩\n"
   let premPkg (name claim proof : String) (helper := helperClean) (stub := "") : IO FilePath :=
     fixture c name [("ShapesStub", shapesStub ++ premStub ++ stub), ("n.Helper", "import ShapesStub\n" ++ helper),
       ("n.Statement", statementSrc (stmt? := some s!"[96, 128, 96] = runtimeBytes ∧ (SolidCore.Refinement.Shapes.Certified 0 0 code ∧ {claim})")),
       ("n.Final", finalSrc s!"theorem final : Statement := ⟨rfl, trivial, {proof}⟩")]
+  let verdict (r : Result) : Certify.Audit.Premises.Verdict :=
+    (fromJson? r.json).toOption.getD { ok := false, error := some s!"undecodable check-final result: {r.out}" }
+  let why (r : Result) : String := (verdict r).error.getD ""
+  let rows (r : Result) : Array Certify.Audit.Premises.Row := (verdict r).premises.getD #[]
   let pr ← premPkg "cf-prem-runner" "(SolidCore.Refinement.Solar.AssembleCallSeg.StaticRunner 3 → ∀ p : Prop, p ∨ ¬p)" "fun _ p => Classical.em p"
   let r ← certify c pr ["check-final", "n", "n.Helper"]
   refused "a statement that assumes a runner premise" r
-  check "it is named" (contains (r.str "error") "premises: " &&
-    contains (r.str "error") "runner premise SolidCore.Refinement.Solar.AssembleCallSeg.StaticRunner is a hypothesis") (r.str "error")
+  check "it is named" (contains (why r) "premises: " &&
+    contains (why r) "runner premise SolidCore.Refinement.Solar.AssembleCallSeg.StaticRunner is a hypothesis") (why r)
   let pc ← premPkg "cf-prem-claim" "SolidCore.Refinement.Solar.AssembleCallSeg.StaticRunner 3 ∧ ∀ p : Prop, p ∨ ¬p" "(by decide : 3 < 10), fun p => Classical.em p"
   let r ← certify c pc ["check-final", "n", "n.Helper"]
-  check "check-final accepts a runner premise the statement proves" (r.ok && contains r.out "\"position\": \"claim\"") s!"{r.out}{r.err}"
+  check "check-final accepts a runner premise the statement proves"
+    ((verdict r).ok && (rows r).any (fun w => w.position == "claim" && !w.refused)) s!"{r.out}{r.err}"
   let wa := "(∀ k, SolidCore.Refinement.Shapes.FootSeparated k → ∀ p : Prop, p ∨ ¬p)"
   let wm ← premPkg "cf-prem-nowitness" wa "fun _ _ p => Classical.em p"
   let r ← certify c wm ["check-final", "n", "n.Helper"]
   refused "a statement that assumes a separation premise with no witness" r
-  check "it is named" (contains (r.str "error") "no theorem of the run proves its satisfiable instance") (r.str "error")
+  check "it is named" (contains (why r) "no theorem of the run proves its satisfiable instance") (why r)
   let wo ← premPkg "cf-prem-foreignwitness" wa "fun _ _ p => Classical.em p" (stub := witness)
   refused "a witness outside the run's modules" (← certify c wo ["check-final", "n", "n.Helper"])
-  let wp ← premPkg "cf-prem-witness" wa "fun _ _ p => Classical.em p" (helper := helperClean ++ witness)
+  let wu ← premPkg "cf-prem-unusedwitness" wa "fun _ _ p => Classical.em p" (helper := helperClean ++ witness)
+  let r ← certify c wu ["check-final", "n", "n.Helper"]
+  refused "a witness outside final's replay closure" r
+  check "it is named" (contains (why r) "no theorem of the run proves its satisfiable instance") (why r)
+  let wd ← premPkg "cf-prem-disjunct" s!"({inst} ∨ True) ∧ {wa}" "Or.inr trivial, fun _ _ p => Classical.em p"
+  let r ← certify c wd ["check-final", "n", "n.Helper"]
+  refused "a disjunct of the statement as the witness" r
+  check "it is named" (contains (why r) "no theorem of the run proves its satisfiable instance") (why r)
+  let wp ← premPkg "cf-prem-witness" wa "Exists.elim n_wit (fun _ _ _ _ p => Classical.em p)" (helper := helperClean ++ witness)
   let r ← certify c wp ["check-final", "n", "n.Helper"]
-  check "check-final accepts a separation premise with its instance proved" (r.ok && contains r.out "\"witness\": \"n_wit\"") s!"{r.out}{r.err}"
+  check "check-final accepts a separation premise with its instance proved in final's closure"
+    ((verdict r).ok && (rows r).any (·.witness == some "n_wit")) s!"{r.out}{r.err}"
+  let wc ← premPkg "cf-prem-conjunct" s!"{inst} ∧ {wa}" "⟨0, (by decide : 0 < 3)⟩, fun _ _ p => Classical.em p"
+  let r ← certify c wc ["check-final", "n", "n.Helper"]
+  check "check-final accepts a separation premise whose instance the statement claims"
+    ((verdict r).ok && (rows r).any (·.witness == some "statement_claim")) s!"{r.out}{r.err}"
 
 /-! ## The replay's memory admission and strict command lines -/
 
