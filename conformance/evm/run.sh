@@ -24,5 +24,5 @@ status=0
   --junitxml="$out/$name.xml") > "$out/$name.log" 2>&1 || status=$?
 tail -3 "$out/$name.log"
 python3 "$here/summarize.py" "$out/$name.json" "$out/$name.xml" --cases "$out/$name.jsonl" \
-  --stats "$out/$name.jsonl.stats.json" || status=1
+  --stats "$out/$name.jsonl.stats.json" --out-of-scope "$here/out-of-scope.toml" || status=1
 exit $status

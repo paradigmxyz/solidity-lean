@@ -1,10 +1,12 @@
 """Count the outcomes of a conformance run per fork and format, and fail unless it is complete.
 
-    python3 summarize.py OUT.json --cases CASES --stats CASES.stats.json JUNIT.xml...
+    python3 summarize.py OUT.json --cases CASES --stats CASES.stats.json \
+        --out-of-scope out-of-scope.toml JUNIT.xml...
 
 Writes the Summary to OUT.json and its counts as a Markdown table to stdout (and to
-$GITHUB_STEP_SUMMARY when set). Exits 1 when a case failed, errored or was skipped, when a check
-of the module failed, or when the accounting is off: the reports must hold each case of CASES
+$GITHUB_STEP_SUMMARY when set). Exits 1 when a case failed, errored or was skipped, when a case
+failed as expected (xfail) without out-of-scope.toml listing it, when a check of the module
+failed, or when the accounting is off: the reports must hold each case of CASES
 exactly once, and for every fork and format of the selection exactly the number it selected,
 which is never 0, and no other fork or format.
 """
@@ -21,11 +23,13 @@ from conformance_schema import (  # noqa: E402
     CaseRow,
     Count,
     Failure,
+    OutOfScopeList,
     Selection,
     Summary,
     dump_json,
     load_json,
     load_jsonl,
+    load_toml,
     read_junit,
 )
 
@@ -56,7 +60,9 @@ def main() -> int:
     parser.add_argument("reports", nargs="+", type=Path)
     parser.add_argument("--cases", type=Path, required=True)
     parser.add_argument("--stats", type=Path, required=True)
+    parser.add_argument("--out-of-scope", type=Path, required=True)
     args = parser.parse_args()
+    declared = {e.id for e in load_toml(OutOfScopeList, args.out_of_scope).case}
     rows = load_jsonl(CaseRow, args.cases)
     selection = load_json(Selection, args.stats)
     tallies: dict[tuple[str, str], Tally] = {}
@@ -72,8 +78,14 @@ def main() -> int:
             seen[case.case_id] += 1
             if case.result == "passed":
                 tally.passed += 1
-            elif case.result == "xfail":
+            elif (case.result == "xfail" and case.case_id in declared
+                  and case.out_of_scope is not None):
                 tally.out_of_scope += 1
+            elif case.result == "xfail":
+                # Out of scope only by out-of-scope.toml, never by a marker alone.
+                tally.failed += 1
+                failures.append(Failure(case.case_id, case.fork, case.format,
+                                        "undeclared_xfail", case.message[:500]))
             else:
                 if case.result == "skipped":
                     tally.skipped += 1

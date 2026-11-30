@@ -277,9 +277,11 @@ def junit(path, cases):
     for case in cases:
         cid, fork, result = case[:3]
         message = case[3] if len(case) > 3 else "AssertionError: x"
+        reason = '<property name="out_of_scope" value="r"/>' if result == "xfail" else ""
         props = (f'<properties><property name="case_id" value="{cid}"/>'
                  f'<property name="fork" value="{fork}"/>'
-                 f'<property name="format" value="state_test"/></properties>') if fork else ""
+                 f'<property name="format" value="state_test"/>{reason}</properties>') if fork else ""
+        result = "xfail" if result == "xfail_unmarked" else result
         name = f"test_case[{cid}]" if fork else cid
         inner = {"passed": "", "failed": f'<failure message="{message}"/>',
                  "error": f'<error message="{message}"/>',
@@ -298,8 +300,11 @@ def case_rows(ids, fork="Osaka"):
 class Summarize(Tmp):
     """summarize.py fails a run with any failure or skip, or whose accounting is off."""
 
-    def summarize(self, cases, rows=None, selected=None):
-        """rows: the ids of the cases file (default: the reported ids); selected: per fork."""
+    def summarize(self, cases, rows=None, selected=None, declared=("b",)):
+        """rows: the ids of the cases file (default: the reported ids); selected: per fork;
+        declared: the ids out-of-scope.toml lists."""
+        (self.tmp / "oos.toml").write_text("".join(
+            f'[[case]]\nid = "{i}"\nfork = "Osaka"\nreason = "r"\nsource = "s"\n' for i in declared))
         ids = [c[0] for c in cases if c[1]] if rows is None else rows
         (self.tmp / "c.jsonl").write_text(case_rows(ids))
         sel = selected if selected is not None else {"Osaka": len(ids)}
@@ -307,7 +312,8 @@ class Summarize(Tmp):
             {"fork": f, "format": "state_test", "cases": n, "selected": n, "without_code": 0}
             for f, n in sel.items()]}))
         return run("summarize.py", self.tmp / "s.json", junit(self.tmp / "j.xml", cases),
-                   "--cases", self.tmp / "c.jsonl", "--stats", self.tmp / "c.stats.json")
+                   "--cases", self.tmp / "c.jsonl", "--stats", self.tmp / "c.stats.json",
+                   "--out-of-scope", self.tmp / "oos.toml")
 
     def test_passes_a_clean_run(self):
         r = self.summarize([("a", "Osaka", "passed"), ("b", "Osaka", "xfail")])
@@ -316,6 +322,16 @@ class Summarize(Tmp):
 
     def test_refuses_a_failure(self):
         self.assertEqual(self.summarize([("a", "Osaka", "failed")]).returncode, 1)
+
+    def test_refuses_an_undeclared_xfail(self):
+        r = self.summarize([("a", "Osaka", "passed"), ("b", "Osaka", "xfail")], declared=())
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("Osaka state_test b: undeclared_xfail", r.stdout)
+
+    def test_refuses_an_xfail_without_its_reason(self):
+        r = self.summarize([("a", "Osaka", "passed"), ("b", "Osaka", "xfail_unmarked")])
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("Osaka state_test b: undeclared_xfail", r.stdout)
 
     def test_refuses_a_skip(self):
         self.assertEqual(self.summarize([("a", "Osaka", "skipped")]).returncode, 1)
