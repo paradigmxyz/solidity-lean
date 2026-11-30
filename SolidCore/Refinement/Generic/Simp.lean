@@ -363,6 +363,17 @@ def sByte (K : Facts) (a b : WExpr) : WExpr :=
     else .bin .byte a b
   | _ => .bin .byte a b
 
+/-- `eq (shr s x) c` as `eq x (c * 2 ^ s)` when the facts know the low `s` bits of `x` are zero
+(`shl (256 - s) x` taken as zero, the check of a `bytesN` parameter), and as zero when `c` is
+too large for a word shifted right by `s`. -/
+def sEqShr (K : Facts) (a b : WExpr) : WExpr :=
+  match a, b with
+  | .bin .shr (.lit s) x, .lit c =>
+    if 0 < s ∧ s < 256 ∧ K.lookup (.bin .shl (.lit (256 - s)) x) = some false then
+      if c % wordSize < 2 ^ (256 - s) then .bin .eq x (.lit (c % wordSize * 2 ^ s)) else .lit 0
+    else .bin .eq a b
+  | _, _ => .bin .eq a b
+
 /-- A binary operation on simplified operands. -/
 def sBin (K : Facts) (op : BinOp) (a b : WExpr) : WExpr :=
   match a, b with
@@ -377,7 +388,7 @@ def sBin (K : Facts) (op : BinOp) (a b : WExpr) : WExpr :=
     | .shr => sShift .shr a b
     | .byte => sByte K a b
     | .add => sAdd a b
-    | .eq => if a = b then .lit 1 else .bin .eq a b
+    | .eq => if a = b then .lit 1 else sEqShr K a b
     | _ => .bin op a b
 
 /-- A unary operation on a simplified operand: `uint256`'s multiplication overflow check
@@ -531,6 +542,50 @@ theorem eval_sByte {ρ : Val} {K : Facts} (h : K.Hold ρ) (a b : WExpr) :
     · rfl
   · rfl
 
+theorem eq_div_iff_of_mod {X s c : Nat} (hm : X % 2 ^ s = 0) : X / 2 ^ s = c ↔ X = c * 2 ^ s := by
+  have hX : X = X / 2 ^ s * 2 ^ s := (Nat.div_mul_cancel (Nat.dvd_of_mod_eq_zero hm)).symm
+  constructor
+  · intro h; rw [← h]; exact hX
+  · intro h; rw [h, Nat.mul_div_cancel _ (Nat.two_pow_pos s)]
+
+theorem eval_sEqShr {ρ : Val} {K : Facts} (h : K.Hold ρ) (a b : WExpr) :
+    (sEqShr K a b).eval ρ = (WExpr.bin .eq a b).eval ρ := by
+  unfold sEqShr
+  split
+  · rename_i s x c
+    split
+    · rename_i hc
+      obtain ⟨hs0, hs, hl⟩ := hc
+      have hz := (Facts.lookup_sound h hl).mpr rfl
+      have hX := x.eval_lt ρ
+      have hsW : s % wordSize = s := Nat.mod_eq_of_lt (by simp only [wordSize]; omega)
+      have hkW : (256 - s) % wordSize = 256 - s := Nat.mod_eq_of_lt (by simp only [wordSize]; omega)
+      simp only [WExpr.eval, BinOp.eval, hkW, show 256 - s < 256 by omega, ↓reduceIte, Nat.mod_mod] at hz
+      have hm : x.eval ρ % 2 ^ s = 0 := by
+        have := (shl_mod_eq_zero (x.eval ρ) (show 256 - s ≤ 256 by omega)).mp hz
+        rwa [show 256 - (256 - s) = s by omega] at this
+      have hq : x.eval ρ / 2 ^ s < wordSize :=
+        Nat.lt_of_le_of_lt (Nat.div_le_self _ _) hX
+      split
+      · rename_i hcs
+        have hlt : c % wordSize * 2 ^ s < wordSize := by
+          have : c % wordSize * 2 ^ s < 2 ^ (256 - s) * 2 ^ s :=
+            Nat.mul_lt_mul_of_pos_right hcs (Nat.two_pow_pos s)
+          rwa [← Nat.pow_add, show 256 - s + s = 256 by omega] at this
+        simp only [WExpr.eval, BinOp.eval, hsW, hs, ↓reduceIte, Nat.mod_eq_of_lt hq,
+          Nat.mod_eq_of_lt hlt, eq_div_iff_of_mod hm]
+      · rename_i hcs
+        have hne : x.eval ρ / 2 ^ s ≠ c % wordSize := by
+          intro he
+          have : x.eval ρ / 2 ^ s < 2 ^ (256 - s) := by
+            rw [Nat.div_lt_iff_lt_mul (Nat.two_pow_pos s), ← Nat.pow_add,
+              show 256 - s + s = 256 by omega]
+            exact hX
+          omega
+        simp [WExpr.eval, BinOp.eval, hsW, hs, Nat.mod_eq_of_lt hq, hne]
+    · rfl
+  · rfl
+
 theorem eval_sBin {ρ : Val} {K : Facts} (h : K.Hold ρ) (op : BinOp) (a b : WExpr) :
     (sBin K op a b).eval ρ = (WExpr.bin op a b).eval ρ := by
   unfold sBin
@@ -550,10 +605,10 @@ theorem eval_sBin {ρ : Val} {K : Facts} (h : K.Hold ρ) (op : BinOp) (a b : WEx
     case byte => exact eval_sByte h a b
     case add => exact eval_sAdd ρ a b
     case eq =>
-      show (if a = b then WExpr.lit 1 else .bin .eq a b).eval ρ = _
+      show (if a = b then WExpr.lit 1 else sEqShr K a b).eval ρ = _
       by_cases hab : a = b
       · subst hab; simp [WExpr.eval, BinOp.eval]
-      · rw [if_neg hab]
+      · rw [if_neg hab]; exact eval_sEqShr h a b
     all_goals rfl
 
 theorem eval_sUn {ρ : Val} {K : Facts} (h : K.Hold ρ) (op : UnOp) (a : WExpr) :
