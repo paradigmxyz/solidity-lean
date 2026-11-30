@@ -190,16 +190,28 @@ def push (f : Finding) : AuditM Unit :=
 def fact (e : Expr) : AuditM Unit :=
   liftM (m := StateRefT Out MetaM) (modify fun o => { o with facts := o.facts.push e })
 
-/-- The kind of a constant: by name, then by a "Named hypothesis" docstring on a definition. -/
+/-- Whether a type is a proposition-valued family, `∀ x₁ … xₙ, Prop`, read syntactically. -/
+def resultIsProp : Expr → Bool
+  | .forallE _ _ b _ => resultIsProp b
+  | .mdata _ e => resultIsProp e
+  | .sort u => u == .zero
+  | _ => false
+
+/-- The kind of a constant: by name, then by a "Named hypothesis" docstring on a definition. Only a
+proposition-valued constant is a premise (outside the registry): a name pattern or a docstring on
+data, such as EthLib's `MessageRunner` type, names no premise. -/
 def kindOf (c : Name) : AuditM (Option Kind) := do
   if let some k := (← get).kinds[c]? then return k
+  let propValued := match (← getEnv).find? c with
+    | some ci => resultIsProp ci.type
+    | none => false
   let k ← match kindByName c with
-    | some k => pure (some k)
+    | some k => pure (if (registry.lookup c).isSome || propValued then some k else none)
     | none =>
       match (← getEnv).find? c with
       | some (.defnInfo _) | some (.opaqueInfo _) =>
         match ← findDocString? (← getEnv) c with
-        | some d => pure (if (d.splitOn "Named hypothes").length > 1 then some .runner else none)
+        | some d => pure (if propValued && (d.splitOn "Named hypothes").length > 1 then some .runner else none)
         | none => pure none
       | _ => pure none
   modify fun s => { s with kinds := s.kinds.insert c k }
