@@ -4,6 +4,8 @@ import Certify.WP.Gas
 import Certify.Schema.Document
 import Certify.Command
 import Certify.Rules
+import Certify.SpecConnect.Probe
+import Certify.SpecToBytecode
 import Certify.Audit
 
 /-! # Certify

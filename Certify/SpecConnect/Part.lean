@@ -1,0 +1,108 @@
+import Certify.Command
+import Certify.SpecConnect.Command
+import Certify.SpecConnect.SpecExport
+
+/-!
+# `#certify spec_connect "<request>"`
+
+The spec connection as a part of `#certify` (Certify/Command.lean): the configuration comes from the
+`certify_request` and its documents, and the outcome is the part's `lean_report`.
+
+* The core module's namespace is `<request.module>.Lowering`, the connection's `<request.name>.SpecConnect`.
+* The bundle is the `spec_export` document's contract `request.contract`. When the run's exported spec
+  module (`<module>.gen.<C>.Spec.<C>`) is imported, the document's bundle must be it (the elaborator's
+  definitional equality, the kernel's when the module checks); otherwise this part defines that constant
+  (and `<C>_ctor`, `<C>_ctorGhostSets`) from the document.
+* `any_caller` and the routes come from the request (`configOfRequest`: a `loopErasure` or `while` route
+  selects `--loops` and the core module `<module>.LoopCore`, a `while` route its obligation module
+  `<name>.Loops.<F>.Obl`, an `unrolled` one the unrolled stage); the constructor's arguments from the
+  request's widths under `--loops`, else by the core module (`ctorWidths`, `deployed_of`); the ghost
+  state fixed, as the driver connects the certified tier; `<ns>.digest_eq` joins the kernel checks'
+  equations when the core module has it.
+* Each published theorem is reported `checked` with its statement and axioms; each refusal `refused`,
+  each failed obligation `failed` (with its unsolved goal), each kernel-checked counterexample `refuted`,
+  with class `spec refused`, `spec failed` or `spec refuted`.
+-/
+
+namespace Certify.SpecConnect
+
+open Lean Elab Command Certify Schema
+
+/-- The while route's obligation module of the spec function `fn` of a run, as the driver lays it
+out (loop_cuts.py's step 3w): module `<name>.Loops.<F>.Obl`, whose namespace `<module>.Loops.<F>`
+defines the loop data `wd` and the erased tree `Te`. -/
+def whileInputOf (req : CertifyRequest) (fn : String) : WhileInput :=
+  let fid := Name.mkSimple (ident fn)
+  { name := fn, module := req.name.toName ++ `Loops ++ fid ++ `Obl, ns := req.module.toName ++ `Loops ++ fid }
+
+/-- The configuration of the spec connection of a request, with the bundle `bundle`. The request's
+routes select spec_connect.py's options: a `loopErasure` or `while` route `--loops` (the core module is
+then `<module>.LoopCore`), each `while` route a `--while` input (`whileInputOf`), an `unrolled` one the
+unrolled stage; `generic` routes none. The constructor's arguments: with `--loops`, the request's
+constructor widths (`--ctor-args` when it has any); otherwise the core module decides (`ctorWidths` and
+`deployed_of`). -/
+def configOfRequest (env : Environment) (req : CertifyRequest) (bundle : Name) : Config :=
+  let run := req.module.toName
+  let isLoop (r : FunctionRoute) : Bool := match r.route with
+    | .loopErasure _ | .while _ => true
+    | _ => false
+  let loops := req.routes.any isLoop
+  let ns := run ++ (if loops then `LoopCore else `Lowering)
+  { coreModule := ns, «namespace» := ns, bundle, moduleName := req.name.toName ++ `SpecConnect,
+    ghostFixed := true, anyCaller := req.anyCaller,
+    «using» := if env.contains (ns ++ `digest_eq) then #[ns ++ `digest_eq] else #[],
+    imports := if req.routes.any (fun r => match r.route with | .unrolled .. => true | _ => false)
+        || env.header.moduleNames.contains `Verify.Generic.UnrollSpec then #[`Verify.Generic.UnrollSpec] else #[],
+    loops,
+    whiles := req.routes.filterMap fun r => match r.route with
+      | .while _ => some (whileInputOf req r.function)
+      | _ => none,
+    ctorArgs := if loops then some !req.constructorWidths.isEmpty else none,
+    specSlots := false }
+
+/-- `#certify spec_connect "<request>"`. -/
+syntax (name := certifySpecConnect) "certify_spec_connect " str : command
+
+elab_rules : command
+  | `(certify_spec_connect $r) => runPart "spec_connect" r.getString do
+    let c ← read
+    let req := c.req
+    let some doc ← PartM.document? "spec_export" | throwError "spec_connect: the request names no spec_export document"
+    let ce ← match contractOfJson doc req.contract with
+      | .ok ce => pure ce
+      | .error e => throwError "spec_connect: {e}"
+    let C := req.contract.toName
+    let bundle := req.module.toName ++ `gen ++ C ++ `Spec ++ C
+    if (← getEnv).contains bundle then
+      let same ← liftTermElabM <| Meta.isDefEq (mkConst bundle) (toExpr ce.bundle)
+      unless same do throwError "spec_connect: the spec_export document's bundle is not {bundle}"
+      PartM.probe "bundle" (Json.mkObj [("constant", toJson bundle.toString), ("from", "imported module")])
+    else
+      liftCoreM <| addContractExport bundle ce
+      PartM.probe "bundle" (Json.mkObj [("constant", toJson bundle.toString), ("from", "spec_export")])
+    let cfg := configOfRequest (← getEnv) req bundle
+    let mod := cfg.moduleName
+    let (_, s) ← liftM (m := CommandElabM) ((runSpec mod cfg).run { log := false })
+    for f in s.failures do
+      let (status, cls) := if f.obligation == "refused (unproved)" || f.function == "*" then
+          (TheoremStatus.refused, "spec refused") else (.failed, "spec failed")
+      let t : TheoremResult := { name := s!"{mod}.{f.function}.{f.obligation}", status := status, why := some f.reason, statement := f.goal, failureClass := some cls }
+      PartM.record t
+    for r in s.refuted do
+      let t : TheoremResult := { name := s!"{mod}.refutation", status := .refuted, why := some r, failureClass := some "spec refuted" }
+      PartM.record t
+    for n in s.proved do
+      let name := n.toName
+      let env ← getEnv
+      let some ci := env.find? name | continue
+      let axs ← liftCoreM <| collectAxioms name
+      let stmt ← liftTermElabM <| do return toString (← Meta.ppExpr ci.type)
+      let t : TheoremResult := { name := n, status := .checked, axioms := axs.map toString, statement := some stmt }
+      PartM.record t
+    PartM.probe "proved" (toJson s.proved)
+    unless s.failures.isEmpty && s.refuted.isEmpty do
+      throwError "spec_connect: {s.failures.size} failures, {s.refuted.size} refutations (see the report)"
+
+macro_rules | `(#certify spec_connect $r) => `(certify_spec_connect $r)
+
+end Certify.SpecConnect
