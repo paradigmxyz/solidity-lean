@@ -127,21 +127,40 @@ def Finding.describe (f : Finding) : String :=
   | "unknown", _, _, _ => base ++ "; its polarity is unknown (inside data, a decision or an inductive family, or past the unfolding budget)"
   | _, _, _, _ => base
 
-def Finding.toJVal (f : Finding) : JVal :=
-  .obj <|
-    #[("premise", .str f.premise.toString), ("kind", .str f.kind.toString),
-      ("position", .str f.position), ("refused", .bool f.refused),
-      ("path", .arr (f.path.toArray.map .str))] ++
-    (match f.instance? with | some i => #[("instance", .str i)] | none => #[]) ++
-    (match f.witness? with | some w => #[("witness", .str w.toString)] | none => #[])
+/-- A finding as check-final reports it (the `premises` probe), encoded and decoded by the derived
+instances only. -/
+structure Row where
+  premise : String
+  kind : String
+  position : String
+  refused : Bool
+  path : Array String
+  «instance» : Option String := none
+  witness : Option String := none
+  deriving ToJson, FromJson, Inhabited
 
-def Finding.toJson (f : Finding) : Json :=
-  Json.mkObj <|
-    [("premise", Json.str f.premise.toString), ("kind", Json.str f.kind.toString),
-     ("position", Json.str f.position), ("refused", Json.bool f.refused),
-     ("path", Json.arr (f.path.toArray.map Json.str))] ++
-    (match f.instance? with | some i => [("instance", Json.str i)] | none => []) ++
-    (match f.witness? with | some w => [("witness", Json.str w.toString)] | none => [])
+def Finding.toRow (f : Finding) : Row :=
+  { premise := f.premise.toString, kind := f.kind.toString, position := f.position,
+    refused := f.refused, path := f.path.toArray, «instance» := f.instance?,
+    witness := f.witness?.map toString }
+
+/-- check-final's result as far as the premises go, decoded from its JSON line in one step. -/
+structure Verdict where
+  ok : Bool
+  error : Option String := none
+  premises : Option (Array Row) := none
+  deriving FromJson, Inhabited
+
+/-- Lean's JSON as the audit commands' ordered JSON (an object's keys sorted, as Lean keeps them). -/
+partial def jvalOf : Json → JVal
+  | .null => .null
+  | .bool b => .bool b
+  | .num n => if n.exponent == 0 then .num n.mantissa else .str (toString n)
+  | .str s => .str s
+  | .arr xs => .arr (xs.map jvalOf)
+  | .obj kvs => .obj (kvs.foldl (fun acc k v => acc.push (k, jvalOf v)) #[])
+
+def Finding.toJVal (f : Finding) : JVal := jvalOf (toJson f.toRow)
 
 /-- Where the walk is. `locals` are the binders and hypothesis proofs of the statement's own
 spine (outside every hypothesis); `root?` is the hypothesis the walk is inside, with the spine's
