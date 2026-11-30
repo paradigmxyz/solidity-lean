@@ -53,7 +53,7 @@ structure Failure where
   reason : String
   goal : Option String := none
   counterexample : Option Json := none
-  deriving ToJson, Inhabited
+  deriving ToJson, FromJson, Inhabited
 
 /-- The command's verdict, written as JSON to `Config.output`. -/
 structure Verdict where
@@ -69,7 +69,7 @@ structure Verdict where
   /-- With `loops`: the hashes the module records (spec_connect.py's receipt, without the module's
   own SHA-256, which the driver takes of the file). -/
   receipt : Option Json := none
-  deriving ToJson
+  deriving ToJson, FromJson
 
 /-! ## Evaluation in the interpreter -/
 

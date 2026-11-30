@@ -42,13 +42,10 @@ def intOfJson? (j : Json) : Except String Int :=
     | none => .error s!"{s.quote} is not a decimal integer"
   | j => .error s!"expected a decimal string, got {(j.compress.take 80).toString}"
 
-/-- An `Int` of the schema that is never negative (a slot's `n`): a canonical decimal string. -/
-def natOfDecimal? (j : Json) : Except String Nat := do
-  let n ← intOfJson? j
-  if n < 0 then .error s!"expected a natural number, got {n}" else .ok n.toNat
-
 local instance (priority := high) : FromJson Nat := ⟨natOfJson?⟩
 local instance (priority := high) : FromJson Int := ⟨intOfJson?⟩
+/-- An `Int` of the schema is written as a decimal string. -/
+local instance (priority := high) : ToJson Int := ⟨fun i => .str (toString i)⟩
 
 deriving instance FromJson for SolidCore.Spec.Ty
 deriving instance ToJson for SolidCore.Spec.Ty
@@ -66,92 +63,104 @@ deriving instance ToExpr for SolidCore.Spec.BinOp
 section
 open SolidCore.Spec
 
-/-- One constructor in the derived encoding: `{"ctor": {"field": value, ..}}`. -/
-def ctorJson (c : String) (fs : List (String × Json)) : Json := Json.mkObj [(c, Json.mkObj fs)]
+/-! Spec terms and places are read and written through `SpecJ`: their constructors (whose names are
+distinct) in one inductive type, with the schema's field names and a slot's `n` as an `Int` (a
+decimal string, like a literal's `v`), whose `FromJson` and `ToJson` are derived. A term or place is
+decoded once into it, then converted: a place where a term belongs (or the reverse) and a negative
+slot are refused (`Schema.Form.specDefs` refuses them first). -/
+
+/-- A spec term or place as the schema writes it (`spec.rs`'s `Term` and `Place`). -/
+inductive SpecJ where
+  | lit (v : Int)
+  | arg (i : Nat)
+  | ret (i : Nat)
+  | var (name : String)
+  | env (v : SolidCore.Spec.EnvVar)
+  | load (place : SpecJ) (offset : SpecJ) (size : Nat) (ty : SolidCore.Spec.Ty)
+  | len (place : SpecJ)
+  | ghost (name : String) (keys : List SpecJ)
+  | old (e : SpecJ)
+  | un (op : SolidCore.Spec.UnOp) (e : SpecJ)
+  | bin (op : SolidCore.Spec.BinOp) (a b : SpecJ)
+  | shl (e : SpecJ) (k : Nat)
+  | shr (e : SpecJ) (k : Nat)
+  | ite (c a b : SpecJ)
+  | all (x : String) (ty : SolidCore.Spec.Ty) (body : SpecJ)
+  | ex (x : String) (ty : SolidCore.Spec.Ty) (body : SpecJ)
+  | call (fn : String) (args : List SpecJ)
+  | slot (n : Int)
+  | offset (base : SpecJ) (k : SpecJ)
+  | entry (base : SpecJ) (key : SpecJ)
+  | elem (base : SpecJ) (index : SpecJ) (slots : Nat)
+  | packedElem (base : SpecJ) (index : SpecJ) (perSlot : Nat)
+  deriving Inhabited, FromJson, ToJson
 
 mutual
-/-- A spec term in Lean's derived JSON encoding (not derived for the mutual `Term` and `Place`), with
-the schema's integers that can exceed 2^53 (a literal's `v`, a slot's `n`) as decimal strings. -/
-partial def termJson : SolidCore.Spec.Term → Json
-  | .lit v => ctorJson "lit" [("v", .str (toString v))]
-  | .arg i => ctorJson "arg" [("i", toJson i)]
-  | .ret i => ctorJson "ret" [("i", toJson i)]
-  | .var x => ctorJson "var" [("name", toJson x)]
-  | .env v => ctorJson "env" [("v", toJson v)]
-  | .load p o s t => ctorJson "load" [("place", placeJson p), ("offset", termJson o), ("size", toJson s), ("ty", toJson t)]
-  | .len p => ctorJson "len" [("place", placeJson p)]
-  | .ghost x ks => ctorJson "ghost" [("name", toJson x), ("keys", Json.arr (ks.map termJson).toArray)]
-  | .old e => ctorJson "old" [("e", termJson e)]
-  | .un op e => ctorJson "un" [("op", toJson op), ("e", termJson e)]
-  | .bin op a b => ctorJson "bin" [("op", toJson op), ("a", termJson a), ("b", termJson b)]
-  | .shl e k => ctorJson "shl" [("e", termJson e), ("k", toJson k)]
-  | .shr e k => ctorJson "shr" [("e", termJson e), ("k", toJson k)]
-  | .ite c a b => ctorJson "ite" [("c", termJson c), ("a", termJson a), ("b", termJson b)]
-  | .all x ty b => ctorJson "all" [("x", toJson x), ("ty", toJson ty), ("body", termJson b)]
-  | .ex x ty b => ctorJson "ex" [("x", toJson x), ("ty", toJson ty), ("body", termJson b)]
-  | .call f as => ctorJson "call" [("fn", toJson f), ("args", Json.arr (as.map termJson).toArray)]
+/-- The schema's form of a spec term. -/
+partial def termJ : SolidCore.Spec.Term → SpecJ
+  | .lit v => .lit v
+  | .arg i => .arg i
+  | .ret i => .ret i
+  | .var x => .var x
+  | .env v => .env v
+  | .load p o sz t => .load (placeJ p) (termJ o) sz t
+  | .len p => .len (placeJ p)
+  | .ghost x ks => .ghost x (ks.map termJ)
+  | .old e => .old (termJ e)
+  | .un op e => .un op (termJ e)
+  | .bin op a b => .bin op (termJ a) (termJ b)
+  | .shl e k => .shl (termJ e) k
+  | .shr e k => .shr (termJ e) k
+  | .ite c a b => .ite (termJ c) (termJ a) (termJ b)
+  | .all x ty b => .all x ty (termJ b)
+  | .ex x ty b => .ex x ty (termJ b)
+  | .call f as => .call f (as.map termJ)
 
-/-- A spec place in Lean's derived JSON encoding. -/
-partial def placeJson : Place → Json
-  | .slot n => ctorJson "slot" [("n", .str (toString n))]
-  | .offset b k => ctorJson "offset" [("base", placeJson b), ("k", termJson k)]
-  | .entry b k => ctorJson "entry" [("base", placeJson b), ("key", termJson k)]
-  | .elem b i s => ctorJson "elem" [("base", placeJson b), ("index", termJson i), ("slots", toJson s)]
-  | .packedElem b i s => ctorJson "packedElem" [("base", placeJson b), ("index", termJson i), ("perSlot", toJson s)]
+/-- The schema's form of a spec place. -/
+partial def placeJ : Place → SpecJ
+  | .slot n => .slot (Int.ofNat n)
+  | .offset b k => .offset (placeJ b) (termJ k)
+  | .entry b k => .entry (placeJ b) (termJ k)
+  | .elem b i sl => .elem (placeJ b) (termJ i) sl
+  | .packedElem b i ps => .packedElem (placeJ b) (termJ i) ps
 end
-
-/-- The one constructor of a derived-encoding object, and its fields. -/
-def ctorOf (j : Json) : Except String (String × Json) := do
-  let .obj kvs := j | throw s!"expected a constructor object, got {j.compress}"
-  match kvs.toList with
-  | [(c, v)] => pure (c, v)
-  | _ => throw s!"expected one constructor, got {j.compress}"
 
 mutual
-partial def termOfJson (j : Json) : Except String SolidCore.Spec.Term := do
-  let (c, v) ← ctorOf j
-  let f {α} [FromJson α] (k : String) : Except String α := v.getObjValAs? α k
-  let t (k : String) : Except String SolidCore.Spec.Term := do termOfJson (← v.getObjVal? k)
-  let ts (k : String) : Except String (List SolidCore.Spec.Term) := do
-    let a ← (← v.getObjVal? k).getArr?
-    a.toList.mapM termOfJson
-  match c with
-  | "lit" => return .lit (← f "v")
-  | "arg" => return .arg (← f "i")
-  | "ret" => return .ret (← f "i")
-  | "var" => return .var (← f "name")
-  | "env" => return .env (← f "v")
-  | "load" => return .load (← placeOfJson (← v.getObjVal? "place")) (← t "offset") (← f "size") (← f "ty")
-  | "len" => return .len (← placeOfJson (← v.getObjVal? "place"))
-  | "ghost" => return .ghost (← f "name") (← ts "keys")
-  | "old" => return .old (← t "e")
-  | "un" => return .un (← f "op") (← t "e")
-  | "bin" => return .bin (← f "op") (← t "a") (← t "b")
-  | "shl" => return .shl (← t "e") (← f "k")
-  | "shr" => return .shr (← t "e") (← f "k")
-  | "ite" => return .ite (← t "c") (← t "a") (← t "b")
-  | "all" => return .all (← f "x") (← f "ty") (← t "body")
-  | "ex" => return .ex (← f "x") (← f "ty") (← t "body")
-  | "call" => return .call (← f "fn") (← ts "args")
-  | _ => throw s!"unknown SolidCore.Spec.Term constructor {c}"
+/-- The spec term of its schema form, refusing a place. -/
+partial def SpecJ.toTerm : SpecJ → Except String SolidCore.Spec.Term
+  | .lit v => pure (.lit v)
+  | .arg i => pure (.arg i)
+  | .ret i => pure (.ret i)
+  | .var x => pure (.var x)
+  | .env v => pure (.env v)
+  | .load p o sz t => return .load (← p.toPlace) (← o.toTerm) sz t
+  | .len p => return .len (← p.toPlace)
+  | .ghost x ks => return .ghost x (← ks.mapM SpecJ.toTerm)
+  | .old e => return .old (← e.toTerm)
+  | .un op e => return .un op (← e.toTerm)
+  | .bin op a b => return .bin op (← a.toTerm) (← b.toTerm)
+  | .shl e k => return .shl (← e.toTerm) k
+  | .shr e k => return .shr (← e.toTerm) k
+  | .ite c a b => return .ite (← c.toTerm) (← a.toTerm) (← b.toTerm)
+  | .all x ty b => return .all x ty (← b.toTerm)
+  | .ex x ty b => return .ex x ty (← b.toTerm)
+  | .call f as => return .call f (← as.mapM SpecJ.toTerm)
+  | p => throw s!"expected a term, got the place {(toJson p).compress.take 80}"
 
-partial def placeOfJson (j : Json) : Except String Place := do
-  let (c, v) ← ctorOf j
-  let t (k : String) : Except String SolidCore.Spec.Term := do termOfJson (← v.getObjVal? k)
-  let p (k : String) : Except String Place := do placeOfJson (← v.getObjVal? k)
-  match c with
-  | "slot" => return .slot (← natOfDecimal? (← v.getObjVal? "n"))
-  | "offset" => return .offset (← p "base") (← t "k")
-  | "entry" => return .entry (← p "base") (← t "key")
-  | "elem" => return .elem (← p "base") (← t "index") (← v.getObjValAs? Nat "slots")
-  | "packedElem" => return .packedElem (← p "base") (← t "index") (← v.getObjValAs? Nat "perSlot")
-  | _ => throw s!"unknown Place constructor {c}"
+/-- The spec place of its schema form, refusing a term and a negative slot. -/
+partial def SpecJ.toPlace : SpecJ → Except String Place
+  | .slot n => if n < 0 then throw s!"expected a natural number, got {n}" else pure (.slot n.toNat)
+  | .offset b k => return .offset (← b.toPlace) (← k.toTerm)
+  | .entry b k => return .entry (← b.toPlace) (← k.toTerm)
+  | .elem b i sl => return .elem (← b.toPlace) (← i.toTerm) sl
+  | .packedElem b i ps => return .packedElem (← b.toPlace) (← i.toTerm) ps
+  | t => throw s!"expected a place, got the term {(toJson t).compress.take 80}"
 end
 
-instance : ToJson SolidCore.Spec.Term := ⟨termJson⟩
-instance : ToJson Place := ⟨placeJson⟩
-instance : FromJson SolidCore.Spec.Term := ⟨termOfJson⟩
-instance : FromJson Place := ⟨placeOfJson⟩
+instance : ToJson SolidCore.Spec.Term := ⟨fun t => toJson (termJ t)⟩
+instance : ToJson Place := ⟨fun p => toJson (placeJ p)⟩
+instance : FromJson SolidCore.Spec.Term := ⟨fun j => do (← fromJson? (α := SpecJ) j).toTerm⟩
+instance : FromJson Place := ⟨fun j => do (← fromJson? (α := SpecJ) j).toPlace⟩
 
 end
 
@@ -212,6 +221,65 @@ deriving instance FromJson for SolidCore.Spec.Bundle
 deriving instance ToJson for SolidCore.Spec.Bundle
 deriving instance ToExpr for SolidCore.Spec.Bundle
 
+/-! The `spec_export` document's body as structures with derived decoders, field for field as
+`spec.rs` names them (`Schema.Form.specExport` checks its whole shape first). -/
+
+/-- `spec::MappingSlots`. -/
+structure MappingSlotsJ where
+  flat : List Int
+  nested : List Int
+  deriving FromJson, ToJson
+
+/-- `spec::FnFacts`. -/
+structure FnFactsJ where
+  name : String
+  selector : Nat
+  slots : MappingSlotsJ
+  succeeds_if_nonpayable : Bool
+  env : List SolidCore.Spec.EnvVar
+  unclassified : List String
+  deriving FromJson, ToJson
+
+/-- `spec::CtorExport`. -/
+structure CtorExportJ where
+  fns : List SolidCore.Spec.SpecFn
+  fuel : Nat
+  params : List SolidCore.Spec.Ty
+  requires : List SolidCore.Spec.Term
+  ensures : List SolidCore.Spec.Term
+  succeeds_if : List SolidCore.Spec.Term
+  deriving FromJson, ToJson
+
+/-- `spec::ContractExport`: a ghost assignment is `[ghost, [keys, value]]` (Lean's
+`String × List Term × Term`), a function's ghost transition `[name, [selector, sets]]`. -/
+structure ContractExportJ where
+  name : String
+  bundle : SolidCore.Spec.Bundle
+  facts : List FnFactsJ
+  ctor_refused : Option String
+  ghost_refused : List (String × String)
+  ghost_sets : List (String × Nat × List (String × List SolidCore.Spec.Term × SolidCore.Spec.Term))
+  ctor_ghost_sets : List (String × List SolidCore.Spec.Term × SolidCore.Spec.Term)
+  ctor_ghost_sets_declared : Bool
+  ctor_export : Option CtorExportJ
+  deriving FromJson, ToJson
+
+/-- `spec::SpecManifest`. -/
+structure SpecManifestJ where
+  source : String
+  sourceSha256 : String
+  compiler : String
+  options : List String
+  bytecodeSha256 : String
+  deriving FromJson, ToJson
+
+/-- `spec::SpecExport`, the `spec_export` document's body. -/
+structure SpecExportJ where
+  manifest : SpecManifestJ
+  contracts : List ContractExportJ
+  trusted : List String
+  deriving FromJson, ToJson
+
 end SpecJson
 
 open SpecJson
@@ -219,15 +287,6 @@ open SpecJson
 example : FromJson SolidCore.Spec.Bundle := inferInstance
 example : ToExpr SolidCore.Spec.Place := inferInstance
 example : ToExpr SolidCore.Spec.Bundle := inferInstance
-
-/-- Reads a value with the decoders above, refusing JSON it does not re-encode to exactly (an
-unknown or missing field, a structure written as an array, a product not nested as Lean's, an
-integer not written as the schema writes it: an `Int` as a decimal string, a `u32` as a number). -/
-def strictSpec {α} [FromJson α] [ToJson α] (what : String) (j : Json) : Except String α := do
-  let v : α ← (fromJson? j).mapError (s!"{what}: " ++ ·)
-  unless toJson v == j do
-    throw s!"{what}: not in the schema's encoding: {(j.compress.take 200).toString}"
-  return v
 
 /-- A ghost assignment: Lean's `String × List Term × Term`, which is `String × (List Term × Term)`:
 the schema writes it `[ghost, [keys, value]]`. -/
@@ -248,63 +307,44 @@ structure ContractExport where
   ctorRefused : Option String
   ctorGhostSets : Option (List GhostSet)
 
-/-- One contract of a `spec_export` body (the schema's `ContractExport`), read strictly: every
-field, and no other; the bundle, ghost transitions, constructor spec and ghost assignments with the
-derived decoders, re-encoding to exactly what was read; the facts, refusals and flags checked against
-their forms. The ghost transitions are the Lean module's `C_ghostSets`: stated only when the contract
-has ghosts, each of a function the bundle specifies. -/
-def readContractExport (j : Json) : Except String ContractExport := do
-  let w := "spec_export.contracts"
-  Schema.onlyFields w j ["name", "bundle", "facts", "ctor_refused", "ghost_refused", "ghost_sets", "ctor_ghost_sets",
-    "ctor_ghost_sets_declared", "ctor_export"]
-  let name : String ← Schema.field w j "name"
-  let bundle : SolidCore.Spec.Bundle ← strictSpec s!"{w}[{name}].bundle" (j.getObjValD "bundle")
-  let facts ← (j.getObjValD "facts").getArr?.mapError (s!"{w}[{name}].facts: " ++ ·)
-  for f in facts do
-    Schema.checkForm s!"{w}[{name}].facts" Schema.Form.fnFacts f
-    let _ : List SolidCore.Spec.EnvVar ← strictSpec s!"{w}[{name}].facts.env" (f.getObjValD "env")
-  Schema.checkForm s!"{w}[{name}]" (.obj [("ctor_refused", .opt .str), ("ghost_refused", .arr (.pair .str .str)),
-    ("ctor_ghost_sets_declared", .bool)])
-    (Json.mkObj [("ctor_refused", j.getObjValD "ctor_refused"), ("ghost_refused", j.getObjValD "ghost_refused"),
-      ("ctor_ghost_sets_declared", j.getObjValD "ctor_ghost_sets_declared")])
-  let ghostRefused : List (String × String) ← strictSpec s!"{w}[{name}].ghost_refused" (j.getObjValD "ghost_refused")
-  let ctorRefused : Option String ← strictSpec s!"{w}[{name}].ctor_refused" (j.getObjValD "ctor_refused")
-  let ghostSets : List (String × Nat × List GhostSet) ←
-    strictSpec s!"{w}[{name}].ghost_sets" (j.getObjValD "ghost_sets")
-  let hasGhosts := !bundle.spec.ghosts.isEmpty
-  unless hasGhosts || ghostSets.isEmpty do
-    throw s!"{w}[{name}].ghost_sets: the contract has no ghosts, so it states no ghost transition"
-  for (f, sel, _) in ghostSets do
-    unless bundle.spec.specs.any (fun s => s.name == f && s.selector == sel) do
-      throw s!"{w}[{name}].ghost_sets: {f.quote} (selector {sel}) is not a function the bundle specifies"
-  let ctor ← match j.getObjValD "ctor_export" with
-    | .null => pure none
-    | e => do
-      Schema.onlyFields s!"{w}[{name}].ctor_export" e ["fns", "fuel", "params", "requires", "ensures", "succeeds_if"]
-      pure (some (← strictSpec "ctor_export.fns" (e.getObjValD "fns"), ← natOfJson? (e.getObjValD "fuel"),
-        ← strictSpec "ctor_export.params" (e.getObjValD "params"),
-        ← strictSpec "ctor_export.requires" (e.getObjValD "requires"),
-        ← strictSpec "ctor_export.ensures" (e.getObjValD "ensures"),
-        ← strictSpec "ctor_export.succeeds_if" (e.getObjValD "succeeds_if")))
-  let gsets : List GhostSet ← strictSpec s!"{w}[{name}].ctor_ghost_sets" (j.getObjValD "ctor_ghost_sets")
-  let declared := j.getObjValD "ctor_ghost_sets_declared" == Json.bool true
-  return { name, bundle, ghostSets := if hasGhosts then some ghostSets else none, ghostRefused, ctor,
-           ctorRefused := if ctor.isNone then ctorRefused else none,
-           ctorGhostSets := if declared then some gsets else none }
+/-- One contract of a `spec_export` body, from its decoded form: the ghost transitions are the Lean
+module's `C_ghostSets`, stated only when the contract has ghosts, each of a function the bundle
+specifies; the constructor's refusal counts only without its export, and its ghost assignments only
+when declared. -/
+def ContractExport.ofWire (c : ContractExportJ) : Except String ContractExport := do
+  let w := s!"spec_export.contracts[{c.name}]"
+  let hasGhosts := !c.bundle.spec.ghosts.isEmpty
+  unless hasGhosts || c.ghost_sets.isEmpty do
+    throw s!"{w}.ghost_sets: the contract has no ghosts, so it states no ghost transition"
+  for (f, sel, _) in c.ghost_sets do
+    unless c.bundle.spec.specs.any (fun s => s.name == f && s.selector == sel) do
+      throw s!"{w}.ghost_sets: {f.quote} (selector {sel}) is not a function the bundle specifies"
+  return { name := c.name, bundle := c.bundle, ghostSets := if hasGhosts then some c.ghost_sets else none,
+           ghostRefused := c.ghost_refused,
+           ctor := c.ctor_export.map fun e => (e.fns, e.fuel, e.params, e.requires, e.ensures, e.succeeds_if),
+           ctorRefused := if c.ctor_export.isNone then c.ctor_refused else none,
+           ctorGhostSets := if c.ctor_ghost_sets_declared then some c.ctor_ghost_sets else none }
 
-/-- The contracts of a `spec_export` body, read strictly: the whole body checked against its form
+/-- A `spec_export` body decoded once: its whole shape checked against its form
 (`Schema.Form.specExport`: every field and no other, each `Int` a decimal string and each `u32` a
-number) before any of it is decoded, then each contract (`readContractExport`). -/
-def readContractExports (body : Json) : Except String (List ContractExport) := do
+number of its width), then read into `SpecExportJ` by the derived decoders. -/
+def decodeSpecExport (body : Json) : Except String SpecExportJ := do
   Schema.checkForm "spec_export" Schema.Form.specExport body
-  let cs ← (body.getObjValD "contracts").getArr?.mapError ("spec_export.contracts: " ++ ·)
-  cs.toList.mapM readContractExport
+  (fromJson? body).mapError ("spec_export: " ++ ·)
 
-/-- The contract `name` of a `spec_export` document's body (by its name or its bundle's), or the
+/-- The contracts of a decoded `spec_export` body (`ContractExport.ofWire`). -/
+def SpecJson.SpecExportJ.contractExports (e : SpecExportJ) : Except String (List ContractExport) :=
+  e.contracts.mapM ContractExport.ofWire
+
+/-- The contracts of a `spec_export` body (`decodeSpecExport`, then `SpecExportJ.contractExports`). -/
+def readContractExports (body : Json) : Except String (List ContractExport) := do
+  (← decodeSpecExport body).contractExports
+
+/-- The contract `name` of a decoded `spec_export` body (by its name or its bundle's), or the
 only one when `name` is empty; refused when that is not exactly one contract, so a body with several
 contracts never yields its first by default (every contract of the body is read strictly first). -/
-def contractOfJson (body : Json) (name : String) : Except String ContractExport := do
-  let cs ← readContractExports body
+def SpecJson.SpecExportJ.contract (e : SpecExportJ) (name : String) : Except String ContractExport := do
+  let cs ← e.contractExports
   let picks := cs.filter fun c => name.isEmpty || c.name == name || c.bundle.spec.name == name
   match picks, name.isEmpty with
   | [c], _ => return c
@@ -312,6 +352,10 @@ def contractOfJson (body : Json) (name : String) : Except String ContractExport 
   | [], true => throw "spec_export: the document has no contract"
   | _, false => throw s!"spec_export: {picks.length} contracts are named {name}"
   | _, true => throw s!"spec_export: the document has {picks.length} contracts ({", ".intercalate (picks.map (·.name))}), so a contract must be named"
+
+/-- `SpecExportJ.contract` of a `spec_export` body (`decodeSpecExport`). -/
+def contractOfJson (body : Json) (name : String) : Except String ContractExport := do
+  (← decodeSpecExport body).contract name
 
 /-- Add `name : type := value` as a definition. -/
 def addDef (name : Name) (type value : Expr) : CoreM Unit := do

@@ -17,7 +17,7 @@ namespace Certify.SpecConnect
 
 open Lean
 
-instance : FromJson System.FilePath := ⟨fun j => return System.FilePath.mk (← j.getStr?)⟩
+instance : FromJson System.FilePath := ⟨fun j => return System.FilePath.mk (← fromJson? (α := String) j)⟩
 instance : ToJson System.FilePath := ⟨fun p => toJson p.toString⟩
 
 /-- `--while NAME=MODULE:NS`: the spec function `name`, whose loop is a while loop, is connected

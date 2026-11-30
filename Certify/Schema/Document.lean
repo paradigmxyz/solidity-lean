@@ -45,21 +45,6 @@ def parseVersion (s : String) : Except String (Nat × Nat) := do
 decoder; one without a decoder here is refused, never read as another version). -/
 def readable (v : Nat × Nat) : Bool := v == version
 
-/-- Refuses an object with a field outside `fields`, or without one of them: since version 2.0 every
-field is required and always written. -/
-def onlyFields (what : String) (j : Json) (fields : List String) : Except String Unit := do
-  let .obj kvs := j | .error s!"{what}: expected an object, got {(j.compress.take 80).toString}"
-  for (k, _) in kvs.toArray do
-    unless fields.contains k do .error s!"{what}: unknown field {k.quote}"
-  for k in fields do
-    if (j.getObjVal? k).toOption.isNone then .error s!"{what}: missing field {k.quote}"
-
-/-- A field that must be present (`null` counts as present). -/
-def field {α} [FromJson α] (what : String) (j : Json) (k : String) : Except String α :=
-  match j.getObjVal? k with
-  | .ok v => (fromJson? v).mapError (s!"{what}.{k}: " ++ ·)
-  | .error _ => .error s!"{what}: missing field {k.quote}"
-
 /-- Reads a value with its derived decoder, refusing JSON it does not re-encode to exactly: Lean's
 derived `FromJson` skips unknown fields and reads a missing `Option` field as `none`, and the
 derived `ToJson` writes every field (`none` as `null`), so the round trip refuses an unknown or
@@ -81,21 +66,11 @@ structure DocumentRef where
   kind : String
   path : String
   sha256 : String
-  deriving Repr, Inhabited
+  deriving Repr, Inhabited, FromJson, ToJson
 
 /-- A kind of the schema (`Form.kinds`), refusing any other. -/
 def checkKind (what kind : String) : Except String Unit :=
   unless Form.kinds.contains kind do .error s!"{what}: unknown kind {kind.quote}"
-
-instance : FromJson DocumentRef where
-  fromJson? j := do
-    onlyFields "document" j ["kind", "path", "sha256"]
-    let kind : String ← field "document" j "kind"
-    checkKind "document" kind
-    return { kind, path := ← field "document" j "path", sha256 := ← field "document" j "sha256" }
-
-instance : ToJson DocumentRef where
-  toJson d := Json.mkObj [("kind", d.kind), ("path", d.path), ("sha256", d.sha256)]
 
 /-- The tier a run asks for. -/
 inductive Tier where
@@ -115,12 +90,7 @@ instance : FromJson Tier where
 structure SourceFile where
   path : String
   sha256 : String
-  deriving Repr, Inhabited
-
-instance : FromJson SourceFile where
-  fromJson? j := do
-    onlyFields "source" j ["path", "sha256"]
-    return { path := ← field "source" j "path", sha256 := ← field "source" j "sha256" }
+  deriving Repr, Inhabited, FromJson
 
 /-- Lean's resource settings for the run. -/
 structure LeanOptions where
@@ -128,10 +98,16 @@ structure LeanOptions where
   maxRecDepth : Option Nat
   deriving Repr, Inhabited
 
+/-- `request::LeanOptions` as the schema writes it. -/
+structure LeanOptionsJ where
+  heartbeats : Nat
+  max_rec_depth : Option Nat
+  deriving FromJson
+
 instance : FromJson LeanOptions where
   fromJson? j := do
-    onlyFields "lean" j ["heartbeats", "max_rec_depth"]
-    return { heartbeats := ← field "lean" j "heartbeats", maxRecDepth := ← field "lean" j "max_rec_depth" }
+    let o : LeanOptionsJ ← fromJson? j
+    return { heartbeats := o.heartbeats, maxRecDepth := o.max_rec_depth }
 
 /-- An integer of the interchange that may exceed 2^53: a decimal string. -/
 structure BigInt where
@@ -156,14 +132,7 @@ structure SucceedsWitness where
   arity : Nat
   args : Array BigInt
   value : BigInt
-  deriving Repr, Inhabited
-
-instance : FromJson SucceedsWitness where
-  fromJson? j := do
-    let w := "succeeds_witness"
-    onlyFields w j ["function", "selector", "arity", "args", "value"]
-    return { function := ← field w j "function", selector := ← field w j "selector",
-             arity := ← field w j "arity", args := ← field w j "args", value := ← field w j "value" }
+  deriving Repr, Inhabited, FromJson
 
 /-- How a function's source stage is connected; `loop` indexes the run's `source_facts` loops. -/
 inductive Route where
@@ -171,34 +140,14 @@ inductive Route where
   | loopErasure (loop : Nat)
   | while (loop : Nat)
   | unrolled (loop : Nat) (iterations : BigInt)
-  deriving Repr, Inhabited
-
-instance : FromJson Route where
-  fromJson? j := do
-    if j == Json.str "generic" then return .generic
-    match j with
-    | .obj kvs =>
-      match kvs.toArray with
-      | #[("loopErasure", b)] => onlyFields "route" b ["loop"]; return .loopErasure (← field "route" b "loop")
-      | #[("while", b)] => onlyFields "route" b ["loop"]; return .while (← field "route" b "loop")
-      | #[("unrolled", b)] =>
-        onlyFields "route" b ["loop", "iterations"]
-        return .unrolled (← field "route" b "loop") (← field "route" b "iterations")
-      | _ => .error s!"route: unknown {j.compress}"
-    | _ => .error s!"route: unknown {j.compress}"
+  deriving Repr, Inhabited, FromJson
 
 /-- A function's route. -/
 structure FunctionRoute where
   function : String
   selector : Nat
   route : Route
-  deriving Repr, Inhabited
-
-instance : FromJson FunctionRoute where
-  fromJson? j := do
-    onlyFields "routes" j ["function", "selector", "route"]
-    return { function := ← field "routes" j "function", selector := ← field "routes" j "selector",
-             route := ← field "routes" j "route" }
+  deriving Repr, Inhabited, FromJson
 
 /-- A negative control: the run is an edited copy and must fail with `expectedClass`. -/
 structure Negative where
@@ -206,10 +155,11 @@ structure Negative where
   expectedClass : String
   deriving Repr, Inhabited
 
-instance : FromJson Negative where
-  fromJson? j := do
-    onlyFields "negative" j ["id", "expected_class"]
-    return { id := ← field "negative" j "id", expectedClass := ← field "negative" j "expected_class" }
+/-- `request::Negative` as the schema writes it. -/
+structure NegativeJ where
+  id : String
+  expected_class : String
+  deriving FromJson
 
 /-- What the driver asks Lean to prove (`certify_request`). -/
 structure CertifyRequest where
@@ -229,18 +179,34 @@ structure CertifyRequest where
   negative : Option Negative := none
   deriving Repr, Inhabited
 
+/-- `request::CertifyRequest` as the schema writes it, field for field (`Form.certifyRequest` checks
+its whole shape first). -/
+structure CertifyRequestJ where
+  name : String
+  contract : String
+  module : String
+  tier : Tier
+  source : SourceFile
+  documents : Array DocumentRef
+  constructor_args : Array BigInt
+  lean : LeanOptions
+  report : String
+  succeeds_witness : Option SucceedsWitness
+  routes : Array FunctionRoute
+  any_caller : Bool
+  constructor_widths : Array Nat
+  negative : Option NegativeJ
+  deriving FromJson
+
 instance : FromJson CertifyRequest where
   fromJson? j := do
-    let w := "certify_request"
-    onlyFields w j ["name", "contract", "module", "tier", "source", "documents", "constructor_args",
-      "lean", "report", "succeeds_witness", "routes", "any_caller", "constructor_widths", "negative"]
-    return { name := ← field w j "name", contract := ← field w j "contract", module := ← field w j "module",
-             tier := ← field w j "tier", source := ← field w j "source", documents := ← field w j "documents",
-             constructorArgs := ← field w j "constructor_args", lean := ← field w j "lean",
-             report := ← field w j "report",
-             succeedsWitness := ← field w j "succeeds_witness", routes := ← field w j "routes",
-             anyCaller := ← field w j "any_caller",
-             constructorWidths := ← field w j "constructor_widths", negative := ← field w j "negative" }
+    let r : CertifyRequestJ ← fromJson? j
+    for d in r.documents do checkKind "document" d.kind
+    return { name := r.name, contract := r.contract, module := r.module, tier := r.tier, source := r.source,
+             documents := r.documents, constructorArgs := r.constructor_args, lean := r.lean, report := r.report,
+             succeedsWitness := r.succeeds_witness, routes := r.routes, anyCaller := r.any_caller,
+             constructorWidths := r.constructor_widths,
+             negative := r.negative.map fun n => { id := n.id, expectedClass := n.expected_class } }
 
 /-- What became of one theorem. -/
 inductive TheoremStatus where
@@ -347,18 +313,29 @@ instance : ToJson ReplayReceipt where
     ("sorry_present", r.sorryPresent), ("constants", toJson (r.constants.map fun (a, b) => #[a, b])),
     ("shards", toJson r.shards), ("checker", toJson r.checker), ("toolchain", r.toolchain)]
 
-/-- The body of an envelope of kind `kind`, after checking the schema, version and kind. -/
+/-- An envelope, as every document is written: its schema, version, kind and body. -/
+structure Envelope where
+  schema : String
+  version : String
+  kind : String
+  body : Json
+  deriving FromJson
+
+/-- The form of an envelope: exactly its four fields. -/
+def Form.envelope : Form := .obj [("schema", .str), ("version", .str), ("kind", .str), ("body", .any)]
+
+/-- The body of an envelope of kind `kind`, after checking its shape (`Form.envelope`), then the
+schema, version and kind of the envelope decoded once. -/
 def openEnvelope (kind : String) (j : Json) : Except String Json := do
-  onlyFields "envelope" j ["schema", "version", "kind", "body"]
-  let s : String ← field "envelope" j "schema"
-  unless s == schemaId do .error s!"not a {schemaId} document: schema {s.quote}"
-  let v ← parseVersion (← field "envelope" j "version")
+  checkForm "envelope" Form.envelope j
+  let e : Envelope ← fromJson? j
+  unless e.schema == schemaId do .error s!"not a {schemaId} document: schema {e.schema.quote}"
+  let v ← parseVersion e.version
   unless readable v do
     .error s!"{schemaId} document version {v.1}.{v.2} is not readable at version {version.1}.{version.2}"
-  let k : String ← field "envelope" j "kind"
-  checkKind "envelope" k
-  unless k == kind do .error s!"expected a {kind} document, got {k}"
-  field "envelope" j "body"
+  checkKind "envelope" e.kind
+  unless e.kind == kind do .error s!"expected a {kind} document, got {e.kind}"
+  return e.body
 
 /-- An envelope of kind `kind` around `body`, as a writer writes it. -/
 def envelope (kind : String) (body : Json) : Json :=

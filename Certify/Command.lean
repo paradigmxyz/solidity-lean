@@ -54,10 +54,15 @@ def PartM.record (t : TheoremResult) : PartM Unit := do
 def PartM.probe (k : String) (v : Json) : PartM Unit := do
   (← read).state.modify fun s => { s with probes := s.probes ++ [(k, v)] }
 
-/-- The one document of kind `kind` the request names, read after its digest checks. -/
-def PartM.document? (kind : String) : PartM (Option Json) := do
+/-- The one document of kind `kind` the request names, read after its digest checks (and its whole
+shape, for a kind with a form: `Schema.Form.ofKind?`), decoded once into `α`, the document's body as
+a structure. -/
+def PartM.document? (α : Type) [FromJson α] (kind : String) : PartM (Option α) := do
   let c ← read
-  (c.req.document? c.dir kind : IO _)
+  let some body ← (c.req.document? c.dir kind : IO _) | return none
+  match fromJson? body with
+  | .ok v => return some v
+  | .error e => throwError "the request's {kind} document: {e}"
 
 /-- Runs a part on the request at `path` (relative to the working directory), and writes its
 report. An exception the part does not catch is recorded as a failed theorem named for the

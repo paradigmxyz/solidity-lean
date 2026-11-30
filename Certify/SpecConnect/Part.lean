@@ -98,8 +98,9 @@ elab_rules : command
   | `(certify_spec_connect $r) => runPart "spec_connect" r.getString do
     let c ← read
     let req := c.req
-    let some doc ← PartM.document? "spec_export" | throwError "spec_connect: the request names no spec_export document"
-    let ce ← match contractOfJson doc req.contract with
+    let some doc ← PartM.document? SpecJson.SpecExportJ "spec_export"
+      | throwError "spec_connect: the request names no spec_export document"
+    let ce ← match doc.contract req.contract with
       | .ok ce => pure ce
       | .error e => throwError "spec_connect: {e}"
     let C := req.contract.toName

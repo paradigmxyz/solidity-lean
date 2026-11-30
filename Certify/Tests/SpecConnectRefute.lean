@@ -60,12 +60,10 @@ example : ¬ SolidCore.Spec.TreeMeetsFixed Certify.Tests.BadEvents.spec Certify.
 #eval show Lean.MetaM Unit from do
   if (← Lean.getEnv).contains `Certify.Tests.BadEvents.transfer_holds then
     throwError "a refuted function's _holds was stated"
-  let v ← IO.FS.readFile ".lake/certify-spec-refute.json"
-  match Lean.Json.parse v with
-  | .error e => throwError e
-  | .ok j =>
-    unless j.getObjValD "ok" == Lean.Json.bool false && ((j.getObjValD "refuted").getArrVal? 0).toBool do
-      throwError "the verdict does not reject with a refutation: {v}"
+  let text ← IO.FS.readFile ".lake/certify-spec-refute.json"
+  let v : Certify.SpecConnect.Verdict ← IO.ofExcept (Lean.Json.parse text >>= Lean.fromJson?)
+  unless !v.ok && !v.refuted.isEmpty do
+    throwError "the verdict does not reject with a refutation: {text}"
 
 open SolidCore.Spec in
 /-- `Events`'s spec with a false invariant and a false requires clause. -/

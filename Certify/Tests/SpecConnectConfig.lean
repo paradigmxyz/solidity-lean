@@ -11,8 +11,7 @@ open Lean Certify.Schema Certify.SpecConnect
 /-- The request fixture's body with the routes `rs` and the constructor widths `ws`. -/
 def reqWith (rs : Array FunctionRoute) (ws : Array Nat) : IO CertifyRequest := do
   let text ← IO.FS.readFile "Certify/Tests/fixtures/certify_request.json"
-  let some j := (Json.parse text).toOption | throw (IO.userError "fixture does not parse")
-  let some r := (fromJson? (α := CertifyRequest) (j.getObjValD "body")).toOption | throw (IO.userError "no request")
+  let r : CertifyRequest ← IO.ofExcept (Json.parse text >>= openEnvelope "certify_request" >>= fromJson?)
   return { r with routes := rs, constructorWidths := ws }
 
 #eval show MetaM Unit from do
