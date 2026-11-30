@@ -52,6 +52,22 @@ open Certify Certify.Schema Lean
 
 #guard (noDuplicateKeys "{\"a\": {\"a\": [\"a\", {\"a\": null}]}, \"b\": \"}\\\"{\"}").isOk
 
+-- Two spellings of a key are one key exactly when `Json.parse` reads them as one: a supplementary
+-- character against its surrogate pair (either case of hex), two different supplementary characters,
+-- and lone surrogates, which it reads as U+FFFD (never as NUL).
+#guard [("\"😀\"", "\"\\ud83d\\ude00\""), ("\"\\uD83D\\uDE00\"", "\"😀\""),
+    ("\"\\ud83d\\ude00\"", "\"\\ud83d\\ude01\""), ("\"\\ud800\"", "\"\\udfff\""),
+    ("\"\\ud83d\"", "\"\\ufffd\""), ("\"\\ud83dx\"", "\"\\ufffdx\""), ("\"\\u0000\"", "\"\\ud800\""),
+    ("\"a\"", "\"\\u0061\"")].all fun (a, b) =>
+  let t := "{" ++ a ++ ": 1, " ++ b ++ ": 2}"
+  let merged := match Json.parse t with
+    | .ok (.obj kvs) => kvs.toArray.size == 1
+    | _ => false
+  (Json.parse t).isOk && (noDuplicateKeys t).isOk == !merged
+
+/-- info: Except.error "refused: duplicate key \"😀\"" -/
+#guard_msgs in #eval noDuplicateKeys "{\"😀\": 1, \"\\ud83d\\ude00\": 2}"
+
 -- Every field of a request is required: the fixture without `negative` (or with a field twice) is
 -- refused, not read with a default.
 #eval show IO Unit from do
