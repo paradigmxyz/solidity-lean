@@ -98,21 +98,29 @@ one change to EthLib that the certified bytes depend on:
 
 [check_refusals.sh](check_refusals.sh) shows each refusal of the runner bites (no archive cache,
 no case, a format with no runner, an out-of-scope entry without a reason, with a blank reason,
-with an unknown key, one that passes, one that names no selected case), and
+with an unknown key, one that passes, one that names no selected case, a planted assertion), and
 [test_tools.py](test_tools.py) does the same for the scripts.
 
+For every state test the job also records the verdict of [fixture_check.py](fixture_check.py):
+its own comparison of the fixture's expected result (state root, logs hash, gas used, status,
+rejection), decoded into types, with a second run of the transaction through EthLib. It names
+the fields that differ. A failure counts as caught only with such a mismatch; an assertion
+without one is "unexplained", and a case EthLib's runner passes but the comparison disputes fails.
+
 CI applies `add-overflow.patch`, rebuilds, and requires the certified tier to fail
-([check_control.py](check_control.py)). The control bites only when its run is complete (every
-fork and format reported with all the cases it selected), every case it fails fails by a
-fixture's assertion (a wrong state root, logs hash, gas or status, or an expected error that did
-not happen) and not by an error, another exception or a skip, the cases of
-[controls/add-overflow.expect](controls/add-overflow.expect) are among those failures, and some
-case passes, so a mutation that breaks the run does not count.
+([check_control.py](check_control.py)). The control bites only when its run is complete, every
+case it fails carries a fixture mismatch (never an unexplained assertion, an error, another
+exception or a skip), the cases of [controls/add-overflow.expect](controls/add-overflow.expect)
+are among those mismatches, and some case passes, so a mutation that breaks the run does not
+count. check_refusals.sh plants an `AssertionError` in place of EthLib's runner and requires
+check_control to refuse it.
 
 ## Accounting
 
-A run passes only if the reports hold every selected case exactly once and, for each requested
-fork and format, exactly the number of cases the selection kept, which must not be 0
+A run passes only if the reports hold every selected case exactly once, under the fork and format
+the selection gave it (a result reported under another fork or format is not that case's), and,
+for each requested fork and format, exactly the number of cases the selection kept, which must not
+be 0
 ([summarize.py](summarize.py)). So a fork the certified tier filters down to nothing, or one that
 drops out of the reports, fails the run.
 
