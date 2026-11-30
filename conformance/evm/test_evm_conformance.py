@@ -35,6 +35,7 @@ import archives  # noqa: E402
 from conformance_schema import CaseRow, OutOfScopeList, Pins, load_jsonl, load_toml  # noqa: E402
 from fixture_check import verdict  # noqa: E402
 from parity import catalogue, runners  # noqa: E402
+from transactions.test_inclusion_archive import names_in_block  # noqa: E402
 from transactions.test_transactions import FORK_OF_NETWORK  # noqa: E402
 
 PINS = load_toml(Pins, HERE / "pins.toml")
@@ -67,7 +68,8 @@ def test_case(case, request, record_property) -> None:
         request.applymarker(pytest.mark.xfail(strict=True, reason=entry.reason))
     if case.group == "state_test":
         try:
-            fields = verdict(ROOT / case.path, case.id, case.fork, FORK_OF_NETWORK[case.fork])
+            fields = verdict(ROOT / case.path, case.id, case.fork, FORK_OF_NETWORK[case.fork],
+                             names_in_block)
         except Exception as e:  # noqa: BLE001  (recorded, and the case then fails below)
             record_property("verdict", "error")
             record_property("mismatch", type(e).__name__)

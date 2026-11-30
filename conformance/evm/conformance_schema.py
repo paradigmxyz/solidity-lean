@@ -320,7 +320,8 @@ class ReportCase:
 
 REPORT_PROPERTIES = {"case_id", "fork", "format", "tier", "out_of_scope", "verdict", "mismatch"}
 VERDICTS = {"match", "mismatch", "error"}
-MISMATCH_FIELDS = {"state_root", "logs_hash", "gas_used", "status", "exception"}
+MISMATCH_FIELDS = {"state_root", "logs_hash", "gas_used", "status", "exception",
+                   "rejection_reason"}
 
 
 def read_junit(path) -> list[ReportCase]:

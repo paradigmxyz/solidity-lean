@@ -181,25 +181,86 @@ class FixtureCheck(unittest.TestCase):
                 "logs_hash": bytes([0x22] * 32), "gas_used": 21000, "succeeded": True}
         return self.fc.Outcome(**{**base, **over})
 
+    @staticmethod
+    def names(exception, reason):
+        return exception == "TransactionException.NONCE_MISMATCH_TOO_LOW" and reason == "nonceTooLow"
+
+    def check(self, post, outcome):
+        return self.fc.mismatches(post, outcome, self.names)
+
     def test_match(self):
-        self.assertEqual(self.fc.mismatches(self.post(), self.outcome()), [])
+        self.assertEqual(self.check(self.post(), self.outcome()), [])
 
     def test_each_field(self):
         cases = {"state_root": {"state_root": b"x"}, "logs_hash": {"logs_hash": b"x"},
                  "gas_used": {"gas_used": 21001}, "status": {"succeeded": False}}
         for name, over in cases.items():
-            self.assertEqual(self.fc.mismatches(self.post(), self.outcome(**over)), [name])
+            self.assertEqual(self.check(self.post(), self.outcome(**over)), [name])
 
     def test_rejection(self):
-        rejected = self.fc.Outcome(rejected=True)
-        self.assertEqual(self.fc.mismatches(self.post(expectException="X"), rejected), [])
-        self.assertEqual(self.fc.mismatches(self.post(expectException="X"), self.outcome()),
-                         ["exception"])
-        self.assertEqual(self.fc.mismatches(self.post(), rejected), ["exception"])
+        expect = self.post(expectException="TransactionException.NONCE_MISMATCH_TOO_LOW")
+        rejected = self.fc.Outcome(rejected=True, reason="nonceTooLow")
+        self.assertEqual(self.check(expect, rejected), [])
+        self.assertEqual(self.check(expect, self.outcome()), ["exception"])
+        self.assertEqual(self.check(self.post(), rejected), ["exception"])
+
+    def test_rejection_for_another_reason(self):
+        expect = self.post(expectException="TransactionException.NONCE_MISMATCH_TOO_LOW")
+        other = self.fc.Outcome(rejected=True, reason="insufficientBalance")
+        self.assertEqual(self.check(expect, other), ["rejection_reason"])
+
+    def test_any_of_several_expected_reasons(self):
+        expect = self.post(expectException="TransactionException.INSUFFICIENT_ACCOUNT_FUNDS|"
+                                           "TransactionException.NONCE_MISMATCH_TOO_LOW")
+        rejected = self.fc.Outcome(rejected=True, reason="nonceTooLow")
+        self.assertEqual(self.check(expect, rejected), [])
 
     def test_receipt_fields_are_optional(self):
         post = self.post(receipt={})
-        self.assertEqual(self.fc.mismatches(post, self.outcome(gas_used=1, succeeded=False)), [])
+        self.assertEqual(self.check(post, self.outcome(gas_used=1, succeeded=False)), [])
+
+    def test_unreadable_input_is_not_a_rejection(self):
+        # run_ethlib turns EthLib's code-0 TransactionError into OperationalError and lets other
+        # errors through; stub EthLib so the test needs no bindings.
+        import types
+        errors = types.ModuleType("ethlib.errors")
+
+        class TransactionError(ValueError):
+            def __init__(self, code, message):
+                super().__init__(message)
+                self.code, self.message = code, message
+
+        errors.TransactionError = TransactionError
+        txs = types.ModuleType("ethlib.execution.transactions")
+        outcomes = {}
+
+        def run(fork, chain_id, tx, state, env):
+            raise outcomes["raise"]
+
+        txs.run = run
+        execution = types.ModuleType("ethlib.execution")
+        execution.transactions = txs
+        stubs = {"ethlib.errors": errors, "ethlib.execution": execution,
+                 "ethlib.execution.transactions": txs}
+        saved = {k: sys.modules.get(k) for k in stubs}
+        sys.modules.update(stubs)
+        self.fc.encode = lambda test, network: (1, b"", b"", b"")
+        try:
+            outcomes["raise"] = TransactionError(0, "cannot read the state")
+            with self.assertRaises(self.fc.OperationalError):
+                self.fc.run_ethlib(None, "Osaka", "fusaka")
+            outcomes["raise"] = ValueError("wrong length")
+            with self.assertRaisesRegex(ValueError, "wrong length"):
+                self.fc.run_ethlib(None, "Osaka", "fusaka")
+            outcomes["raise"] = TransactionError(305, "nonceTooLow")
+            self.assertEqual(self.fc.run_ethlib(None, "Osaka", "fusaka"),
+                             self.fc.Outcome(rejected=True, reason="nonceTooLow"))
+        finally:
+            for k, v in saved.items():
+                if v is None:
+                    sys.modules.pop(k, None)
+                else:
+                    sys.modules[k] = v
 
     def test_refuses_a_malformed_post(self):
         with self.assertRaises(SchemaError):
