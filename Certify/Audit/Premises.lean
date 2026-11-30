@@ -583,7 +583,11 @@ partial def walk (candidates : Array (Name × Expr)) (p : Pos) (e : Expr) : Audi
     match e.getAppFn with
     | .const c _ =>
       if let some k ← kindOf c then
-        return ← record p c k
+        record p c k
+        -- Its arguments are data: a premise inside one has no known polarity.
+        for a in e.getAppArgs do
+          if ← dataMentions a then unknown { p with path := s!"argument of {c}" :: p.path } a
+        return
       match (← getEnv).find? c with
       | some (.inductInfo iv) => walkInductive candidates p e iv
       | _ =>

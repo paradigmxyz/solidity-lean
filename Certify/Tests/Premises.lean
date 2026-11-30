@@ -109,6 +109,13 @@ def i3 : Prop := IGood 0 → StaticRunner 3
 #eval show MetaM Unit from do
   let ((b, _), _) ← ((do let _ ← mentions ``CycA; mentions ``CycB).run {}).run {}
   unless b do throwError "CycB reaches StaticRunner through CycA, but mentions says no"
+-- A premise inside the arguments of a recognised premise: its polarity is unknown.
+open Classical in
+def g1 : Prop := StaticRunner (if CalleesRun 1 then 1 else 0)
+#eval expect ``g1 true "[argument of Certify.Tests.Premises.Stub.StaticRunner]"
+-- Its twin: plain arguments.
+def g2 : Prop := StaticRunner (1 + 2)
+#eval expect ``g2 false "is a claim"
 -- Their twins: claimed, so proved by the statement.
 def a1 : Prop := StaticRunner 3 ∧ ∃ g, CalleesRun g
 #eval expect ``a1 false "is a claim"
