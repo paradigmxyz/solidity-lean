@@ -16,4 +16,4 @@ are in [README.md](README.md) and the header of `discharge.sh`; don't restate th
   frozen locks shows it proves more or faster; keep the measurement with the change.
 - No blanket `simp`/`unfold`: name the lemmas and definitions a backend uses.
 - Don't claim obligations are linear in general; nonlinear goals exist (`Nonlinear.lean`).
-- `frozen/` and `results/` are recorded evidence: regenerate with the runner, never hand-edit.
+- `frozen/` is recorded evidence: regenerate it with the runner, never hand-edit it.
