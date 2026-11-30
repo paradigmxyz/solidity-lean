@@ -354,6 +354,21 @@ class Summarize(Tmp):
     def test_refuses_no_case(self):
         self.assertEqual(self.summarize([], selected={}).returncode, 1)
 
+    def test_refuses_results_swapped_between_forks(self):
+        # a is selected at Osaka and b at Cancun; the report swaps them. Every id is there
+        # once and each fork's total is right, but neither result is its case's.
+        (self.tmp / "c.jsonl").write_text(case_rows(["a"]) + case_rows(["b"], fork="Cancun"))
+        (self.tmp / "c.stats.json").write_text(json.dumps({"tier": "t", "rows": [
+            {"fork": f, "format": "state_test", "cases": 1, "selected": 1, "without_code": 0}
+            for f in ("Osaka", "Cancun")]}))
+        (self.tmp / "oos.toml").write_text("")
+        r = run("summarize.py", self.tmp / "s.json",
+                junit(self.tmp / "j.xml", [("a", "Cancun", "passed"), ("b", "Osaka", "passed")]),
+                "--cases", self.tmp / "c.jsonl", "--stats", self.tmp / "c.stats.json",
+                "--out-of-scope", self.tmp / "oos.toml")
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("a reported as Cancun state_test, selected as Osaka state_test", r.stdout)
+
     def test_refuses_a_fork_that_kept_no_case(self):
         r = self.summarize([("a", "Osaka", "passed")], selected={"Osaka": 1, "Cancun": 0})
         self.assertEqual(r.returncode, 1)

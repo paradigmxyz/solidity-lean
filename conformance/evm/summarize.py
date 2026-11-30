@@ -6,9 +6,9 @@
 Writes the Summary to OUT.json and its counts as a Markdown table to stdout (and to
 $GITHUB_STEP_SUMMARY when set). Exits 1 when a case failed, errored or was skipped, when a case
 failed as expected (xfail) without out-of-scope.toml listing it, when a check of the module
-failed, or when the accounting is off: the reports must hold each case of CASES
-exactly once, and for every fork and format of the selection exactly the number it selected,
-which is never 0, and no other fork or format.
+failed, or when the accounting is off: the reports must hold each case of CASES exactly once,
+under the fork and format CASES gives it, and for every fork and format of the selection exactly
+the number it selected, which is never 0, and no other fork or format.
 """
 
 import argparse
@@ -75,7 +75,7 @@ def main() -> int:
                     failures.append(Failure(case.name, "", "", "module", case.message[:500]))
                 continue
             tally = tallies.setdefault((case.fork, case.format), Tally())
-            seen[case.case_id] += 1
+            seen[(case.case_id, case.fork, case.format)] += 1
             if case.result == "passed":
                 tally.passed += 1
             elif (case.result == "xfail" and case.case_id in declared
@@ -109,14 +109,20 @@ def account(rows: list[CaseRow], selection: Selection, tallies: dict[tuple[str, 
             seen: Counter) -> list[str]:
     """Every way the reports differ from the cases file and the selection."""
     problems = []
-    wanted = Counter(row.id for row in rows)
-    if dup := sorted(i for i, n in wanted.items() if n > 1)[:5]:
+    # A case is its id with the fork and format it runs under: a result reported under another
+    # fork or format is not that case's result, even when every total still balances.
+    wanted = Counter((row.id, row.fork, row.format) for row in rows)
+    if dup := sorted(i for i, n in Counter(row.id for row in rows).items() if n > 1)[:5]:
         problems.append(f"the cases file lists cases twice: {dup}")
-    if dup := sorted(i for i, n in seen.items() if n > 1)[:5]:
+    if dup := sorted(k[0] for k, n in seen.items() if n > 1)[:5]:
         problems.append(f"the reports hold cases twice: {dup}")
+    want_at = {k[0]: k[1:] for k in wanted}
+    if moved := sorted(f"{k[0]} reported as {k[1]} {k[2]}, selected as {' '.join(want_at[k[0]])}"
+                       for k in seen if k[0] in want_at and k[1:] != want_at[k[0]])[:5]:
+        problems.append(f"results under another fork or format: {moved}")
     if set(seen) != set(wanted):
-        missing = sorted(set(wanted) - set(seen))[:5]
-        extra = sorted(set(seen) - set(wanted))[:5]
+        missing = sorted(k[0] for k in set(wanted) - set(seen))[:5]
+        extra = sorted(k[0] for k in set(seen) - set(wanted))[:5]
         problems.append(f"reports hold {len(seen)} cases, the cases file {len(wanted)}: "
                         f"missing {missing}, extra {extra}")
     per_pair = Counter((row.fork, row.format) for row in rows)
