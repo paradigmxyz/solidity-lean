@@ -136,7 +136,11 @@ def main() -> int:
     Path(str(args.out) + ".stats.json").write_text(dump_json(selection))
     for r in selection.rows:
         print(f"{r.fork} {r.format}: {r.selected} of {r.cases} ({r.without_code} without code)")
-    return 0 if rows else 1
+    # Every requested fork and format must keep a case, or a run could pass without it.
+    if empty := [f"{r.fork} {r.format}" for r in selection.rows if r.selected == 0]:
+        print(f"select: the tier selects no case of {empty}", file=sys.stderr)
+        return 1
+    return 0
 
 
 if __name__ == "__main__":

@@ -237,6 +237,13 @@ class Select(Tmp):
         self.assertEqual(r.returncode, 1)
         self.assertIn("SchemaError", r.stderr)
 
+    def test_refuses_a_fork_left_empty_by_the_tier(self):
+        # Cancun's only case uses SELFBALANCE, which the certified table lacks.
+        root = self.fixtures([("Osaka", "01"), ("Cancun", "47")])
+        r, _ = self.select(root, self.opcodes({"ADD": "0x01"}), forks="Osaka,Cancun")
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("the tier selects no case of ['Cancun state_test']", r.stderr)
+
     def test_refuses_missing_fork(self):
         r, _ = self.select(self.fixtures(["01"]), self.opcodes({"ADD": "0x01"}), forks="Osaka,Cancun")
         self.assertEqual(r.returncode, 1)
@@ -289,19 +296,21 @@ def case_rows(ids, fork="Osaka"):
 
 
 class Summarize(Tmp):
-    """summarize.py fails a run with any failure, skip, or case it was not asked for."""
+    """summarize.py fails a run with any failure or skip, or whose accounting is off."""
 
-    def summarize(self, cases, expect=None):
-        args = [self.tmp / "s.json", junit(self.tmp / "j.xml", cases)]
-        if expect is not None:
-            e = self.tmp / "e.jsonl"
-            e.write_text(case_rows(expect))
-            args += ["--expect", e]
-        return run("summarize.py", *args)
+    def summarize(self, cases, rows=None, selected=None):
+        """rows: the ids of the cases file (default: the reported ids); selected: per fork."""
+        ids = [c[0] for c in cases if c[1]] if rows is None else rows
+        (self.tmp / "c.jsonl").write_text(case_rows(ids))
+        sel = selected if selected is not None else {"Osaka": len(ids)}
+        (self.tmp / "c.stats.json").write_text(json.dumps({"tier": "t", "rows": [
+            {"fork": f, "format": "state_test", "cases": n, "selected": n, "without_code": 0}
+            for f, n in sel.items()]}))
+        return run("summarize.py", self.tmp / "s.json", junit(self.tmp / "j.xml", cases),
+                   "--cases", self.tmp / "c.jsonl", "--stats", self.tmp / "c.stats.json")
 
     def test_passes_a_clean_run(self):
-        r = self.summarize([("a", "Osaka", "passed"), ("b", "Osaka", "xfail")],
-                           expect=["a", "b"])
+        r = self.summarize([("a", "Osaka", "passed"), ("b", "Osaka", "xfail")])
         self.assertEqual(r.returncode, 0, r.stdout)
         self.assertIn("| Osaka | state_test | 2 | 1 | 0 | 1 | 0 |", r.stdout)
 
@@ -316,12 +325,34 @@ class Summarize(Tmp):
         self.assertEqual(r.returncode, 1)
 
     def test_refuses_a_missing_case(self):
-        r = self.summarize([("a", "Osaka", "passed")], expect=["a", "b"])
+        r = self.summarize([("a", "Osaka", "passed")], rows=["a", "b"], selected={"Osaka": 2})
         self.assertEqual(r.returncode, 1)
         self.assertIn("missing ['b']", r.stdout)
 
+    def test_refuses_a_duplicate_case(self):
+        r = self.summarize([("a", "Osaka", "passed"), ("a", "Osaka", "passed")], rows=["a"],
+                           selected={"Osaka": 1})
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("reports hold cases twice", r.stdout)
+
     def test_refuses_no_case(self):
-        self.assertEqual(self.summarize([]).returncode, 1)
+        self.assertEqual(self.summarize([], selected={}).returncode, 1)
+
+    def test_refuses_a_fork_that_kept_no_case(self):
+        r = self.summarize([("a", "Osaka", "passed")], selected={"Osaka": 1, "Cancun": 0})
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("Cancun state_test: the selection kept no case", r.stdout)
+
+    def test_refuses_a_fork_short_of_its_selection(self):
+        r = self.summarize([("a", "Osaka", "passed")], selected={"Osaka": 2})
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("Osaka state_test: the selection kept 2 cases, the reports hold 1", r.stdout)
+
+    def test_refuses_a_fork_outside_the_selection(self):
+        r = self.summarize([("a", "Osaka", "passed"), ("b", "Prague", "passed")],
+                           selected={"Osaka": 1})
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("Prague state_test: reported but not in the selection", r.stdout)
 
 
 def summary(counts, failures, accounting=()):

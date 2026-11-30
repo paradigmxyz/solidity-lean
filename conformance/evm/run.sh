@@ -23,5 +23,6 @@ status=0
   "$here/test_evm_conformance.py" -n "${CONFORMANCE_JOBS:-auto}" -q -p no:warnings \
   --junitxml="$out/$name.xml") > "$out/$name.log" 2>&1 || status=$?
 tail -3 "$out/$name.log"
-python3 "$here/summarize.py" "$out/$name.json" "$out/$name.xml" --expect "$out/$name.jsonl" || status=1
+python3 "$here/summarize.py" "$out/$name.json" "$out/$name.xml" --cases "$out/$name.jsonl" \
+  --stats "$out/$name.jsonl.stats.json" || status=1
 exit $status

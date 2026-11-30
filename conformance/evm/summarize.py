@@ -1,12 +1,15 @@
-"""Count the outcomes of conformance runs per fork and format, and fail on any failure.
+"""Count the outcomes of a conformance run per fork and format, and fail unless it is complete.
 
-    python3 summarize.py OUT.json JUNIT.xml... [--expect CASES_FILE...]
+    python3 summarize.py OUT.json --cases CASES --stats CASES.stats.json JUNIT.xml...
 
 Writes the Summary to OUT.json and its counts as a Markdown table to stdout (and to
-$GITHUB_STEP_SUMMARY when set). Exits 1 when a case failed or errored, was skipped, passed
-while listed out of scope, or when the reports do not hold exactly the cases of the cases files.
+$GITHUB_STEP_SUMMARY when set). Exits 1 when a case failed, errored or was skipped, when a check
+of the module failed, or when the accounting is off: the reports must hold each case of CASES
+exactly once, and for every fork and format of the selection exactly the number it selected,
+which is never 0, and no other fork or format.
 """
 
+import argparse
 import os
 import sys
 from collections import Counter
@@ -18,8 +21,10 @@ from conformance_schema import (  # noqa: E402
     CaseRow,
     Count,
     Failure,
+    Selection,
     Summary,
     dump_json,
+    load_json,
     load_jsonl,
     read_junit,
 )
@@ -32,28 +37,32 @@ class Tally:
     out_of_scope: int = 0
     skipped: int = 0
 
+    def total(self) -> int:
+        return self.passed + self.failed + self.out_of_scope + self.skipped
+
 
 def kind_of(result: str, message: str) -> str:
+    """assertion for a fixture's check that failed (a wrong value, or an expected error that
+    did not happen), exception for any other failure."""
     if result == "failure":
-        return "assertion" if message.startswith("AssertionError") else "exception"
+        checks = message.startswith(("AssertionError", "Failed: DID NOT RAISE"))
+        return "assertion" if checks else "exception"
     return {"error": "error", "skipped": "skipped"}.get(result, result)
 
 
 def main() -> int:
-    args = sys.argv[1:]
-    if "--expect" in args:
-        i = args.index("--expect")
-        reports, expect = args[1:i], args[i + 1:]
-    else:
-        reports, expect = args[1:], []
-    if not reports:
-        print("usage: summarize.py OUT.json JUNIT.xml... [--expect CASES...]", file=sys.stderr)
-        return 1
+    parser = argparse.ArgumentParser()
+    parser.add_argument("out", type=Path)
+    parser.add_argument("reports", nargs="+", type=Path)
+    parser.add_argument("--cases", type=Path, required=True)
+    parser.add_argument("--stats", type=Path, required=True)
+    args = parser.parse_args()
+    rows = load_jsonl(CaseRow, args.cases)
+    selection = load_json(Selection, args.stats)
     tallies: dict[tuple[str, str], Tally] = {}
     failures: list[Failure] = []
-    accounting: list[str] = []
     seen: Counter = Counter()
-    for report in reports:
+    for report in args.reports:
         for case in read_junit(report):
             if case.case_id is None:
                 if case.result != "passed":
@@ -72,23 +81,50 @@ def main() -> int:
                     tally.failed += 1
                 failures.append(Failure(case.case_id, case.fork, case.format,
                                         kind_of(case.result, case.message), case.message[:500]))
-    wanted: Counter = Counter(row.id for path in expect for row in load_jsonl(CaseRow, path))
-    if expect and seen != wanted:
-        missing = sorted((wanted - seen).keys())[:5]
-        extra = sorted((seen - wanted).keys())[:5]
-        accounting.append(f"reports hold {sum(seen.values())} cases, the cases files "
-                          f"{sum(wanted.values())}: missing {missing}, extra {extra}")
-    if not tallies:
-        accounting.append("the reports hold no case")
-    counts = [Count(fork, fmt, t.passed + t.failed + t.out_of_scope + t.skipped, t.passed,
-                    t.failed, t.out_of_scope, t.skipped) for (fork, fmt), t in sorted(tallies.items())]
+    accounting = account(rows, selection, tallies, seen)
+    counts = [Count(fork, fmt, t.total(), t.passed, t.failed, t.out_of_scope, t.skipped)
+              for (fork, fmt), t in sorted(tallies.items())]
     summary = Summary(counts, failures, accounting)
-    Path(args[0]).write_text(dump_json(summary))
+    args.out.write_text(dump_json(summary))
     print(render(summary))
     if path := os.environ.get("GITHUB_STEP_SUMMARY"):
         with open(path, "a") as out:
             out.write(render(summary))
     return 1 if failures or accounting else 0
+
+
+def account(rows: list[CaseRow], selection: Selection, tallies: dict[tuple[str, str], Tally],
+            seen: Counter) -> list[str]:
+    """Every way the reports differ from the cases file and the selection."""
+    problems = []
+    wanted = Counter(row.id for row in rows)
+    if dup := sorted(i for i, n in wanted.items() if n > 1)[:5]:
+        problems.append(f"the cases file lists cases twice: {dup}")
+    if dup := sorted(i for i, n in seen.items() if n > 1)[:5]:
+        problems.append(f"the reports hold cases twice: {dup}")
+    if set(seen) != set(wanted):
+        missing = sorted(set(wanted) - set(seen))[:5]
+        extra = sorted(set(seen) - set(wanted))[:5]
+        problems.append(f"reports hold {len(seen)} cases, the cases file {len(wanted)}: "
+                        f"missing {missing}, extra {extra}")
+    per_pair = Counter((row.fork, row.format) for row in rows)
+    selected = {(r.fork, r.format): r.selected for r in selection.rows}
+    if not selected:
+        problems.append("the selection names no fork and format")
+    for pair, n in sorted(selected.items()):
+        name = f"{pair[0]} {pair[1]}"
+        reported = tallies.get(pair, Tally()).total()
+        if n == 0:
+            problems.append(f"{name}: the selection kept no case")
+        if per_pair[pair] != n:
+            problems.append(f"{name}: the selection kept {n} cases, the cases file lists "
+                            f"{per_pair[pair]}")
+        if reported != n:
+            problems.append(f"{name}: the selection kept {n} cases, the reports hold {reported}")
+    for pair in sorted(set(tallies) | set(per_pair)):
+        if pair not in selected:
+            problems.append(f"{pair[0]} {pair[1]}: reported but not in the selection")
+    return problems
 
 
 def render(summary: Summary) -> str:
