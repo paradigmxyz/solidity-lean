@@ -6,8 +6,6 @@ lean-cvc5 d19a134, Lean v4.35.0; see lake-manifest.json). It is a package of its
 building solidity-lean fetches no solver: it compiles Verify/Obligation and Verify/Discharge from
 this repository's sources (`srcDir := "../../.."`) beside its tactic, and
 Verify/Discharge/discharge.sh runs every backend, `vc_smt` and `vc_valid`, against this one build.
-It was moved here from solar's `crates/verify/lean/reconstruct` (paradigmxyz/solar 9525e73c),
-whose `reconstruct.sh` discharge.sh replaces.
 
 ```bash
 (cd Verify/Discharge/Reconstruct && lake build -KleanMemory=3000)   # fetches lean-smt, lean-auto, lean-cvc5
@@ -39,32 +37,13 @@ only when Lean exits cleanly and `collectAxioms` reports nothing beyond `propext
 
 ## What cvc5's proofs use
 
-cvc5 1.4.2 proves every `unsat` query of the four examples in 7–31 ms (`--produce-proofs`).
 One ArrayMax query (`max`, a quantified loop invariant) is `unknown` to cvc5 alone; after
 `vc_smt_norm` the corresponding obligation is proved.
 
-CPC proofs (all 4 examples, 52 unsat queries), rules by frequency:
-
-```
-cong:1239 trans:1083 eq_resolve:689 nary_cong:661 refl:655 arith_poly_norm:623
-arith_poly_norm_rel:349 aci_norm:214 evaluate:200 scope:172 symm:146
-bool-double-not-elim:131 and_elim:122 arith-elim-leq:118 chain_m_resolution:104
-arith-leq-norm:81 arith-elim-lt:79 process_scope:77 arith-geq-tighten:65 and_intro:53
-reordering:46 modus_ponens:41 bool-and-de-morgan:39 arith_mult_neg:35 true_elim:32
-not_and:28 implies_elim:28 contra:26 arith_sum_ub:24 resolution:22 bool-impl-elim:22
-cnf_or_neg:22 eq-refl:21 int_tight_ub:17 cnf_and_pos:15 arith-elim-gt:13 exists-elim:9
-skolem_intro:8 ite_eq:8 ite_elim2:8 arith_trichotomy:7 ite_elim1:6 false_intro:6
-skolemize:6 instantiate:6 array-read-over-write:5 cnf_or_pos:5 true_intro:4 eq-symm:4
-array-read-over-write-split:3 equiv_elim1:2 bool-eq-false:2 arith-geq-norm1-int:2
-false_elim:2 cnf_and_neg:2 not_implies_elim2:2 not_implies_elim1:2 arrays_read_over_write:2
-chain_resolution:1 not_not_elim:1 bool-eq-true:1 bool-impl-false1:1 int_tight_lb:1
-quant-unused-vars:1 bool-or-taut:1 ite-else-true:1 eq-ite-lift:1
-```
-
-The fragment is QF_UFLIA plus quantifiers over `Int` and `Int → Int` arrays: congruence and
-equality reasoning, `arith_poly_norm`/`arith_poly_norm_rel` (polynomial normalisation),
-Farkas-style `arith_sum_ub`/`arith_mult_*`/`int_tight_*`, the RARE rewrites
-(`arith-elim-*`, `bool-*`), CNF and resolution, `skolemize`/`skolem_intro`/`exists-elim`
+The CPC proofs of the four examples stay in QF_UFLIA plus quantifiers over `Int` and
+`Int → Int` arrays: congruence and equality reasoning, `arith_poly_norm`/`arith_poly_norm_rel`
+(polynomial normalisation), Farkas-style `arith_sum_ub`/`arith_mult_*`/`int_tight_*`, the RARE
+rewrites (`arith-elim-*`, `bool-*`), CNF and resolution, `skolemize`/`skolem_intro`/`exists-elim`
 and `instantiate` for the quantifiers, and `array-read-over-write(-split)`. lean-smt replays
 all of them. The arrays reach cvc5 as functions after `vc_valid_prep` beta-reduces `store`,
 so the theory of arrays is used only where the export keeps an array equality.
