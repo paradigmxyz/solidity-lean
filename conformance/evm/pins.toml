@@ -1,0 +1,20 @@
+# What the EVM conformance job runs, pinned. See README.md.
+#
+# The model under test is not pinned here: it is the EthLib revision in ../../lake-manifest.json,
+# the one the refinement proofs import. check_pins.py fails when lakefile.lean and the manifest
+# disagree on it, or when EthLib's own pin of the fixtures differs from the one below.
+
+[fixtures]
+# ethereum/execution-specs, release tests@v21.0.2 (tag commit below).
+repository = "ethereum/execution-specs"
+release = "tests@v21.0.2"
+commit = "e27f097ec7b3e6e8ee9c2c1873c183e8f7da7a6e"
+# The archive's name in EthLib's tests/sources.toml, which its fetcher checks by size and digest.
+archive = "execution-specs/tests@v21.0.2/fixtures"
+url = "https://github.com/ethereum/execution-specs/releases/download/tests%40v21.0.2/fixtures.tar.gz"
+size = 939189561
+sha256 = "e2fa7ea2ea516459f9ab92284b2927892f318f4e1f78ca802cb05a6c3b479ed9"
+
+[toolchain]
+# EthLib must build with the toolchain that checks the proofs.
+lean = "leanprover/lean4:v4.35.0"
