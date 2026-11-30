@@ -348,9 +348,15 @@ class ReportCase:
     # fixture_check's verdict for a state test: match, mismatch or error; None for other formats.
     verdict: str | None
     mismatch: list[str]
+    # The class of what ended EthLib's runner, when it raised.
+    raised: str | None
 
 
-REPORT_PROPERTIES = {"case_id", "fork", "format", "tier", "out_of_scope", "verdict", "mismatch"}
+REPORT_PROPERTIES = {"case_id", "fork", "format", "tier", "out_of_scope", "verdict", "mismatch",
+                     "raised"}
+# What EthLib's runner raises when the fixture's comparison fails: an assertion, or pytest's
+# Failed when an expected error did not happen.
+FIXTURE_FAILURES = {"AssertionError", "Failed"}
 VERDICTS = {"match", "mismatch", "error"}
 MISMATCH_FIELDS = {"state_root", "logs_hash", "gas_used", "status", "exception",
                    "rejection_reason"}
@@ -367,12 +373,19 @@ def read_junit(path) -> list[ReportCase]:
                 raise SchemaError(f"{path}: {case.get('name')}: unexpected property {name!r}")
             props[name] = value
         result, message = "passed", ""
-        for child in case:
+        outcomes = [child for child in case if child.tag in ("failure", "error", "skipped")]
+        if len(outcomes) > 1:
+            # Such as a failure in the call and an error in teardown: no one outcome to keep.
+            raise SchemaError(f"{path}: {case.get('name')}: {len(outcomes)} outcomes "
+                              f"{[c.tag for c in outcomes]}")
+        for child in outcomes:
             if child.tag in ("failure", "error"):
                 result, message = child.tag, child.get("message") or ""
-            elif child.tag == "skipped":
+            else:
                 kind = "xfail" if child.get("type") == "pytest.xfail" else "skipped"
                 result, message = kind, child.get("message") or ""
+        if "raised" in props and result == "passed":
+            raise SchemaError(f"{path}: {case.get('name')}: passed yet raised {props['raised']!r}")
         case_id = props.pop("case_id", None)
         if case_id is not None and not {"fork", "format"} <= set(props):
             raise SchemaError(f"{path}: case {case_id} lacks its fork or format")
@@ -388,5 +401,6 @@ def read_junit(path) -> list[ReportCase]:
         cases.append(ReportCase(case.get("name") or "", result, message, case_id,
                                 props.pop("fork", ""), props.pop("format", ""),
                                 props.pop("out_of_scope", None), verdict,
-                                mismatch if verdict == "mismatch" else []))
+                                mismatch if verdict == "mismatch" else [],
+                                props.pop("raised", None)))
     return cases
