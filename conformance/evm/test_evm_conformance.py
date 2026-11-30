@@ -65,7 +65,9 @@ def test_case(case, request, record_property) -> None:
     record_property("tier", TIER)
     if (entry := OUT_OF_SCOPE.get(case.id)) is not None:
         record_property("out_of_scope", entry.reason)
-        request.applymarker(pytest.mark.xfail(strict=True, reason=entry.reason))
+        # Only a failed comparison of the fixture may be expected; any other error fails the case.
+        request.applymarker(pytest.mark.xfail(strict=True, reason=entry.reason,
+                                              raises=(AssertionError, pytest.fail.Exception)))
     if case.group == "state_test":
         try:
             fields = verdict(ROOT / case.path, case.id, case.fork, FORK_OF_NETWORK[case.fork],
@@ -76,7 +78,14 @@ def test_case(case, request, record_property) -> None:
         else:
             record_property("verdict", "mismatch" if fields else "match")
             record_property("mismatch", ",".join(fields))
-    runners.runner(case)(ROOT, case)
+    try:
+        runners.runner(case)(ROOT, case)
+    except BaseException as e:
+        # What ended the runner: AssertionError or pytest's Failed (an expected error that did
+        # not happen) for a failed comparison of the fixture, anything else for an operational
+        # error. summarize.py reads it.
+        record_property("raised", type(e).__name__)
+        raise
 
 
 def test_out_of_scope_entries_are_selected() -> None:

@@ -12,7 +12,7 @@ py="$ethlib/.venv/bin/python"
 tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
 bad=0
 # Each expect call below must run and refuse: a run that checked fewer refusals than this fails.
-want=11
+want=13
 refused=0
 
 # run NAME DIR CASES [ENV...]: run the module in DIR on CASES; print its exit and output.
@@ -84,7 +84,7 @@ expect stale-out-of-scope "test_out_of_scope_entries_are_selected" run stale-out
 # check_control must refuse it as a control, even though its id is the expected one.
 planted() {
   rm -rf "$tmp/p"; cp -r "$here" "$tmp/p"
-  sed -i 's/^    runners.runner(case)(ROOT, case)$/    raise AssertionError("planted")/' \
+  sed -i 's/^        runners.runner(case)(ROOT, case)$/        raise AssertionError("planted")/' \
     "$tmp/p/test_evm_conformance.py"
   grep -q 'raise AssertionError("planted")' "$tmp/p/test_evm_conformance.py" || return 0
   run planted "$tmp/p" "$tmp/one.jsonl" ETHLIB_ARCHIVES="$ETHLIB_ARCHIVES" && return 0
@@ -124,6 +124,32 @@ all_skipped() {
     --out-of-scope "$here/out-of-scope.toml" >> "$tmp/all-skipped.log" 2>&1
 }
 expect all-skipped "every case was skipped" all_skipped
+
+# A declared out-of-scope case whose runner raised an operational error, not a failed comparison.
+# With the marker's raises= guard pytest reports it as a failure; without the guard (the variant
+# "unguarded") pytest reports an expected failure, and the summary itself must refuse to excuse it.
+oos_error() {
+  local variant=$1 d="$tmp/o-$1"
+  rm -rf "$d"; cp -r "$here" "$d"
+  printf '[[case]]\nid = "%s"\nfork = "%s"\nreason = "r"\nsource = "s"\n' "$one" "$fork" \
+    > "$d/out-of-scope.toml"
+  sed -i 's/^        runners.runner(case)(ROOT, case)$/        raise RuntimeError("planted")/' \
+    "$d/test_evm_conformance.py"
+  grep -q 'raise RuntimeError("planted")' "$d/test_evm_conformance.py" || return 0
+  if [ "$variant" = unguarded ]; then
+    sed -i 's/^ *raises=(AssertionError, pytest.fail.Exception)))$/        ))/' \
+      "$d/test_evm_conformance.py"
+    grep -q 'raises=(AssertionError' "$d/test_evm_conformance.py" && return 0
+  fi
+  run "oos-$variant" "$d" "$tmp/one.jsonl" ETHLIB_ARCHIVES="$ETHLIB_ARCHIVES"
+  printf '[[minimum]]\ntier = "refusal"\nfork = "%s"\nformat = "state_test"\ncases = 1\n' \
+    "$fork" > "$tmp/one.min.toml"
+  python3 "$here/summarize.py" "$tmp/oos-$variant.json" "$tmp/oos-$variant.xml" \
+    --cases "$tmp/one.jsonl" --stats "$tmp/one.stats.json" --minimums "$tmp/one.min.toml" \
+    --out-of-scope "$d/out-of-scope.toml" >> "$tmp/oos-$variant.log" 2>&1
+}
+expect oos-guarded "state_test .*: unexplained" oos_error guarded
+expect oos-unguarded "state_test .*: excused_error" oos_error unguarded
 
 if [ "$refused" -ne "$want" ]; then
   echo "refusals checked: $refused of $want"; bad=1

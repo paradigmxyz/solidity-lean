@@ -414,16 +414,22 @@ class Select(Tmp):
 
 
 def junit(path, cases):
-    """cases: (case id or module test name, fork or None, result[, verdict[, message]]).
+    """cases: (case id or module test name, fork or None, result[, verdict[, message[, raised]]]).
 
     A case's verdict defaults to what fixture_check would find: a mismatch of the state root for
-    a failure, a match otherwise. Give None to leave it out."""
+    a failure or expected failure, a match otherwise. raised, what ended EthLib's runner,
+    defaults to AssertionError for a failure or expected failure and RuntimeError for an error.
+    Give None to leave either out."""
     body = []
+    failing = ("failed", "error", "xfail", "xfail_unmarked")
     for case in cases:
         cid, fork, result = case[:3]
-        default = "mismatch:state_root" if result in ("failed", "error") else "match"
+        default = "mismatch:state_root" if result in failing else "match"
         verdict = case[3] if len(case) > 3 else default
         message = case[4] if len(case) > 4 else "AssertionError: x"
+        raised = case[5] if len(case) > 5 else {
+            "failed": "AssertionError", "xfail": "AssertionError",
+            "xfail_unmarked": "AssertionError", "error": "RuntimeError"}.get(result)
         reason = '<property name="out_of_scope" value="r"/>' if result == "xfail" else ""
         if verdict is None:
             check = ""
@@ -431,6 +437,8 @@ def junit(path, cases):
             name, _, fields = verdict.partition(":")
             check = (f'<property name="verdict" value="{name}"/>'
                      f'<property name="mismatch" value="{fields}"/>')
+        if raised is not None:
+            check += f'<property name="raised" value="{raised}"/>'
         props = (f'<properties><property name="case_id" value="{cid}"/>'
                  f'<property name="fork" value="{fork}"/>'
                  f'<property name="format" value="state_test"/>{reason}{check}</properties>'
@@ -488,6 +496,50 @@ class Summarize(Tmp):
         r = self.summarize([("a", "Osaka", "passed"), ("b", "Osaka", "xfail")], declared=())
         self.assertEqual(r.returncode, 1)
         self.assertIn("Osaka state_test b: undeclared_xfail", r.stdout)
+
+    def test_out_of_scope_never_excuses_an_operational_error(self):
+        # The reviewer's case: a declared out-of-scope case whose runner raised something other
+        # than the fixture comparison (or whose comparison never named a mismatch).
+        bad = {"raised RuntimeError": ("b", "Osaka", "xfail", "mismatch:state_root", "x",
+                                       "RuntimeError"),
+               "no raised": ("b", "Osaka", "xfail", "mismatch:state_root", "x", None),
+               "verdict error": ("b", "Osaka", "xfail", "error:KeyError", "x", "AssertionError"),
+               "verdict match": ("b", "Osaka", "xfail", "match", "x", "AssertionError")}
+        for name, case in bad.items():
+            r = self.summarize([("a", "Osaka", "passed"), case])
+            self.assertEqual(r.returncode, 1, name)
+            self.assertIn("Osaka state_test b: excused_error", r.stdout, name)
+
+    def test_out_of_scope_takes_a_failed_comparison(self):
+        for raised in ("AssertionError", "Failed"):
+            r = self.summarize([("a", "Osaka", "passed"),
+                                ("b", "Osaka", "xfail", "mismatch:exception", "x", raised)])
+            self.assertEqual(r.returncode, 0, raised)
+
+    def test_a_mismatch_with_an_operational_error_is_not_credited(self):
+        self.summarize([("a", "Osaka", "failed", "mismatch:state_root", "KeyError: x", "KeyError")])
+        s = parse(Summary, json.loads((self.tmp / "s.json").read_text()))
+        self.assertEqual((s.failures[0].kind, s.failures[0].mismatch), ("exception", ["state_root"]))
+
+    def test_refuses_conflicting_outcomes(self):
+        # The reviewer's case: a failure in the call and an error in teardown in one test case.
+        (self.tmp / "j2.xml").write_text(
+            '<testsuites><testsuite><testcase classname="m" name="test_case[a]"><properties>'
+            '<property name="case_id" value="a"/><property name="fork" value="Osaka"/>'
+            '<property name="format" value="state_test"/><property name="verdict" value="match"/>'
+            '<property name="mismatch" value=""/></properties>'
+            "<failure message='x'/><error message='y'/></testcase></testsuite></testsuites>")
+        self.summarize([("a", "Osaka", "passed")])
+        r = run("summarize.py", self.tmp / "s.json", self.tmp / "j2.xml",
+                "--cases", self.tmp / "c.jsonl", "--stats", self.tmp / "c.stats.json",
+                "--out-of-scope", self.tmp / "oos.toml", "--minimums", self.tmp / "min.toml")
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("2 outcomes ['failure', 'error']", r.stderr)
+
+    def test_refuses_a_pass_that_raised(self):
+        r = self.summarize([("a", "Osaka", "passed", "match", "x", "AssertionError")])
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("passed yet raised", r.stderr)
 
     def test_refuses_an_xfail_without_its_reason(self):
         r = self.summarize([("a", "Osaka", "passed"), ("b", "Osaka", "xfail_unmarked")])

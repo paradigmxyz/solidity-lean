@@ -23,6 +23,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from conformance_schema import (  # noqa: E402
+    FIXTURE_FAILURES,
     CaseRow,
     Count,
     Failure,
@@ -50,6 +51,14 @@ class Tally:
         return self.passed + self.failed + self.out_of_scope + self.skipped
 
 
+def compared(case: ReportCase) -> bool:
+    """Whether the case failed in the fixture's comparison: EthLib's runner raised an assertion
+    (or pytest's Failed) and, for a state test, fixture_check named the fields that differ."""
+    if case.raised not in FIXTURE_FAILURES:
+        return False
+    return case.format != "state_test" or (case.verdict == "mismatch" and bool(case.mismatch))
+
+
 def kind_of(case: ReportCase) -> tuple[str, list[str]]:
     """What a case that did not pass was. A skip or an error is that, whatever the verdict: the
     case did not run to its comparison. A failure (pytest's outcome "failure") is classed by
@@ -59,7 +68,8 @@ def kind_of(case: ReportCase) -> tuple[str, list[str]]:
     if case.result in ("skipped", "error"):
         return case.result, case.mismatch
     if case.verdict == "mismatch":
-        return "mismatch", case.mismatch
+        # A mismatch is credited only when the runner itself failed in its comparison.
+        return ("mismatch" if compared(case) else "exception"), case.mismatch
     if case.verdict == "match":
         return "unexplained", []
     if case.verdict == "error":
@@ -115,8 +125,16 @@ def main() -> int:
                 failures.append(Failure(case.case_id, case.fork, case.format, "disagreement",
                                         case.verdict or "", case.result, case.mismatch))
             elif (case.result == "xfail" and case.case_id in declared
-                  and case.out_of_scope is not None):
+                  and case.out_of_scope is not None and compared(case)):
                 tally.out_of_scope += 1
+            elif (case.result == "xfail" and case.case_id in declared
+                  and case.out_of_scope is not None):
+                # Out of scope excuses only a failed comparison of the fixture, never an
+                # operational error.
+                tally.failed += 1
+                failures.append(Failure(case.case_id, case.fork, case.format, "excused_error",
+                                        f"raised {case.raised}: {case.message[:400]}",
+                                        case.result, case.mismatch))
             elif case.result == "xfail":
                 # Out of scope only by out-of-scope.toml, never by a marker alone.
                 tally.failed += 1
