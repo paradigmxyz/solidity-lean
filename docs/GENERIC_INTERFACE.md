@@ -45,8 +45,8 @@ solar parser, resolution or lowering bug shows up as a failed stage, never as a 
 
 ## One parametric context
 
-`Context` carries the caller, a parameter of both semantics (`solidCoreFromArgs`, which is
-`solidCoreFrom` with no constructor arguments, and `Final.Target.runWithFrom`). The contract's
+`Context` carries the caller, a parameter of both semantics (`solidCoreFromArgs`, which with no
+constructor argument words is `solidCoreFrom`, and `Final.Target.runWithFrom`). The contract's
 address and the block and transaction are `Target.message`'s fixed values, recorded as coverage.
 A statement for one caller sets `Contexts := (· = Context.default)` and is reported as
 single-caller coverage; there is no parallel fixed-caller family. `certifiedAt_default` and

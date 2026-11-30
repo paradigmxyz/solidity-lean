@@ -8,7 +8,7 @@ any edge of [CERTIFICATION_TARGET.md](../CERTIFICATION_TARGET.md); each `…Spec
 for E7 once its model is connected to SolidCore's runs.
 
 The specifications are written from the port's behaviour, not generated from it: no port source
-is in the repository. They follow the certified transfer slice
+is in the repository. They follow the transfer slice, whose statement no certify run has checked yet
 (`Contracts/UniswapV2/ERC20/Slice/Post.lean`):
 
 - **`…Result`, the sequential model**: the source's steps in source order (reads, SafeMath,
