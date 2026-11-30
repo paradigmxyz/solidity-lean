@@ -13,7 +13,8 @@ The loop is `Counter.bump` of [`Certified/verify_counter/verify_counter.sol`](..
 ## Input
 
 - `solar/`: the loop-cut interface solar-verify writes (`--emit-loopvc`, format 1, solar's
-  `docs/loopvc-interface.md`), at the solar commit in `solar/REV`, run from this repository's root:
+  `docs/loopvc-interface.md`), at the solar commit in `solar/REV`, run from this repository's root.
+  The flag and that document exist only at that commit, not on solar's main branch:
 
       solar-verify --no-infer --only Counter.bump --emit-loopvc DIR Certified/verify_counter/verify_counter.sol
 
@@ -62,20 +63,7 @@ after the edge) and `discharge/residual/<id>.lean`, the exact goal left open. A 
 counterexample to induction: it rejects the candidate on that edge, and says nothing about whether
 the state is reachable.
 
-## Results
-
-`check.sh` is the acceptance check; [`results/`](results) holds its run (z3 4.13.4, cvc5 through
-lean-smt `6b26285`, Lean 4.35.0):
-
-| Candidate | Obligations | Proved | Vacuous | Axioms |
-| --- | --- | --- | --- | --- |
-| annotated (`i <= n`, `count == old(count) + i`, `decreases n - i`) | 7 | 7 (`vc_smt`) | none | propext, Classical.choice, Quot.sound |
-| Spacer's, with the annotated ranking function | 9 | 9 (`vc_smt`) | none | propext, Classical.choice, Quot.sound |
-| mutant (`count == old(count) + i + 1`) | 7 | 4 | none | rejected: 3 rows with a counterexample |
-
-The mutant's counterexamples: on the entry edge (`t0`), `count = i = n = old(count) = 0` after
-it, where the mutant needs `count = 1`; on the exit edge, the postcondition (`t3`) and the
-contract invariant (`t4`) from the head state `count = 1, i = n = old(count) = 0`.
+## Acceptance check
 
     bash Verify/Infer/loopvc/check.sh [WORKDIR]
 
@@ -95,5 +83,4 @@ requires the mutant to fail with a counterexample on the entry edge. CI runs it 
   parameters, inference off.
 - CI does not rebuild solar to recheck the interface files (`SOLAR_VERIFY` unset there); the
   committed files' hashes are pinned in the locks.
-- No bounded replay of a counterexample, and no strengthening from it. `vc_valid` proves none of the
-  rows within its 30 s; `vc_smt` proves them all.
+- No bounded replay of a counterexample, and no strengthening from it.
