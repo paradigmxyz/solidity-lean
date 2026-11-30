@@ -164,6 +164,8 @@ def retOkT (K : Facts) (ty : Ty) : Tag → WExpr → Bool
   | .sptr _, _ => false
   | .mref, _ => false
   | .tup1, _ => false
+  -- a `bytesN` below 32 bytes is not returned by the fragment yet: refused
+  | .bytesN _, _ => false
 
 /-- Every returned word is one SolidCore's encoder takes for its return's type. -/
 def retsOk (K : Facts) : List BindingDecl → List WExpr → Bool

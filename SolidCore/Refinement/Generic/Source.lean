@@ -187,7 +187,9 @@ def ptrLayout (n : Nat) : StorageLayout := .struct (List.replicate n wordField)
 /-- How SolidCore holds a local's word: as a word (`uint256`, `address`, `bool`, an enum), as a
 signed word (`int256`), as a `bytes32`, as a storage pointer to the whole state variable
 `target` (`T storage p = a`), whose word the fragment keeps at 0 and never reads, or as a storage
-pointer to a struct of `n` whole-word fields at the slot its word names (`S storage p = m[k]`). -/
+pointer to a struct of `n` whole-word fields at the slot its word names (`S storage p = m[k]`), or
+as a `bytesN` below 32 bytes (`bytesN n`), whose word is the raw left-aligned argument word and
+whose value is its top `n` bytes. -/
 inductive Tag where
   | word
   | int
@@ -196,6 +198,7 @@ inductive Tag where
   | sptr (n : Nat)
   | mref
   | tup1
+  | bytesN (n : Nat)
   deriving DecidableEq, Repr
 
 /-- SolidCore's value of a local of tag `t` whose word is `v`. A struct pointer whose word is 0
@@ -211,6 +214,7 @@ def Tag.val : Tag → Nat → Value
     if v = 0 then .storageRef uninitializedStorageReturnTarget else .storageSlotRef v (ptrLayout n)
   | .mref, v => .memoryRef v
   | .tup1, v => .tuple [.abiLazy (.uint 256) (.word v)]
+  | .bytesN n, v => .fixedBytes n (v / 2 ^ (8 * (32 - n)))
 
 /-- Whether a word expression is a literal other than 0 below `2 ^ 256`, at every valuation. -/
 def nzLit : WExpr → Bool
@@ -262,6 +266,13 @@ def SymState.word? (S : SymState) (x : String) : Option WExpr :=
 /-- The word of the local `x` when the state holds it as a `bytes32`. -/
 def SymState.b32? (S : SymState) (x : String) : Option WExpr :=
   if S.tags.get x = .bytes32 then Scopes.get? S.scopes x else none
+
+/-- The width and the raw left-aligned word of the local `x` when the state holds it as a
+`bytesN` below 32 bytes. -/
+def SymState.bn? (S : SymState) (x : String) : Option (Nat × WExpr) :=
+  match S.tags.get x with
+  | .bytesN n => (Scopes.get? S.scopes x).map fun e => (n, e)
+  | _ => none
 
 /-- The state variable the local `x` points to, when the state holds it as a storage pointer to a
 whole state variable. -/
@@ -570,19 +581,38 @@ def keccakLit? : Expr → Option Nat
     some (keccakWord ((wordToBytesBE selectorBytes (sel % wordSize)).map normByte))
   | _ => none
 
-/-- A `bytes32` operand of a comparison: a constant hash (`keccakLit?`), or a `bytes32` local. -/
+/-- The value word of a `bytesN` local: its raw word shifted right by its `32 - n` low bytes. -/
+def bnWord (n : Nat) (e : WExpr) : WExpr := .bin .shr (.lit (8 * (32 - n))) e
+
+/-- A fixed-bytes operand of a comparison: a constant hash (`keccakLit?`), a `bytes32` local, or
+a `bytesN` local below 32 bytes as its value word (`bnWord`). -/
 def b32Atom (S : SymState) (e : Expr) : Option WExpr :=
   match keccakLit? e with
   | some h => some (.lit h)
   | none =>
     match e with
-    | .var x => S.b32? x
+    | .var x =>
+      match S.b32? x with
+      | some v => some v
+      | none => (S.bn? x).map fun p => bnWord p.1 p.2
     | _ => none
 
-/-- A comparison of two `bytes32` operands, which SolidCore compares as their words. -/
+/-- An operand of a fixed-bytes comparison: a fixed-bytes atom (`true`), or a word literal
+(`false`), which SolidCore compares with a fixed-bytes value as its word. -/
+def cmpAtom (S : SymState) (e : Expr) : Option (Bool × WExpr) :=
+  match b32Atom S e with
+  | some v => some (true, v)
+  | none =>
+    match e with
+    | .word c => some (false, .lit c)
+    | _ => none
+
+/-- A comparison of two fixed-bytes operands, or of one and a word literal, which SolidCore
+compares as their words. Two word literals are left to `eraseExpr`'s word comparisons. -/
 def b32Cmp (S : SymState) (op : BinaryOp) (l r : Expr) : Option WExpr := do
-  let vl ← b32Atom S l
-  let vr ← b32Atom S r
+  let (tl, vl) ← cmpAtom S l
+  let (tr, vr) ← cmpAtom S r
+  if !(tl || tr) then none else
   match op with
   | .eq => some (.bin .eq vl vr)
   | .ne => some (.un .iszero (.bin .eq vl vr))
@@ -1087,6 +1117,8 @@ structure ExprRel (ρ : Val) (fields : List StorageField) (ctx : Context) (rt : 
   mrefs : ∀ x id, S.mref? x = some id → rt.lookupLocal? x = some (.memoryRef id)
   mem : ∀ id ws, S.mem.lookup id = some ws → rt.loadMemory? id = some (memArr ρ ws)
   b32s : ∀ x e, S.b32? x = some e → rt.lookupLocal? x = some (.fixedBytes 32 (e.eval ρ))
+  bns : ∀ x n e, S.bn? x = some (n, e) →
+    rt.lookupLocal? x = some (.fixedBytes n (e.eval ρ / 2 ^ (8 * (32 - n))))
   next : ∀ k, S.next = some k → rt.nextMemory = k
 
 /-- What SolidCore's evaluation of an erased expression gives: `Panic(0x11)` when one of its
@@ -2007,35 +2039,88 @@ theorem eval_keccakLit {ctx : Context} {rt : Runtime} {e : Expr} {h : Nat}
       Except.bind, wordBytes, norm_mod, Nat.mod_mod]
   · simp at he
 
-/-- SolidCore evaluates a `bytes32` operand `b32Atom` erases to the `bytes32` of its word. -/
+/-- `bnWord n e` is the value of a `bytesN` whose raw word is `e`: its top `n` bytes. -/
+theorem eval_bnWord (ρ : Val) (n : Nat) (e : WExpr) :
+    (bnWord n e).eval ρ = e.eval ρ / 2 ^ (8 * (32 - n)) := by
+  have he := e.eval_lt ρ
+  have hs : 8 * (32 - n) % wordSize = 8 * (32 - n) := Nat.mod_eq_of_lt (by
+    simp only [wordSize]; omega)
+  simp only [bnWord, WExpr.eval, BinOp.eval, hs]
+  split
+  · exact Nat.mod_eq_of_lt (lt_of_le_of_lt (Nat.div_le_self _ _) he)
+  · rename_i h
+    have h256 : 8 * (32 - n) = 256 := by omega
+    rw [h256]
+    exact (Nat.div_eq_of_lt (by simpa [wordSize] using he)).symm
+
+/-- SolidCore evaluates a fixed-bytes operand `b32Atom` erases to the fixed-bytes value of its
+word, at some width. -/
 theorem eval_b32Atom {ρ : Val} {fields : List StorageField} {ctx : Context} {rt : Runtime}
     {S : SymState} (hrel : ExprRel ρ fields ctx rt S) {e : Expr} {v : WExpr}
     (he : b32Atom S e = some v) {fuel : Nat} (hf : Expr.orderFuel e < fuel) :
-    Expr.evalFuel fuel ctx rt e = .done (.ok (.fixedBytes 32 (v.eval ρ), rt)) := by
+    ∃ sz, Expr.evalFuel fuel ctx rt e = .done (.ok (.fixedBytes sz (v.eval ρ), rt)) := by
   unfold b32Atom at he
   split at he
   · rename_i h hh
     simp only [Option.some.injEq] at he
     subst he
     rw [eval_keccakLit hh hf]
-    simp [WExpr.eval, Nat.mod_eq_of_lt (keccakLit_lt hh)]
+    exact ⟨32, by simp [WExpr.eval, Nat.mod_eq_of_lt (keccakLit_lt hh)]⟩
   · split at he
     · rename_i x _
-      have hl := hrel.b32s x v he
       obtain ⟨n, rfl⟩ : ∃ n, fuel = n + 1 := ⟨fuel - 1, by omega⟩
-      have hbase : rt.lookupStorageBase? x = none := by simp [Runtime.lookupStorageBase?, hl]
-      simp [Expr.evalFuel, hbase, hl, Runtime.derefMemoryValue, pure,
-        EvmCompiler.Simulation.Interaction.pure, bind, EvmCompiler.Simulation.Interaction.bind, liftM,
-        monadLift, MonadLift.monadLift, SolI.ofExcept, Except.bind]
+      split at he
+      · rename_i v' hv'
+        simp only [Option.some.injEq] at he
+        subst he
+        have hl := hrel.b32s x v' hv'
+        have hbase : rt.lookupStorageBase? x = none := by simp [Runtime.lookupStorageBase?, hl]
+        exact ⟨32, by simp [Expr.evalFuel, hbase, hl, Runtime.derefMemoryValue, pure,
+          EvmCompiler.Simulation.Interaction.pure, bind, EvmCompiler.Simulation.Interaction.bind, liftM,
+          monadLift, MonadLift.monadLift, SolI.ofExcept, Except.bind]⟩
+      · obtain ⟨⟨m, w⟩, hp, rfl⟩ := Option.map_eq_some_iff.mp he
+        have hl := hrel.bns x m w hp
+        have hbase : rt.lookupStorageBase? x = none := by simp [Runtime.lookupStorageBase?, hl]
+        refine ⟨m, ?_⟩
+        rw [eval_bnWord]
+        simp [Expr.evalFuel, hbase, hl, Runtime.derefMemoryValue, pure,
+          EvmCompiler.Simulation.Interaction.pure, bind, EvmCompiler.Simulation.Interaction.bind, liftM,
+          monadLift, MonadLift.monadLift, SolI.ofExcept, Except.bind]
+    · simp at he
+
+/-- SolidCore evaluates an operand `cmpAtom` erases to a fixed-bytes value or a word, whose word
+is the operand's. -/
+theorem eval_cmpAtom {ρ : Val} {fields : List StorageField} {ctx : Context} {rt : Runtime}
+    {S : SymState} (hrel : ExprRel ρ fields ctx rt S) {e : Expr} {t : Bool} {v : WExpr}
+    (he : cmpAtom S e = some (t, v)) {fuel : Nat} (hf : Expr.orderFuel e < fuel) :
+    (∃ sz, Expr.evalFuel fuel ctx rt e = .done (.ok (.fixedBytes sz (v.eval ρ), rt))) ∨
+      Expr.evalFuel fuel ctx rt e = .done (.ok (.word (v.eval ρ), rt)) := by
+  unfold cmpAtom at he
+  split at he
+  · rename_i v' hv'
+    simp only [Option.some.injEq, Prod.mk.injEq] at he
+    obtain ⟨-, rfl⟩ := he
+    exact .inl (eval_b32Atom hrel hv' hf)
+  · split at he
+    · rename_i c _
+      simp only [Option.some.injEq, Prod.mk.injEq] at he
+      obtain ⟨-, rfl⟩ := he
+      obtain ⟨n, rfl⟩ : ∃ n, fuel = n + 1 := ⟨fuel - 1, by omega⟩
+      right
+      have := eval_atom hrel (x := .word c) (v := .lit c) rfl n
+      rw [this]
+      rfl
     · simp at he
 
 theorem ite01_mod (c : Prop) [Decidable c] : ((if c then 1 else 0 : Nat) % wordSize) = if c then 1 else 0 := by
   split <;> exact Nat.mod_eq_of_lt (by decide)
 
-/-- SolidCore compares two `bytes32` values as their words. -/
-theorem apply_b32 {op : BinaryOp} (hop : op = .eq ∨ op = .ne ∨ op = .lt ∨ op = .gt) (a b : Nat) :
-    BinaryOp.apply true op (.fixedBytes 32 a) (.fixedBytes 32 b) =
-      BinaryOp.apply true op (.word a) (.word b) := by
+/-- SolidCore compares two fixed-bytes values, or one and a word, as their words. -/
+theorem apply_b32 {op : BinaryOp} (hop : op = .eq ∨ op = .ne ∨ op = .lt ∨ op = .gt) {a b : Nat}
+    {A B : Value} (hA : (∃ sz, A = .fixedBytes sz a) ∨ A = .word a)
+    (hB : (∃ sz, B = .fixedBytes sz b) ∨ B = .word b) :
+    BinaryOp.apply true op A B = BinaryOp.apply true op (.word a) (.word b) := by
+  rcases hA with ⟨sa, rfl⟩ | rfl <;> rcases hB with ⟨sb, rfl⟩ | rfl <;>
   rcases hop with rfl | rfl | rfl | rfl <;>
     simp [BinaryOp.apply, Value.forceAbiLazy, BinaryOp.preservesFixedBytesWidth, bind, Except.bind,
       Functor.map, Except.map]
@@ -2047,22 +2132,35 @@ theorem eval_b32Cmp {ρ : Val} {fields : List StorageField} {ctx : Context} {rt 
     Expr.evalFuel (n + 1) ctx rt (.binary op l r) = exprResult ρ [] v rt := by
   unfold b32Cmp at hb
   simp only [Option.bind_eq_bind, Option.bind_eq_some_iff] at hb
-  obtain ⟨vl, hvl, vr, hvr, hb⟩ := hb
+  obtain ⟨⟨tl, vl⟩, hvl, ⟨tr, vr⟩, hvr, hb⟩ := hb
   have hfl : Expr.orderFuel l < n := by simp [Expr.orderFuel] at hf; omega
   have hfr : Expr.orderFuel r < n := by simp [Expr.orderFuel] at hf; omega
-  have ihl := eval_b32Atom hrel hvl hfl
-  have ihr := eval_b32Atom hrel hvr hfr
   have hal := vl.eval_lt ρ
   have har := vr.eval_lt ρ
-  cases op <;> simp only [Option.some.injEq, reduceCtorEq] at hb <;> subst hb <;>
-    simp only [Expr.evalFuel, ihr, ihl, hrel.checked, pure, EvmCompiler.Simulation.Interaction.pure, bind,
-      EvmCompiler.Simulation.Interaction.bind]
-  all_goals rw [apply_b32 (by simp)]
-  all_goals simp only [apply_eq _ _ hal har, apply_ne _ _ hal har, apply_lt _ _ hal har,
-    apply_gt _ _ hal har]
-  all_goals by_cases h : vl.eval ρ = vr.eval ρ <;>
-    simp [exprResult, WExpr.eval, BinOp.eval, UnOp.eval, liftM, monadLift, MonadLift.monadLift,
-      SolI.ofExcept, h, ite01_mod]
+  have hgen : ∀ A B : Value,
+      ((∃ sz, A = .fixedBytes sz (vl.eval ρ)) ∨ A = .word (vl.eval ρ)) →
+      ((∃ sz, B = .fixedBytes sz (vr.eval ρ)) ∨ B = .word (vr.eval ρ)) →
+      Expr.evalFuel n ctx rt l = .done (.ok (A, rt)) →
+      Expr.evalFuel n ctx rt r = .done (.ok (B, rt)) →
+      Expr.evalFuel (n + 1) ctx rt (.binary op l r) = exprResult ρ [] v rt := by
+    intro A B hA hB ihl ihr
+    split at hb
+    · simp at hb
+    cases op <;> simp only [Option.some.injEq, reduceCtorEq] at hb <;> subst hb <;>
+      simp only [Expr.evalFuel, ihr, ihl, hrel.checked, pure, EvmCompiler.Simulation.Interaction.pure,
+        bind, EvmCompiler.Simulation.Interaction.bind]
+    all_goals rw [apply_b32 (by simp) hA hB]
+    all_goals simp only [apply_eq _ _ hal har, apply_ne _ _ hal har, apply_lt _ _ hal har,
+      apply_gt _ _ hal har]
+    all_goals by_cases h : vl.eval ρ = vr.eval ρ <;>
+      simp [exprResult, WExpr.eval, BinOp.eval, UnOp.eval, liftM, monadLift, MonadLift.monadLift,
+        SolI.ofExcept, h, ite01_mod]
+  rcases eval_cmpAtom hrel hvl hfl with ⟨sl, ihl⟩ | ihl <;>
+  rcases eval_cmpAtom hrel hvr hfr with ⟨sr, ihr⟩ | ihr
+  · exact hgen _ _ (.inl ⟨sl, rfl⟩) (.inl ⟨sr, rfl⟩) ihl ihr
+  · exact hgen _ _ (.inl ⟨sl, rfl⟩) (.inr rfl) ihl ihr
+  · exact hgen _ _ (.inr rfl) (.inl ⟨sr, rfl⟩) ihl ihr
+  · exact hgen _ _ (.inr rfl) (.inr rfl) ihl ihr
 
 theorem eval_erase (ρ : Val) (fields : List StorageField) (ctx : Context) (rt : Runtime)
     (S : SymState) (hrel : ExprRel ρ fields ctx rt S) (e : Expr) :

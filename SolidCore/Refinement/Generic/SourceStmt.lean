@@ -1181,6 +1181,20 @@ theorem lookup_b32 {ρ : Val} {rt : Runtime} {S : SymState}
     simp [Runtime.lookupLocal?, hfr, envT_lookup, he, ht, Tag.val]
   · simp at he
 
+/-- A `bytesN` local's lookup in a typed scope: the top `n` bytes of its raw word. -/
+theorem lookup_bn {ρ : Val} {rt : Runtime} {S : SymState}
+    (hfr : rt.locals = S.scopes.map (frameOfT ρ S.tags)) {x : String} {n : Nat} {e : WExpr}
+    (he : S.bn? x = some (n, e)) :
+    rt.lookupLocal? x = some (.fixedBytes n (e.eval ρ / 2 ^ (8 * (32 - n)))) := by
+  unfold SymState.bn? at he
+  split at he
+  · rename_i m ht
+    obtain ⟨e', he', hp⟩ := Option.map_eq_some_iff.mp he
+    simp only [Prod.mk.injEq] at hp
+    obtain ⟨rfl, rfl⟩ := hp
+    simp [Runtime.lookupLocal?, hfr, envT_lookup, he', ht, Tag.val]
+  · simp at he
+
 /-- A storage pointer local's lookup in a typed scope. -/
 theorem lookup_ref {ρ : Val} {rt : Runtime} {S : SymState}
     (hfr : rt.locals = S.scopes.map (frameOfT ρ S.tags)) {x t : String}
@@ -1341,6 +1355,7 @@ theorem StmtRel.expr {ρ : Val} {E : EraseEnv} {ctx : Context} {rt : Runtime} {S
   mrefs x id hm := lookup_mref h.frames hm
   mem := h.mem
   b32s x e he := lookup_b32 h.frames he
+  bns x n e he := lookup_bn h.frames he
   next := h.next
 
 theorem loadSlot_storeSlot (st : State) (k w q : Nat) (hk : k < wordSize) (hw : w < wordSize)
