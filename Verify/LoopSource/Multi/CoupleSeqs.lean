@@ -205,4 +205,71 @@ theorem oblF_of_coupledValid {E : EraseEnv} {wd : WhileData} {Is : List F} {μ :
 #guard_msgs in
 #print axioms oblF_of_coupledValid
 
+/-! ## The coupled sequents as one list -/
+
+/-- The sequents of an entry leaf. -/
+def entrySeqsC (E : EraseEnv) (wd : WhileData) (n : Nat) (θ : Nat → WExpr) (X : List F) (T : Tree)
+    (p : Facts × Out) : List Seq :=
+  match p.2 with
+  | .back hs =>
+    (List.range wd.len).map (fun j => (entryHypsC E p.1, some (F.eq (Inv.sub n hs (θ j)) (wd.θ0 j)))) ++
+      X.map fun x => (entryHypsC E p.1, some (x.sub n hs))
+  | .exit T' =>
+    (entryHypsC E p.1, some (F.fact (instW n wd.len wd.θ0 wd.c) false)) ::
+      Inv.endSeqs [] (entryHypsC E p.1) T' (instT n wd.len wd.θ0 T)
+
+/-- The sequents of an iteration leaf. -/
+def iterSeqsC (E : EraseEnv) (wd : WhileData) (n : Nat) (θ : Nat → WExpr) (Is X : List F) (T : Tree)
+    (p : Facts × Out) : List Seq :=
+  match p.2 with
+  | .back hs =>
+    (iterHypsC E wd n θ Is X p.1, some (F.fact (instW n wd.len θ wd.c) true)) ::
+      ((List.range wd.len).map (fun j => (iterHypsC E wd n θ Is X p.1,
+        some (F.eq (Inv.sub n hs (θ j)) (instW n wd.len θ (wd.step j))))) ++
+      X.map fun x => (iterHypsC E wd n θ Is X p.1, some (x.sub n hs)))
+  | .exit T' =>
+    (iterHypsC E wd n θ Is X p.1, some (F.fact (instW n wd.len θ wd.c) false)) ::
+      Inv.endSeqs [] (iterHypsC E wd n θ Is X p.1) T' (instT n wd.len θ T)
+
+/-- **All coupled sequents**: every entry leaf's, every iteration leaf's, and the cover. -/
+def coupledSeqs (E : EraseEnv) (wd : WhileData) (n : Nat) (θ : Nat → WExpr) (Is X : List F)
+    (cases : List Facts) (T : Tree) (le li : List (Facts × Out)) : List Seq :=
+  le.flatMap (entrySeqsC E wd n θ X T) ++ li.flatMap (iterSeqsC E wd n θ Is X T) ++
+    [(X ++ (Inv.factsF E.facts ++ Is).map (instF n wd.len θ) ++ cases.map Inv.noCase, none)]
+
+/-- **Valid coupled sequents are `CoupledValid`.** -/
+theorem coupledValid_of_seqs {E : EraseEnv} {wd : WhileData} {n : Nat} {θ : Nat → WExpr}
+    {Is X : List F} {cases : List Facts} {T : Tree} {le li : List (Facts × Out)}
+    (hv : ∀ s ∈ coupledSeqs E wd n θ Is X cases T le li, s.Valid) :
+    CoupledValid E wd n θ Is X cases T le li := by
+  have hE : ∀ p ∈ le, ∀ s ∈ entrySeqsC E wd n θ X T p, s.Valid := fun p hp s hs =>
+    hv s (List.mem_append_left _ (List.mem_append_left _ (List.mem_flatMap.mpr ⟨p, hp, hs⟩)))
+  have hI : ∀ p ∈ li, ∀ s ∈ iterSeqsC E wd n θ Is X T p, s.Valid := fun p hp s hs =>
+    hv s (List.mem_append_left _ (List.mem_append_right _ (List.mem_flatMap.mpr ⟨p, hp, hs⟩)))
+  refine ⟨?_, ?_, ?_, ?_, hv _ (List.mem_append_right _ (List.mem_singleton_self _))⟩
+  · intro p hp hs h2
+    have h := hE p hp
+    simp only [entrySeqsC, h2] at h
+    exact ⟨fun j hj => h _ (List.mem_append_left _ (List.mem_map.mpr ⟨j, List.mem_range.mpr hj, rfl⟩)),
+      fun x hx => h _ (List.mem_append_right _ (List.mem_map_of_mem hx))⟩
+  · intro p hp T' h2
+    have h := hE p hp
+    simp only [entrySeqsC, h2] at h
+    exact ⟨h _ (List.mem_cons_self ..), fun s hs => h s (List.mem_cons_of_mem _ hs)⟩
+  · intro p hp hs h2
+    have h := hI p hp
+    simp only [iterSeqsC, h2] at h
+    exact ⟨h _ (List.mem_cons_self ..),
+      fun j hj => h _ (List.mem_cons_of_mem _ (List.mem_append_left _
+        (List.mem_map.mpr ⟨j, List.mem_range.mpr hj, rfl⟩))),
+      fun x hx => h _ (List.mem_cons_of_mem _ (List.mem_append_right _ (List.mem_map_of_mem hx)))⟩
+  · intro p hp T' h2
+    have h := hI p hp
+    simp only [iterSeqsC, h2] at h
+    exact ⟨h _ (List.mem_cons_self ..), fun s hs => h s (List.mem_cons_of_mem _ hs)⟩
+
+/-- info: 'Verify.LoopSource.Multi.coupledValid_of_seqs' depends on axioms: [propext, Quot.sound] -/
+#guard_msgs in
+#print axioms coupledValid_of_seqs
+
 end Verify.LoopSource.Multi
