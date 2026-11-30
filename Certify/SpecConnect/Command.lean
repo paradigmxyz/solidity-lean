@@ -154,11 +154,15 @@ def addData (name : Name) (type value : Expr) : RunM Unit := do
     enableRealizationsForConst name
     try compileDecl decl catch _ => pure ()
 
+/-- The axioms a published theorem may depend on. -/
+def allowedAxioms : List Name := [``propext, ``Classical.choice, ``Quot.sound]
+
 /-- Elaborate `type`, prove it by `tac` under `budget` heartbeats (thousands, as `maxHeartbeats`)
 and add it as the theorem `name`: a failure, with its unsolved goals, when the tactic fails, leaves
-goals or runs out of heartbeats. -/
+goals or runs out of heartbeats; with `audit`, also when the proof depends on an axiom other than the
+three (`allowedAxioms`), and the theorem is then not added. -/
 def proveThm (function obligation : String) (name : Name) (type : Term) (tac : TSyntax `tactic)
-    (budget : Nat) (recDepth : Nat := 512) : RunM Bool := do
+    (budget : Nat) (recDepth : Nat := 512) (audit : Bool := false) : RunM Bool := do
   let r ← liftM (m := CommandElabM) <| liftTermElabM <|
     withTheReader Core.Context (fun c => { c with maxHeartbeats := budget * 1000, maxRecDepth := max c.maxRecDepth recDepth }) <|
     withCurrHeartbeats do
@@ -175,15 +179,20 @@ def proveThm (function obligation : String) (name : Name) (type : Term) (tac : T
       let val ← instantiateMVars mv
       if val.hasMVar || val.hasSorry then
         return .error ("the proof is incomplete", some (toString goal0))
+      if audit then
+        let mut axs : Array Name := #[]
+        for c in ty.getUsedConstants ++ val.getUsedConstants do
+          for a in ← collectAxioms c do
+            unless axs.contains a do axs := axs.push a
+        let bad := axs.filter (· ∉ allowedAxioms)
+        unless bad.isEmpty do
+          return .error (s!"the proof depends on axioms {bad.toList}", some (toString goal0))
       addDecl (.thmDecl { name, levelParams := [], type := ty, value := val })
       return .ok ())
       (fun e => do return .error (toString (← e.toMessageData.toString), some (toString goal0)))
   match r with
   | .ok () => return true
   | .error (why, goal) => fail function obligation why goal; return false
-
-/-- The axioms a published theorem may depend on. -/
-def allowedAxioms : List Name := [``propext, ``Classical.choice, ``Quot.sound]
 
 /-- Check that `name` depends on no axiom but the three. -/
 def checkAxioms (function : String) (name : Name) : RunM Bool := do
@@ -1176,11 +1185,12 @@ def runSpecBody (mod : Name) (cfg : Config) : RunM Unit := do
     for c in ← liftM (m := CommandElabM) (receiptCmds cfg (cfg.bundle.getPrefix ++ `manifest) sdef pr.contractName mod) do
       discard <| run G "receipt" c
   let budget := cfg.heartbeats
-  -- Refutations the kernel checks.
+  -- Refutations the kernel checks, on no axiom but the three (a refutation that needs another one
+  -- is a proposal that did not check).
   let tryRefute (f : Option Fn) (p : SpecConnectSearch.Proposal) : RunM Bool := do
     let (thm, ty, tac) ← liftM (m := CommandElabM) (refutation mod bundleRef f p)
     let before := (← get).failures.size
-    let ok ← proveThm (f.map (·.name) |>.getD G) "refutation" (mod ++ thm) ty tac budget
+    let ok ← proveThm (f.map (·.name) |>.getD G) "refutation" (mod ++ thm) ty tac budget (audit := true)
     let fs := (← get).failures
     modify fun s => { s with failures := fs.extract 0 before, unchecked := s.unchecked ++ fs.extract before fs.size }
     if ok then
