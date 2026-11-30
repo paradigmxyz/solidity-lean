@@ -17,7 +17,8 @@ structure Command where
   usage : String
   run : List String → IO UInt32
 
-/-- The commands, in the order `certify help` lists them. SELF is what precedes a command when this
+/-- The commands, in the order `certify help` lists them (`replay-account`, which writes a receipt from
+shard records without running the kernel, is only the test executable's: tests/certify). SELF is what precedes a command when this
 executable runs itself (`replay` runs each shard as `SELF replay-shard ..`): nothing for `certify`. RT is
 the runtime they run with. -/
 def commands (self : List String := []) (rt : Certify.Audit.Runtime := .production) : List Command := [
@@ -25,8 +26,6 @@ def commands (self : List String := []) (rt : Certify.Audit.Runtime := .producti
     run := (Certify.Audit.catching "replay" <| Certify.Audit.Replay.runReplay rt self ·) },
   { name := "replay-shard", usage := Certify.Audit.Replay.shardUsage,
     run := (Certify.Audit.catching "replay-shard" <| Certify.Audit.Replay.runWorker rt ·) },
-  { name := "replay-account", usage := Certify.Audit.Replay.accountUsage,
-    run := (Certify.Audit.catching "replay-account" <| Certify.Audit.Replay.runAccount ·) },
   { name := "check-final", usage := Certify.Audit.CheckFinal.usageText,
     run := (Certify.Audit.catching "check-final" <| Certify.Audit.CheckFinal.run ·) },
   { name := "axioms", usage := "ROOT MODULE... [--report FILE]",

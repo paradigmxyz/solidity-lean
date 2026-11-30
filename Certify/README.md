@@ -31,7 +31,7 @@ request. The kernel checks everything; nothing a part computes is trusted.
 | `Rules/` | One rule set for the verification conditions about a function's spec: simp sets (`certify_unfold`, `certify_tree`, `certify_spec`, `certify_arith`), Aesop rule sets (`certify`, `certify_leaf`) and the entry tactic `certify_vc`, which picks a generator by the goal's head, closes leaves by explicit priorities, enforces its budget and fails with the unsolved goal. The header of `Rules.lean` explains its design. |
 | `SpecToBytecode/` | The spec-to-bytecode theorem, proved once: from the source stage's kernel checks, a backend given as WP refinement, the loop checker and the gas bound, the erasure table and one tree verification condition per function, it gives the shape a contract's statement asks for (`compiled`, `certified`, `certified_witnessed`, `anyCaller`, `openFunctional`, `compiledK`, `compiledRuntime`, `Ctor.compiledArgs`). |
 | `SpecConnect/` | The spec connection, `#certify spec_connect "<request>"` (`Part.lean`): the request's `spec_export` document read strictly (`SpecExport.lean`; `C_ghostSets` from its `ghost_sets`; its contract named, never its first by default; an imported spec module must state exactly the document's bundle and the constants beside it), the probe of a contract against its exported spec evaluated in the interpreter, its trees stated by kernel checks, each function's spec proved of its tree by `certify_vc`, counterexample search (`Search.lean`) and kernel refutations (on no axiom but the three, each reported under its declaration with its statement and axioms). Every proof runs within the request's `lean` limits: a proof's own budget lowers them, never raises them. A loop or while route also needs the exporter's provenance inputs, which a request does not carry: such a request is refused. |
-| `Audit/` | `replay`, `replay-account`, `check-final`, `axioms`. |
+| `Audit/` | `replay`, `check-final`, `axioms`; the replay's accounting (`replay-account`, the test executable's). |
 | `Cli.lean`, `Main.lean` | `lake exe certify`: the command registry. |
 
 ## Design
@@ -54,7 +54,6 @@ checks holds, 1 when it does not, and 2 on a usage or input error.
 | Command | What it does |
 |---|---|
 | `replay REQUEST --memory MB` (or `replay MODULE THEOREM STATEMENT PREFIX ... --memory MB`) | Replays the theorem's constant closure in the kernel from an empty environment, each shard a worker process in its own capped cgroup (below), and writes the receipt and the `replay_receipt` document. |
-| `replay-account` | Accounts shard records into a receipt (what `replay` runs on its records). |
 | `check-final REQUEST PROOF_MODULE [HEX]` | Checks the published theorem against the statement module, its imports, its axioms and, given the runtime bytecode, the fresh-byte gate; writes a `lean_report`. `--closure` lists a closure's modules. |
 | `axioms ROOT MODULE...` | The module-wide guard: refuses axioms, unsafe, `@[extern]` and `@[implemented_by]` declarations and `sorryAx`, `native_decide`, `bv_decide` in the run's modules. |
 

@@ -4,9 +4,10 @@ import Certify.Audit.Axioms
 
 /-! # The audit commands of `lake exe certify`
 
-* `replay` and `replay-account` (Certify/Audit/Replay.lean): the kernel replay of a theorem's
-  whole constant closure from an empty environment, sharded over Lean tasks, and its accounting
-  into a receipt;
+* `replay` (Certify/Audit/Replay.lean): the kernel replay of a theorem's whole constant closure
+  from an empty environment, sharded over Lean tasks, and its accounting into a receipt (also
+  `replay-account` of the test executable, tests/certify, never of `certify`: it writes a receipt
+  from shard records without running the kernel);
 * `check-final` (Certify/Audit/CheckFinal.lean): the checker of a published statement (its type,
   its module's imports, its axioms, the module-wide guard and the fresh-byte gate), and
   `check-final --closure`, the module listing of a closure;

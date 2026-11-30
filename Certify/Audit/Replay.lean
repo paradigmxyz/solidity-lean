@@ -5,7 +5,7 @@ import Certify.Audit.Cgroup
 ```
 certify replay REQUEST --memory MB [--shards N]
 certify replay MODULE THEOREM STATEMENT PREFIX --receipt FILE --toolchain DIR --memory MB [--shards N] [--document FILE]
-certify replay-account PREFIX N FILE --theorem THEOREM --statement STATEMENT --toolchain DIR [--document FILE]
+certifyTest --certify replay-account PREFIX N FILE --theorem THEOREM --statement STATEMENT --toolchain DIR [--document FILE]
 ```
 
 `replay` imports MODULE with every olean part (private ones included) and checks:
@@ -33,7 +33,8 @@ sorted; its report (ADMITTED, CLOSURE, AXIOMS, SHARD, then REPLAYED only on succ
 worker's exit status. Options are read strictly (`Certify.Audit.parseArgs`): an unknown,
 repeated or incomplete option is a usage error.
 
-`replay-account` (which `replay` runs on its records) counts the replay only when every shard
+`replay-account` (which `replay` runs on its records; a command of the test executable only, since it
+writes a receipt without running the kernel) counts the replay only when every shard
 exits 0, reports its memory admission (one ADMITTED line) and reports replaying the closure of THEOREM as shard K of N without a test-only defect, all
 shards planned the same closure (sorted, each constant once, THEOREM a theorem of it), it holds no
 axiom beyond the three, and the shards' checked proofs are an exact disjoint union of its theorems;

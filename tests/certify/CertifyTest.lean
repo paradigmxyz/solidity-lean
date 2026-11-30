@@ -707,6 +707,11 @@ def cliTests (c : Ctx) : T Unit := do
   usageErr "a replay without --memory" (← certify c good (replayArgs c "cli" 1)) "--memory MB"
   usageErr "a replay with --memory 0" (← certify c good (replayArgs c "cli" 1 ++ ["--memory", "0"])) "--memory 0 is not a positive number"
   check "none of them left a record" !(← (shardFile c "cli" 0 1 "out").pathExists)
+  -- The production executable has no replay-account: a receipt comes only from a replay.
+  let r ← production c c.tmp ["replay-account", (c.tmp / "g3").toString, "3", (c.tmp / "prod.receipt").toString,
+    "--theorem", "final", "--statement", "Statement", "--toolchain", c.sysroot]
+  usageErr "certify replay-account" r "unknown command replay-account"
+  check "certify replay-account wrote no receipt" !(← (c.tmp / "prod.receipt").pathExists)
   usageErr "replay-account with an unknown option" (← certify c c.tmp ["replay-account", (c.tmp / "g3").toString, "3",
     (c.tmp / "x.receipt").toString, "--theorem", "final", "--statement", "Statement", "--toolchain", c.sysroot, "--doc", "x"]) "unknown option --doc"
   -- check-final: the proof module is always given, and it must be one the final is built from.
@@ -772,7 +777,11 @@ def main (args : List String) : IO UInt32 := do
   if let some (fs, rest) := entryFaults args [] then
     if let some cg := enter then
       IO.FS.writeFile (cgDir cg / "cgroup.procs") s!"{← IO.Process.getPID}\n"
-    return ← Certify.Cli.run rest ["--certify"] { test := true, faults := fs }
+    -- `replay-account` (the accounting `replay` runs on its records) is this executable's own: it
+    -- writes a receipt from shard records without running the kernel, so `certify` has no such command.
+    match rest with
+    | "replay-account" :: as => return ← Certify.Audit.catching "replay-account" (Certify.Audit.Replay.runAccount as)
+    | _ => return ← Certify.Cli.run rest ["--certify"] { test := true, faults := fs }
   let sysroot ← findSysroot
   let tmp ← IO.FS.createTempDir
   let deleg ← delegation
