@@ -14,10 +14,10 @@ request. The kernel checks everything; nothing a part computes is trusted.
 2. The driver writes the run's modules, each `#certify <part> "<request>"`, and builds them with
    lake. Each part writes `<module>.report.json`: every theorem with its status (`checked`,
    `failed`, `refused`, `refuted`), axioms, statement and, on failure, its class and position.
-3. `lake exe certify check-final <request>` checks that the published theorem's type is exactly the
-   statement module's `Statement`, that the statement module imports no proof module, and the
-   axioms; `lake exe certify replay <request>` replays the theorem's whole closure in the kernel
-   from an empty environment and writes the `replay_receipt`.
+3. `lake exe certify check-final <request> <proof module>` checks that the published theorem's
+   type is exactly the statement module's `Statement`, that the statement module imports no proof
+   module, and the axioms; `lake exe certify replay <request>` replays the theorem's whole closure
+   in the kernel from an empty environment and writes the `replay_receipt`.
 
 ## Modules
 
@@ -26,7 +26,7 @@ request. The kernel checks everything; nothing a part computes is trusted.
 | `WP/` | Weakest preconditions over SolarTV's deterministic layers (`Wp`), WP refinement up to `Agree` (`Refines`, equivalent to `Certified`: `refines_iff_certified`), `Refines.spec` (a source property carried to every refining program), `mir_to_evmir_refines`, and the gas-indexed judgment (`Gas.Costs`, `Gas.threshold`, `Gas.loop`). |
 | `Schema/` | The interchange: envelope, versions, strict field reading, `certify_request`, `lean_report`, `replay_receipt`, and SHA-256. |
 | `Command.lean` | `#certify` and the part runner (`runPart`, `PartM`), with the request's Lean budgets. Parts register themselves with `macro_rules`; a part nobody registered is an error. |
-| `Rules/` | One rule set for the verification conditions about a function's spec: simp sets (`certify_unfold`, `certify_tree`, `certify_spec`, `certify_arith`), Aesop rule sets (`certify`, `certify_leaf`) and the entry tactic `certify_vc`, which picks a generator by the goal's head, closes leaves by explicit priorities, enforces its budget and fails with the unsolved goal. `Rules/README.md` maps the tactic cascades it replaces to its rules. |
+| `Rules/` | One rule set for the verification conditions about a function's spec: simp sets (`certify_unfold`, `certify_tree`, `certify_spec`, `certify_arith`), Aesop rule sets (`certify`, `certify_leaf`) and the entry tactic `certify_vc`, which picks a generator by the goal's head, closes leaves by explicit priorities, enforces its budget and fails with the unsolved goal. The header of `Rules.lean` explains its design. |
 | `Audit/` | `replay`, `replay-account`, `check-final`, `axioms`. |
 | `Cli.lean`, `Main.lean` | `lake exe certify`: the command registry. |
 
