@@ -28,7 +28,7 @@ rejecting check, reported as module, declaration, line and first error.
 
 Two controls:
 
-* the same 11 modules compiled the same way from the unedited sources must all pass. A rejection
+* the same modules compiled the same way from the unedited sources must all pass. A rejection
   therefore comes from the edit, not from the overlay or its options.
 * the certificate `tools/certify/gen_ctxgas.py` regenerates from the real bytes must equal
   `Certified/uv2_erc20/CtxGas.lean`.
@@ -42,45 +42,24 @@ are checked twice:
 
 A bytes mutation counts as rejected only when both fail.
 
-## Result
+## Mutations
 
-Run at solidity-lean 49ef3c4b (it differs from bc6da61b only in docs/CERTIFICATION_TARGET.md) with
-release solar 697fc686 (its compiler sources equal 902cccc2), Lean 4.35.0. Result:
-`MUTATION-ACCEPTANCE PASS`.
+mutate.py's list (`MUTATIONS`):
 
-| mutation | edit | rejected | rejected by (first failing check) | bytes: with a certificate regenerated for them |
-|---|---|---|---|---|
-| wrong-branch-target | dispatcher at 0x43: transfer's JUMPI target 0x20a -> 0x15a (selector 0x3644e515's entry) | yes | E5 bytes checker (AssembleCtxGas, kernel evaluation): `walk_ok` (uv2_erc20.CtxGas:90) Tactic 'decide' proved that the proposition | E5 bytes checker (AssembleCtxGas, kernel evaluation): `walk_ok` (uv2_erc20.CtxGas:90) Tactic 'decide' proved that the proposition |
-| self-transfer-alias | TargetPost: the distinct-accounts clause (debit, credit, recipient overflow) also for caller = to | yes | E7 postcondition (elaboration): `targetPost_of_seq` (Contracts.UniswapV2.ERC20.Slice.Post:158) Application type mismatch: The argument | n/a |
-| revert-path | error helper 0x3d1 (jumped to from sub-underflow at 0x406): REVERT at 0x3e7 -> RETURN | yes | E5 bytes checker (AssembleCtxGas, kernel evaluation): `walk_ok` (uv2_erc20.CtxGas:90) Tactic 'decide' proved that the proposition | E5 bytes checker (AssembleCtxGas, kernel evaluation): `walk_ok` (uv2_erc20.CtxGas:90) Tactic 'decide' proved that the proposition |
-| balance-boundary | TargetPost: recipient bound s[to] + v < 2^256 -> <= 2^256 (success claimed at s[to] + v = 2^256) | yes | E7 postcondition (elaboration): `targetPost_of_seq` (Contracts.UniswapV2.ERC20.Slice.Post:160) unsolved goals | n/a |
-| gas-exhaustion | Gas: claimed bound one below the computed one, 8199112 -> 8199111 | yes | gas bound (kernel evaluation of gasBoundL): `G_eq` (uv2_erc20.Gas:41) Tactic 'decide' proved that the proposition | n/a |
-| step-budget-exhaustion | GasGuard: block budget N 7 -> 6 (the guard's runs at 6 blocks) | yes | E8 guard stage (sym_exec): `guarded_ends7` (uv2_erc20.GasGuard:40) sym_exec: the runs end in different results on this path, or the procedure cannot tell | n/a |
-| flipped-byte | byte 0x24f of 1183: 0x24 -> 0x25 | yes | E5 bytes checker (AssembleCtxGas, kernel evaluation): `walk_ok` (uv2_erc20.CtxGas:90) Tactic 'decide' proved that the proposition | E5 bytes checker (AssembleCtxGas, kernel evaluation): `walk_ok` (uv2_erc20.CtxGas:90) Tactic 'decide' proved that the proposition |
-| wrong-expected-type | certified: postcondition TargetPost -> TargetPost ∧ success (every call claimed to succeed) | yes | final statement (Transfer): `certified` (Contracts.UniswapV2.ERC20.Certified.Transfer:135) Application type mismatch: The argument | n/a |
+| mutation | kind | edit |
+|---|---|---|
+| wrong-branch-target | bytes | transfer's JUMPI target in the dispatcher moved to another selector's entry |
+| self-transfer-alias | text | TargetPost: the distinct-accounts clause (debit, credit, recipient overflow) also for caller = to |
+| revert-path | bytes | the REVERT of the error helper that sub-underflow jumps to replaced by RETURN |
+| balance-boundary | text | TargetPost: recipient bound s[to] + v < 2^256 -> <= 2^256 (success claimed at s[to] + v = 2^256) |
+| gas-exhaustion | text | Gas: claimed bound one below the computed one, 8199112 -> 8199111 |
+| step-budget-exhaustion | text | GasGuard: block budget N 7 -> 6 (the guard's runs at 6 blocks) |
+| flipped-byte | bytes | one byte of the runtime bytes changed |
+| wrong-expected-type | text | certified: postcondition TargetPost -> TargetPost ∧ success (every call claimed to succeed) |
 
-control: the same 11 modules from the unedited sources, compiled the same way: pass
-control: the certificate regenerated from the real bytes equals Certified/uv2_erc20/CtxGas.lean: pass
-
-The error text is cut at the first line. Two cases need more of it: `decide` failures read
-"Tactic 'decide' proved that the proposition ... is false", and the step-budget failure comes from
-`sym_exec`.
-
-## Receipts
-
-| command | exit | peak RSS | wall |
-|---|---|---|---|
-| `cargo build --release --locked --bin solar` (solar 697fc686) | 0 | 1572 MB | 104 s |
-| `lake -R -KleanMemory=6000 build Contracts.UniswapV2.ERC20.Core` | 0 | 4606 MB | 61 s |
-| `scripts/verify/uniswap_v2_transfer_slice.sh` | 0 | 4632 MB | 196 s |
-| `run.sh --skip-gen` (the one `lake build ContractsUniswapV2ERC20Certified` and a first mutate.py) | 1 | 5922 MB | 1744 s |
-| `mutate.py` (the run in the table) | 0 | 3631 MB | 119 s |
-
-The first mutate.py run failed every module with "object file ... does not exist", the controls
-included. Lean resolves an import's root directory from the first search path that has it, so an
-overlay holding only recompiled modules hid the rest. The fix was to mirror the tree with links;
-the control caught the mistake. The run in the table is mutate.py alone, on the build that
-run.sh left.
+run.sh passes `--table .lake/mutant-transfer/table.md`: the table names, per mutation, the first
+check that refuses it, and ends with the two control lines. mutate.py then prints
+`MUTATION-ACCEPTANCE PASS` or `FAIL`.
 
 ## Limits
 
@@ -98,4 +77,4 @@ run.sh left.
   on some call: `Resources` is an upper bound.
 * The bytes mutations are refused at `walk_ok`, the decoding of the exact bytes against the final
   EVM IR's layout. A mutation that kept the layout and changed only a compared operand would be
-  refused later, by `check_ok`. None of the seven exercises `check_ok` alone.
+  refused later, by `check_ok`. None of the three bytes mutations exercises `check_ok` alone.
