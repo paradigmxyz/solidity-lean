@@ -153,6 +153,19 @@ namespace w9
 def S : Prop := ∀ _j : Nat, (∃ k, FootSeparated k) ∧ ∀ k, FootSeparated k → k < 3
 end w9
 #eval expect ``w9.S true "no theorem of the run proves"
+-- A later hypothesis on the same binder is part of the instance: FootSeparated 0 holds, but no k
+-- with FootSeparated k has k > 5, so the weaker theorem is no witness.
+namespace w13
+def S : Prop := ∀ k, FootSeparated k → k > 5 → k < 3
+theorem weaker : ∃ k, FootSeparated k := ⟨0, (by decide : 0 < 3)⟩
+end w13
+#eval expect ``w13.S true "∃ (k : Nat), k > 5 ∧ FootSeparated k"
+-- Its twin: the joint instance proved.
+namespace w14
+def S : Prop := ∀ k, FootSeparated k → k < 2 → k < 3
+theorem inst : ∃ k, k < 2 ∧ FootSeparated k := ⟨0, by decide, (by decide : 0 < 3)⟩
+end w14
+#eval expect ``w14.S false "proved by Certify.Tests.Premises.w14.inst"
 -- A disjunct is not entailed: one branch of an `Or` the statement claims is no witness.
 namespace w11
 def S : Prop := ((∃ k, FootSeparated k) ∨ True) ∧ ∀ k, FootSeparated k → k < 3

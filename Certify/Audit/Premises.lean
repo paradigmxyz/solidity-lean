@@ -19,7 +19,7 @@ registered premise:
   final's constant closure, which the kernel replay checks), whose type is the instance the
   audit builds, `∃ x₁ … xₙ, H₁ ∧ … ∧ Hₖ ∧ H`, where `H` is the hypothesis the premise occurs in,
   `x₁ … xₙ` are the binders of the statement `H` depends on and `H₁ … Hₖ` the statement's
-  hypotheses that constrain them; or a claim the statement itself entails outright (outside every
+  hypotheses, before and after `H` on its spine, that constrain them; or a claim the statement itself entails outright (outside every
   binder and hypothesis, and never one branch of a disjunction) that is that instance. Without one it is refused, and the refusal prints
   the instance to prove.
 * a premise in any other position (inside data, a decision, an indexed or recursive inductive, past
@@ -169,7 +169,7 @@ locals at it. -/
 structure Pos where
   pol : Bool := true
   locals : Array Expr := #[]
-  root? : Option (Array Expr × Expr) := none
+  root? : Option (Option Expr) := none
   path : List String := []
   fuel : Nat := 400
   /-- The statement entails what is walked: false below a disjunct (a constructor of an inductive
@@ -307,7 +307,7 @@ def fvarsOf (e : Expr) : MetaM (Std.HashSet FVarId) := do
 /-- The satisfiable instance a hypothesis needs: `∃ x₁ … xₙ, H₁ ∧ … ∧ Hₖ ∧ H` over the spine's
 binders `H` depends on, with the spine's hypotheses that constrain them (`H` alone when it is
 closed). -/
-def instanceOf (locals : Array Expr) (h : Expr) : MetaM Expr := do
+def instanceOf (locals : Array Expr) (h : Expr) (self? : Option Expr := none) : MetaM Expr := do
   let mut keep : Std.HashSet FVarId ← fvarsOf h
   let types ← locals.mapM fun x => do return (x, ← inferType x)
   let mut changed := true
@@ -332,6 +332,8 @@ def instanceOf (locals : Array Expr) (h : Expr) : MetaM Expr := do
   for x in used do
     if (← isProp (← inferType x)) && body.containsFVar x.fvarId! then
       throwError "a hypothesis is used as a proof"
+  if let some me := self? then
+    if body.containsFVar me.fvarId! then throwError "a later hypothesis uses the premise's proof"
   let mut out := body
   for x in binders.reverse do
     let t ← inferType x
@@ -341,6 +343,7 @@ def instanceOf (locals : Array Expr) (h : Expr) : MetaM Expr := do
       | .lam n ty b bi => .lam n.eraseMacroScopes ty b bi
       | l => l
     out := mkApp2 (mkConst ``Exists [u]) t l
+  if out.hasFVar then throwError "the instance depends on a variable outside the statement's spine"
   return out
 
 /-- The candidate witnesses: the theorems (name and type) of `closure` (final's constant closure,
@@ -378,12 +381,9 @@ def record (p : Pos) (c : Name) (k : Kind) : AuditM Unit := do
   let position := if p.pol then "claim" else "hypothesis"
   let mut f : Finding := { premise := c, kind := k, position, path := p.path.reverse }
   if !p.pol && k == .witness then
-    if let some (ls, h) := p.root? then
-      try
-        let inst ← instantiateMVars (← instanceOf ls h)
-        let txt ← withOptions (fun o => o.setBool `pp.funBinderTypes true) (ppExpr inst)
-        f := { f with instance? := some (toString txt), inst? := some inst }
-      catch _ => pure ()
+    if let some (some inst) := p.root? then
+      let txt ← withOptions (fun o => o.setBool `pp.funBinderTypes true) (ppExpr inst)
+      f := { f with instance? := some (toString txt), inst? := some inst }
   push f
 
 def unknown (p : Pos) (e : Expr) : AuditM Unit := do
@@ -406,6 +406,36 @@ def step (e : Expr) : MetaM (Option Expr) := do
     | none => return none
   | _ => return none
 
+/-- The hypotheses and binders that follow a point of the statement's spine: its foralls, through
+definitions that are no premise (one step at a time), stopping at a premise, an inductive or what
+does not unfold. `k` runs inside their scope. -/
+partial def telescopeStop (e : Expr) (fuel : Nat) (acc : Array Expr)
+    (k : Array Expr → AuditM (Option Expr)) : AuditM (Option Expr) := do
+  if fuel == 0 then return ← k acc
+  match e.consumeMData with
+  | .forallE n t b bi =>
+    withLocalDecl n bi t fun x => telescopeStop (b.instantiate1 x) (fuel - 1) (acc.push x) k
+  | e =>
+    match e.getAppFn with
+    | .const c _ =>
+      if (← kindOf c).isSome then return ← k acc
+      if let some (.inductInfo _) := (← getEnv).find? c then return ← k acc
+      match ← step e with
+      | some e' => telescopeStop e' (fuel - 1) acc k
+      | none => k acc
+    | _ => k acc
+
+/-- The satisfiable instance a hypothesis of the spine needs, `e` being the forall it is the
+binder of: the binders before it (`locals`) and after it, closed under the hypotheses before and
+after it that constrain them, so that no later constraint on the same binder is left out. None
+when it cannot be built (the refusal says so). -/
+def spineInst (locals : Array Expr) (e : Expr) : AuditM (Option Expr) := do
+  let .forallE n t b bi := e.consumeMData | return none
+  withLocalDecl n bi t fun h =>
+    telescopeStop (b.instantiate1 h) 256 #[] fun later => do
+      try some <$> instantiateMVars (← instanceOf (locals ++ later) t (some h))
+      catch _ => pure none
+
 mutual
 
 /-- Walk a proposition with polarity `p.pol`. -/
@@ -420,7 +450,9 @@ partial def walk (candidates : Array (Name × Expr)) (p : Pos) (e : Expr) : Audi
   | .forallE n t b bi =>
     if ← isProp t then
       -- An implication (or a binder over proofs): `t` is a hypothesis.
-      let root? := p.root? <|> (if p.pol then some (p.locals, t) else none)
+      let root? ← match p.root? with
+        | some r => pure (some r)
+        | none => if p.pol then pure (some (← spineInst p.locals e)) else pure none
       walk candidates { p with pol := !p.pol, root?, path := s!"hypothesis {n}" :: p.path } t
       withLocalDecl n bi t fun h => do
         let locals := if p.root?.isNone && p.pol then p.locals.push h else p.locals
