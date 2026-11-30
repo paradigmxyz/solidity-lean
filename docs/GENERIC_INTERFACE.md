@@ -38,8 +38,8 @@ solar parser, resolution or lowering bug shows up as a failed stage, never as a 
    proofs composed on the same checked contract, context, semantics and valid calls:
    * `TranslationAt` (the source translation, no user spec): equivalence at every gas below
      `2^256` (every result of the bytes is the source's or a failure that changes nothing),
-     termination of the source, and resources (`ResourcesAt`: from `gas ctx call < 2^64` on, the
-     bytes' observable equals the source's);
+     termination of the source, and resources (`ResourcesAt`: the bound `gas ctx call` is below `2^64`, and at every
+     supplied gas from that bound up to `2^256` the bytes' observable equals the source's);
    * `SpecProof` (the user spec, no bytes): every source result on a valid call has an allowed
      status and meets the postcondition.
 
