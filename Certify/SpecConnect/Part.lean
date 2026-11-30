@@ -60,6 +60,32 @@ def configOfRequest (env : Environment) (req : CertifyRequest) (bundle : Name) :
     ctorArgs := if loops then some !req.constructorWidths.isEmpty else none,
     specSlots := false }
 
+/-- The theorems of a run's report: each failure `failed` or `refused` (under `mod`), each refutation
+`refuted` under its declaration's name with its statement and axioms, and each published theorem
+`checked` with its statement and axioms. -/
+def reportOf (mod : Name) (s : RunState) : CommandElabM (Array TheoremResult) := do
+  let mut ts : Array TheoremResult := #[]
+  for f in s.failures do
+    let (status, cls) := if f.obligation == "refused (unproved)" || f.function == "*" then
+        (TheoremStatus.refused, "spec refused") else (.failed, "spec failed")
+    ts := ts.push
+      { name := s!"{mod}.{f.function}.{f.obligation}", status := status, why := some f.reason,
+        statement := f.goal, failureClass := some cls }
+  let decl (n : Name) : CommandElabM (Option (Array String × String)) := do
+    let some ci := (← getEnv).find? n | return none
+    let axs ← liftCoreM <| collectAxioms n
+    let stmt ← liftTermElabM <| do return toString (← Meta.ppExpr ci.type)
+    return some (axs.map toString, stmt)
+  for (n, why) in s.refutedDecls.zip s.refuted do
+    let d ← decl n
+    ts := ts.push
+      { name := n.toString, status := .refuted, why := some why, axioms := (d.map (·.1)).getD #[],
+        statement := d.map (·.2), failureClass := some "spec refuted" }
+  for n in s.proved do
+    let some (axs, stmt) ← decl n.toName | continue
+    ts := ts.push { name := n, status := .checked, axioms := axs, statement := some stmt }
+  return ts
+
 /-- `#certify spec_connect "<request>"`. -/
 syntax (name := certifySpecConnect) "certify_spec_connect " str : command
 
@@ -83,22 +109,7 @@ elab_rules : command
     let cfg := configOfRequest (← getEnv) req bundle
     let mod := cfg.moduleName
     let (_, s) ← liftM (m := CommandElabM) ((runSpec mod cfg).run { log := false })
-    for f in s.failures do
-      let (status, cls) := if f.obligation == "refused (unproved)" || f.function == "*" then
-          (TheoremStatus.refused, "spec refused") else (.failed, "spec failed")
-      let t : TheoremResult := { name := s!"{mod}.{f.function}.{f.obligation}", status := status, why := some f.reason, statement := f.goal, failureClass := some cls }
-      PartM.record t
-    for r in s.refuted do
-      let t : TheoremResult := { name := s!"{mod}.refutation", status := .refuted, why := some r, failureClass := some "spec refuted" }
-      PartM.record t
-    for n in s.proved do
-      let name := n.toName
-      let env ← getEnv
-      let some ci := env.find? name | continue
-      let axs ← liftCoreM <| collectAxioms name
-      let stmt ← liftTermElabM <| do return toString (← Meta.ppExpr ci.type)
-      let t : TheoremResult := { name := n, status := .checked, axioms := axs.map toString, statement := some stmt }
-      PartM.record t
+    for t in ← liftM (m := CommandElabM) (reportOf mod s) do PartM.record t
     PartM.probe "proved" (toJson s.proved)
     unless s.failures.isEmpty && s.refuted.isEmpty do
       throwError "spec_connect: {s.failures.size} failures, {s.refuted.size} refutations (see the report)"

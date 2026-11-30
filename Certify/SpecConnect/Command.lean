@@ -108,6 +108,8 @@ structure Fn where
 structure RunState where
   failures : Array Failure := #[]
   refuted : Array String := #[]
+  /-- The declaration of each refutation in `refuted`, in its order. -/
+  refutedDecls : Array Name := #[]
   /-- The published theorems, once the run finished without failure. -/
   proved : Array String := #[]
   /-- Proposals whose refutation did not check, with why (the proofs then decide). -/
@@ -1201,7 +1203,7 @@ def runSpecBody (mod : Name) (cfg : Config) : RunM Unit := do
         | some f, .call kind a _ ps =>
           let why := if kind == "meets0inv" then s!": an invariant is not preserved by {f.fid}" else ""
           s!"spec: {what} does not check{why}: refuted in the kernel by {mod}.{thm}, on the call with argument words {a} from the storage {ps}"
-      modify fun s => { s with refuted := s.refuted.push line }
+      modify fun s => { s with refuted := s.refuted.push line, refutedDecls := s.refutedDecls.push (mod ++ thm) }
     return ok
   if let some dep := deployed then
     addData (mod ++ `deployed)
