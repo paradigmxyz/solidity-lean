@@ -1,0 +1,121 @@
+# EVM conformance
+
+This job runs the Ethereum execution test suite against the EVM model the refinement theorems
+are stated over, so that a certificate's "the bytes behave like the source" rests on a model
+that agrees with the reference tests where the certified bytes go.
+
+## The model under test
+
+Every published statement runs the runtime bytes with
+`SolidCore.Verify.Generic.runAt` ([Verify/Generic/Expected.lean](../../Verify/Generic/Expected.lean)),
+which is `SolidCore.Refinement.Final.Target.runWithFrom`
+([SolidCore/Refinement/Solar/AssembleCtxGasFrom.lean](../../SolidCore/Refinement/Solar/AssembleCtxGasFrom.lean)):
+EthLib's `processMessage` at fork `.fusaka` (Osaka) with the one-counter gas meter
+(`Meter := Nat`). The backend composition of solar-tv states its result over EthLib's frame
+interpreter at `.dencun` (Cancun). So the model is EthLib, at the revision
+[lake-manifest.json](../../lake-manifest.json) resolves.
+
+`vendor/evmyul` holds no EVM interpreter: only the data types, `UInt256` and Keccak that
+`vendor/evm-interaction` and the source semantics import (see [vendor/README.md](../../vendor/README.md)).
+No theorem runs bytecode on EVMYulLean's semantics, so there is no EVMYulLean model to test here.
+
+Osaka and Cancun transactions run `runTransaction Nat`, which calls `processMessage` with the
+same `Meter := Nat` instance the statements use, so a state test exercises the function the
+statements name. The tests run EthLib's compiled code: the same definitions the kernel unfolds
+(EthLib's specification has no `implemented_by`, `extern` or `csimp`), trusting Lean's compiler
+and runtime on top of the kernel.
+
+## What runs
+
+The suite is execution-spec-tests, release `tests@v21.0.2` (commit `e27f097e`), pinned with its
+URL, size and sha256 in [pins.toml](pins.toml). EthLib's fetcher checks the digest, and
+[check_pins.py](check_pins.py) fails when EthLib's own pin of the archive, its toolchain, or the
+EthLib revision in `lakefile.lean` and `lake-manifest.json` differ from what this job expects.
+Each case runs EthLib's own runner for its format, unchanged
+(`bindings/python/tests/parity/runners.py` in EthLib): a state test compares the post-state
+root, the logs hash, the gas used and the receipt status with the fixture's.
+
+| tier | cases |
+|---|---|
+| `certified` | state tests whose every code (each pre-state account's, and a creation's init code) uses only opcodes of the certified runtimes ([opcodes.json](opcodes.json): 50 opcodes from 44 distinct runtimes) |
+| `all` state tests | every state test |
+| `all` blockchain tests | every blockchain test |
+
+[select_cases.py](select_cases.py) builds each tier from the fixtures' index. For the certified tier it reads
+every byte of a code as an opcode, data included, so it can only leave cases out, never let a
+case with another opcode in.
+
+## Results at EthLib 2cd5d14a
+
+Run on one machine from a fresh fixture cache; every selected case passes, none is out of scope.
+
+| fork | certified tier (state tests) | every state test | every blockchain test |
+|---|---:|---:|---:|
+| Osaka | 1718 / 1718 | 14665 / 14665 | 17441 / 17441 |
+| Cancun | 1152 / 1152 | 11578 / 11578 | 12875 / 12875 |
+| Amsterdam | | 16908 / 16908 | |
+| Prague | | 13919 / 13919 | |
+| Shanghai | | 4086 / 4086 | |
+| Paris | | 3887 / 3887 | |
+| London | | 3872 / 3872 | |
+| Berlin | | 3593 / 3593 | |
+| Istanbul | | 2652 / 2652 | |
+| ConstantinopleFix | | 2525 / 2525 | |
+| Byzantium | | 2332 / 2332 | |
+| SpuriousDragon | | 961 / 961 | |
+| Homestead | | 883 / 883 | |
+| TangerineWhistle | | 881 / 881 | |
+| Frontier | | 813 / 813 | |
+
+The certified tier leaves out 667 Osaka and 517 Cancun state tests whose accounts have no code
+(they test transaction validity alone); the `all` tier runs them. Blockchain tests have no
+certified tier, since every block calls the system contracts of the pre-state.
+
+## Out of scope
+
+[out-of-scope.toml](out-of-scope.toml) lists the cases EthLib knowingly fails that do not bear on
+the certified bytes, each with its reason and source; each must fail (strict xfail), so a fixed
+case fails the run until its entry goes. It is empty: no selected case fails.
+
+Not covered by this job:
+
+* SolidCore's own message and pre-state construction (`messageFromWith`, `preStateFrom`) and the
+  observation it reads (`runWithFrom`): part of each statement, not of EthLib.
+* Blockchain tests at forks other than Osaka and Cancun, and the engine, sync and transaction
+  formats.
+
+## Controls
+
+A pass means something only if a wrong model fails. Each patch in [controls/](controls) makes
+one change to EthLib that the certified bytes depend on:
+
+| control | change | certified tier fails |
+|---|---|---:|
+| [add-overflow.patch](controls/add-overflow.patch) | ADD one too high when the sum wraps | 12 (6 Osaka, 6 Cancun) |
+| [sstore-set-price.patch](controls/sstore-set-price.patch) | setting a zero slot costs 20001 gas instead of 20000 | 375 (235 Osaka, 140 Cancun) |
+| [calldataload-tail.patch](controls/calldataload-tail.patch) | CALLDATALOAD past the end of the call data reads 0 instead of the zero-padded tail | 62 (31 Osaka, 31 Cancun) |
+
+[check_refusals.sh](check_refusals.sh) shows each refusal of the runner bites (no archive cache,
+no case, a format with no runner, an out-of-scope entry without a reason, one that passes, one
+that names no selected case), and [test_tools.py](test_tools.py) does the same for the scripts.
+
+CI applies `add-overflow.patch`, rebuilds, and requires the certified tier to fail with the
+cases in [controls/add-overflow.expect](controls/add-overflow.expect) among its failures
+([check_control.py](check_control.py)); a control that fails every case (a broken build) does
+not count.
+
+## Running it
+
+```
+git clone https://github.com/ethereum/EthLib.git .ethlib
+git -C .ethlib checkout "$(python3 conformance/evm/check_pins.py .)"
+python3 conformance/evm/check_pins.py . .ethlib
+(cd .ethlib && lake exe cache get && lake build --wfail EthLib Exports && \
+  UV_PYTHON_PREFERENCE=only-managed uv sync --frozen --extra test --python 3.12)
+export ETHLIB_ARCHIVES=$PWD/.archives
+conformance/evm/run.sh .ethlib out certified Osaka,Cancun state_test
+conformance/evm/run.sh .ethlib out all Osaka,Cancun state_test
+conformance/evm/run.sh .ethlib out all Osaka,Cancun blockchain_test
+```
+
+[harvest.py](harvest.py) recomputes the opcode table from `Statement.lean` files of certified runs.
