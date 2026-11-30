@@ -82,10 +82,9 @@ source's totality, and these are the places it comes from:
   totality on their whole scope (every function, any argument words, any storage, no value), so
   `Bank.refines_of_stage` / `Events.refines_of_stage` turn their stages into `Refines`;
   `Solar.ethOracle_sourceEnvOk` shows the source stage's oracle hypothesis is met by EthLib's caller and
-  Keccak (the oracle `Assemble.ethOracle_ok` already shows meets `OracleOk`). The one-line composition
-  `Bank.refines_of_stage hc (Bank.certified (Assemble.ethOracle o) (Assemble.ethOracle_ok o)
-  Bank.ethKeccakAgree hc)` is not checked yet: `Bank.certified` does not build at this branch's solar-tv pin
-  (below).
+  Keccak (the oracle `Assemble.ethOracle_ok` already shows meets `OracleOk`). `Solar/Totality.lean`
+  composes them: `Bank.certified_total` and `Events.certified_total` are total refinements with no
+  oracle hypothesis left.
 
 The relations tell observables apart: on `Fixed` (programs are their own observables) a stage
 between two observables holds iff they are equal (`Fixed.stage_iff`, `total_iff`, `backward_iff`), and
@@ -135,26 +134,11 @@ revert, a wrong slot). With a relation that related everything none of these wou
 * solar's MIR and EVM IR: no fuel cut-off (`Layer.result`).
 * EthLib: one fixed gas, `gasLimit`. `Total` at it forces the bytecode not to run out of gas on any call of
   the scope where SolidCore finishes (it would give `success = false` where SolidCore succeeds).
-  **Open**: every other gas. The intended statement, with `Target.runGas g` the same message with `g`
-  gas and `oog call = ⟨false, [], [], slotValue call.storage⟩`:
-
-  `∀ g, ∀ call, scope call → ∀ obs, Target.runGas g code call = some obs → Source.run fuel c call = some obs ∨ obs = oog call`
-
-  together with `Refines` at `gasLimit`, which keeps it from relating an always-failing bytecode. It
-  needs EthLib's gas monotonicity for the frame; the composition work has started on this
-  (`Within`, `compose_anyGas`). Note that `oog call` is also the observable of `revert(0, 0)`: the
-  observable does not tell the two apart (nor `INVALID`), only gas consumption does.
-
-## Build state at this pin (solar-tv 2144dccb)
-
-* `SolidCore/Refinement/Solar/Assemble.lean` fails: solar-tv's `dup`/`swap` now take `Fin 256` and the
-  assembly proofs expect `Fin 16`. Everything that imports it (every assembly stage, `Bank.certified`,
-  `Events.certified`, the counter milestone) does not build here.
-* solar-tv's own bank and events milestone run proofs (`milestone/bank/Proofs/Runs/Sched.lean`, `Evm1` to
-  `Evm11`, and the events ones) fail in `sym_exec`, so `SolarTV.Milestone.Bank.evm*_run` depend on
-  `sorryAx` at this pin. A newer solar-tv is expected to fix both.
-* Built and checked here: `Behaviours.lean`, `Generic/Total.lean`, `NonVacuity.lean` (on the headline
-  theorems, which do not import the assembly stage) and `Solar/Total.lean`.
+  Every other gas is stated by `Shapes.Equiv` and `Shapes.Resources` (Verify/Shapes.lean): at every
+  gas below `2^256` each result of the bytecode is SolidCore's or a failure that changes nothing
+  (`Inert`), and from the bound `G call` on it is exactly SolidCore's. `compose_anyGas`
+  (Verify/Final.lean) composes the stages into the first through `Within`. Out of gas has the
+  observable of `revert(0, 0)` (and of `INVALID`): only gas consumption tells them apart.
 
 ## Assumptions every theorem keeps
 
