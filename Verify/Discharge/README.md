@@ -61,9 +61,3 @@ test/smt-negatives.sh edits one obligation at a time so that it no longer holds 
 increment's goal and the assertion defining the new count read as `+ 2`, Vault withdraw#0's
 and ArrayMax max#8's goals negated) and requires every backend to fail on it by a counterexample
 or an incomplete answer, never a timeout, while the same untouched rows are proved.
-
-## Recorded results
-
-results/v2/ holds a run of the default backends on the four version-2 locks: per export the
-results.tsv, summary.tsv and inputs.sha256 discharge.sh writes, and smt-negatives.tsv from
-test/smt-negatives.sh.
