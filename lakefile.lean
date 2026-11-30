@@ -775,3 +775,17 @@ proved from its replacement. Nothing imports them. -/
 lean_lib OracleAccepted where
   roots := #[`OracleAccepted.Bump, `OracleAccepted.VCCounter, `OracleAccepted.VCToken,
     `OracleAccepted.Assemble]
+
+/-- The certification library that solar's certify driver runs in place of generated proof text:
+WP refinement over SolarTV's layers (`Certify/WP`), the interchange documents (`Certify/Schema`),
+the `#certify` command, the rule set verification conditions close with (`Certify/Rules`), and
+the kernel replay and axiom audit of a published theorem (`Certify/Audit`). See
+Certify/README.md. -/
+lean_lib Certify where
+  globs := #[.andSubmodules `Certify]
+
+/-- `lake exe certify <command>`: the commands the certify driver runs on built modules
+(Certify/README.md). -/
+lean_exe certify where
+  root := `Certify.Main
+  supportInterpreter := true
