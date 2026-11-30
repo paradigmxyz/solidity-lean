@@ -9,19 +9,24 @@ The spec connection as a part of `#certify` (Certify/Command.lean): the configur
 `certify_request` and its documents, and the outcome is the part's `lean_report`.
 
 * The core module's namespace is `<request.module>.Lowering`, the connection's `<request.name>.SpecConnect`.
-* The bundle is the `spec_export` document's contract `request.contract`. When the run's exported spec
-  module (`<module>.gen.<C>.Spec.<C>`) is imported, the document's bundle must be it (the elaborator's
-  definitional equality, the kernel's when the module checks); otherwise this part defines that constant
-  (and `<C>_ctor`, `<C>_ctorGhostSets`) from the document.
+* The bundle is the `spec_export` document's contract `request.contract` (a document with several
+  contracts never yields one by default). When the run's exported spec module
+  (`<module>.gen.<C>.Spec.<C>`) is imported, the document's bundle must be it, and the constants beside
+  it (`<C>_ghostSets`, `<C>_ghostRefused`, `<C>_ctor`, `<C>_ctorRefused`, `<C>_ctorGhostSets`) must be
+  exactly those the document states, each with its value, and none it says is absent
+  (`importedMismatch?`: the elaborator's definitional equality, the kernel's when the module checks);
+  otherwise this part defines them all from the document.
 * `any_caller` and the routes come from the request (`configOfRequest`: a `loopErasure` or `while` route
   selects `--loops` and the core module `<module>.LoopCore`, a `while` route its obligation module
   `<name>.Loops.<F>.Obl`, an `unrolled` one the unrolled stage); the constructor's arguments from the
   request's widths under `--loops`, else by the core module (`ctorWidths`, `deployed_of`); the ghost
   state fixed, as the driver connects the certified tier; `<ns>.digest_eq` joins the kernel checks'
-  equations when the core module has it.
+  equations when the core module has it. Every proof runs within the request's `lean` limits
+  (`maxHeartbeats`, `maxRecDepth`): a proof's own budget lowers them and never raises them.
 * Each published theorem is reported `checked` with its statement and axioms; each refusal `refused`,
-  each failed obligation `failed` (with its unsolved goal), each kernel-checked counterexample `refuted`,
-  with class `spec refused`, `spec failed` or `spec refuted`.
+  each failed obligation `failed` (with its unsolved goal), each kernel-checked counterexample `refuted`
+  under the name of its declaration, with its statement and axioms (a refutation that needs an axiom
+  but the three is no refutation), with class `spec refused`, `spec failed` or `spec refuted`.
 -/
 
 namespace Certify.SpecConnect
