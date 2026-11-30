@@ -49,13 +49,54 @@ checks holds, 1 when it does not, and 2 on a usage or input error.
 
 | Command | What it does |
 |---|---|
-| `replay REQUEST` (or `replay MODULE THEOREM STATEMENT PREFIX`) | Replays the theorem's constant closure in the kernel from an empty environment, sharded over Lean tasks, and writes the receipt and the `replay_receipt` document. |
+| `replay REQUEST --memory MB` (or `replay MODULE THEOREM STATEMENT PREFIX ... --memory MB`) | Replays the theorem's constant closure in the kernel from an empty environment, each shard a worker process in its own capped cgroup (below), and writes the receipt and the `replay_receipt` document. |
 | `replay-account` | Accounts shard records into a receipt (what `replay` runs on its records). |
-| `check-final REQUEST [PROOF_MODULE [HEX]]` | Checks the published theorem against the statement module, its imports, its axioms and, given the runtime bytecode, the fresh-byte gate; writes a `lean_report`. `--closure` lists a closure's modules. |
+| `check-final REQUEST PROOF_MODULE [HEX]` | Checks the published theorem against the statement module, its imports, its axioms and, given the runtime bytecode, the fresh-byte gate; writes a `lean_report`. `--closure` lists a closure's modules. |
 | `axioms ROOT MODULE...` | The module-wide guard: refuses axioms, unsafe, `@[extern]` and `@[implemented_by]` declarations and `sorryAx`, `native_decide`, `bv_decide` in the run's modules. |
+
+## What `certify replay` requires of its cgroup
+
+`certify replay ... --memory MB [--shards N]` runs each of its N shards as a worker process (this
+executable, re-invoked as `certify replay-shard`) in a cgroup v2 of its own capped at MB MiB with no swap
+(`Certify/Audit/Cgroup.lean`). It refuses (exit 1, `"error": "memory admission: ..."`) before it imports
+any module unless all of these hold, and a worker refuses before it imports any module unless the
+last one holds:
+
+1. Its own cgroup C (the `0::C` line of /proc/self/cgroup) is not the root cgroup.
+2. C/memory.max is a byte count (not `max`) of at least N × MB × 1048576.
+3. C/memory.swap.max is `0`.
+4. C is delegated to the replay's user: it may create cgroups under C and write C/cgroup.procs and
+   C/cgroup.subtree_control, and the memory controller is available to C (its parent enables
+   memory in its cgroup.subtree_control). C's subtree_control must not yet enable memory, since C
+   then could hold no process; the replay enables it itself.
+5. The replay then moves every process of C (the replay and whatever started it in C, such as
+   `lake env` or `lake exe`) into the new leaf C/certify-replay-PID-coordinator, writes `+memory` to
+   C/cgroup.subtree_control, and creates C/certify-replay-PID-shard-K for K < N with memory.max
+   MB × 1048576 and memory.swap.max 0, reading each value back exactly.
+6. Each worker writes its own pid to its C/certify-replay-PID-shard-K/cgroup.procs, then requires
+   /proc/self/cgroup to name that cgroup and its memory.max and memory.swap.max to read back as
+   MB × 1048576 and 0; its record starts with
+   `ADMITTED shard K of N in CGROUP: memory.max BYTES bytes, memory.swap.max 0`, and the accounting
+   refuses a shard record without exactly one such line.
+
+After the workers exit the replay removes the shard cgroups (the result's `admission.unreleased`
+lists any it could not) and reports each shard's memory.peak and oom_kill count under
+`admission.shards`; the coordinator leaf stays in C (with the processes it moved) until whoever made C
+removes it. A driver therefore starts the replay inside a fresh step cgroup C of a delegated
+parent, with C/memory.max = N × MB MiB (or more), C/memory.swap.max = 0, reads both back, and puts
+only the replay's process (and its launcher) in C; solar's `tools/certify/admit.sh replay` does
+exactly this under `CERTIFY_CGROUP_PARENT`. `CERTIFY_TEST_CGROUP_ROOT` and `CERTIFY_TEST_PROC_ROOT` point
+the checks at fixture trees for the tests: with either set, the replay runs every check and then
+refuses, so a fixture never replays anything.
+
+Options are read strictly by every command: an option that is not exactly one the command knows,
+one given twice, or one missing any of its values (including a value that is itself an option) is a
+usage error (exit 2). `check-final` always takes the proof module (a module NAME.Final imports, other
+than NAME.Statement and NAME.Final) and refuses without it.
 
 ## Tests
 
 `lake build Certify certify certifyTest` builds the library and its `#guard_msgs` tests
-(`Certify/Tests/`), and `lake exe certifyTest` runs the audit commands on fixture modules. CI runs
+(`Certify/Tests/`), and `lake exe certifyTest` runs the audit commands on fixture modules; its replay cases need a
+delegated cgroup (run it under `systemd-run --scope -p Delegate=yes` or the like). CI runs
 both (`.github/workflows/refinement.yml`).
