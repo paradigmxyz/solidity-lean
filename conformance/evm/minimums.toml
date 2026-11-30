@@ -1,0 +1,119 @@
+# The least number of cases each tier must run for each fork and format, one entry per pair the
+# job runs. A pair without an entry is refused, and so is a run that ran fewer cases than its
+# minimum: skipped cases do not count as run. The values are the counts at the pinned fixtures,
+# EthLib and opcode table (see README.md); a pin change that lowers one updates it here, in the
+# same commit, with the reason.
+
+[[minimum]]
+tier = "certified"
+fork = "Osaka"
+format = "state_test"
+cases = 1718
+
+[[minimum]]
+tier = "certified"
+fork = "Cancun"
+format = "state_test"
+cases = 1152
+
+[[minimum]]
+tier = "all"
+fork = "Amsterdam"
+format = "state_test"
+cases = 16908
+
+[[minimum]]
+tier = "all"
+fork = "Berlin"
+format = "state_test"
+cases = 3593
+
+[[minimum]]
+tier = "all"
+fork = "Byzantium"
+format = "state_test"
+cases = 2332
+
+[[minimum]]
+tier = "all"
+fork = "Cancun"
+format = "state_test"
+cases = 11578
+
+[[minimum]]
+tier = "all"
+fork = "ConstantinopleFix"
+format = "state_test"
+cases = 2525
+
+[[minimum]]
+tier = "all"
+fork = "Frontier"
+format = "state_test"
+cases = 813
+
+[[minimum]]
+tier = "all"
+fork = "Homestead"
+format = "state_test"
+cases = 883
+
+[[minimum]]
+tier = "all"
+fork = "Istanbul"
+format = "state_test"
+cases = 2652
+
+[[minimum]]
+tier = "all"
+fork = "London"
+format = "state_test"
+cases = 3872
+
+[[minimum]]
+tier = "all"
+fork = "Osaka"
+format = "state_test"
+cases = 14665
+
+[[minimum]]
+tier = "all"
+fork = "Paris"
+format = "state_test"
+cases = 3887
+
+[[minimum]]
+tier = "all"
+fork = "Prague"
+format = "state_test"
+cases = 13919
+
+[[minimum]]
+tier = "all"
+fork = "Shanghai"
+format = "state_test"
+cases = 4086
+
+[[minimum]]
+tier = "all"
+fork = "SpuriousDragon"
+format = "state_test"
+cases = 961
+
+[[minimum]]
+tier = "all"
+fork = "TangerineWhistle"
+format = "state_test"
+cases = 881
+
+[[minimum]]
+tier = "all"
+fork = "Osaka"
+format = "blockchain_test"
+cases = 17441
+
+[[minimum]]
+tier = "all"
+fork = "Cancun"
+format = "blockchain_test"
+cases = 12875

@@ -155,6 +155,21 @@ class Schema(unittest.TestCase):
         m = parse(LakeManifest, {"version": "1", "packages": [{"name": "x", "rev": None, "dir": "d"}]})
         self.assertEqual((m.packages[0].name, m.packages[0].rev), ("x", None))
 
+    def test_minimums_refuse_a_duplicate_or_zero(self):
+        from conformance_schema import Minimums
+        dup = parse(Minimums, {"minimum": [{"tier": "t", "fork": "f", "format": "s", "cases": 1}] * 2})
+        with self.assertRaisesRegex(SchemaError, "twice"):
+            dup.of("t")
+        zero = parse(Minimums, {"minimum": [{"tier": "t", "fork": "f", "format": "s", "cases": 0}]})
+        with self.assertRaisesRegex(SchemaError, "at least 1"):
+            zero.of("t")
+
+    def test_committed_minimums_cover_every_ci_tier(self):
+        from conformance_schema import Minimums
+        m = load_toml(Minimums, HERE / "minimums.toml")
+        self.assertEqual(set(m.of("certified")), {("Osaka", "state_test"), ("Cancun", "state_test")})
+        self.assertEqual(len([p for p in m.of("all") if p[1] == "state_test"]), 15)
+
     def test_committed_documents_parse(self):
         load_toml(Pins, HERE / "pins.toml")
         from conformance_schema import OutOfScopeList, load_json
@@ -299,9 +314,12 @@ class Select(Tmp):
         p.write_text(json.dumps(opcode_table(names)))
         return p
 
-    def select(self, root, ops, tier="certified", forks="Osaka"):
+    def select(self, root, ops, tier="certified", forks="Osaka", minimum=None):
         out = self.tmp / "out.jsonl"
-        r = run("select_cases.py", root, ops, out, "--forks", forks, "--tier", tier)
+        mins = minimum if minimum is not None else dict.fromkeys(forks.split(","), 1)
+        (self.tmp / "min.toml").write_text(minimums_toml(mins, tier=tier))
+        r = run("select_cases.py", root, ops, out, "--forks", forks, "--tier", tier,
+                "--minimums", self.tmp / "min.toml")
         rows = load_jsonl(CaseRow, out) if out.exists() else []
         return r, rows
 
@@ -322,6 +340,24 @@ class Select(Tmp):
         root = self.fixtures([""])
         r, rows = self.select(root, self.opcodes({"ADD": "0x01"}))
         self.assertEqual((r.returncode, rows), (1, []))
+
+    def test_refuses_fewer_cases_than_the_minimum(self):
+        root = self.fixtures(["01", "47"])
+        r, _ = self.select(root, self.opcodes({"ADD": "0x01"}), minimum={"Osaka": 2})
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("fewer cases than the minimum: ['Osaka state_test: 1 < 2']", r.stderr)
+
+    def test_refuses_a_fork_without_a_minimum(self):
+        r, _ = self.select(self.fixtures(["01"]), self.opcodes({"ADD": "0x01"}), minimum={"Cancun": 1})
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("has no certified minimum for ['Osaka state_test']", r.stderr)
+
+    def test_refuses_without_minimums(self):
+        out = self.tmp / "out.jsonl"
+        r = run("select_cases.py", self.fixtures(["01"]), self.opcodes({"ADD": "0x01"}), out,
+                "--forks", "Osaka", "--tier", "certified")
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("--minimums is required", r.stderr)
 
     def test_refuses_no_opcodes(self):
         r, _ = self.select(self.fixtures(["01"]), self.opcodes({}))
@@ -410,6 +446,11 @@ def junit(path, cases):
     return path
 
 
+def minimums_toml(per_fork, tier="t", fmt="state_test"):
+    return "".join(f'[[minimum]]\ntier = "{tier}"\nfork = "{f}"\nformat = "{fmt}"\ncases = {n}\n'
+                   for f, n in per_fork.items())
+
+
 def case_rows(ids, fork="Osaka"):
     return "".join(json.dumps({"id": i, "fork": fork, "format": "state_test", "path": "p",
                                "ops": []}) + "\n" for i in ids)
@@ -418,7 +459,7 @@ def case_rows(ids, fork="Osaka"):
 class Summarize(Tmp):
     """summarize.py fails a run with any failure or skip, or whose accounting is off."""
 
-    def summarize(self, cases, rows=None, selected=None, declared=("b",)):
+    def summarize(self, cases, rows=None, selected=None, declared=("b",), minimum=None):
         """rows: the ids of the cases file (default: the reported ids); selected: per fork;
         declared: the ids out-of-scope.toml lists."""
         (self.tmp / "oos.toml").write_text("".join(
@@ -429,14 +470,16 @@ class Summarize(Tmp):
         (self.tmp / "c.stats.json").write_text(json.dumps({"tier": "t", "rows": [
             {"fork": f, "format": "state_test", "cases": n, "selected": n, "without_code": 0}
             for f, n in sel.items()]}))
+        mins = minimum if minimum is not None else {f: max(n, 1) for f, n in sel.items()}
+        (self.tmp / "min.toml").write_text(minimums_toml(mins))
         return run("summarize.py", self.tmp / "s.json", junit(self.tmp / "j.xml", cases),
                    "--cases", self.tmp / "c.jsonl", "--stats", self.tmp / "c.stats.json",
-                   "--out-of-scope", self.tmp / "oos.toml")
+                   "--out-of-scope", self.tmp / "oos.toml", "--minimums", self.tmp / "min.toml")
 
     def test_passes_a_clean_run(self):
         r = self.summarize([("a", "Osaka", "passed"), ("b", "Osaka", "xfail")])
         self.assertEqual(r.returncode, 0, r.stdout)
-        self.assertIn("| Osaka | state_test | 2 | 1 | 0 | 1 | 0 |", r.stdout)
+        self.assertIn("| Osaka | state_test | 2 | 1 | 0 | 1 | 0 | 2 / 2 | pass |", r.stdout)
 
     def test_refuses_a_failure(self):
         self.assertEqual(self.summarize([("a", "Osaka", "failed")]).returncode, 1)
@@ -509,6 +552,43 @@ class Summarize(Tmp):
             self.assertEqual(r.returncode, 1, verdict)
             self.assertIn("SchemaError", r.stderr, verdict)
 
+    def test_refuses_a_run_where_every_case_was_skipped(self):
+        r = self.summarize([("a", "Osaka", "skipped"), ("b", "Osaka", "skipped")])
+        s = parse(Summary, json.loads((self.tmp / "s.json").read_text()))
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("Osaka state_test: every case was skipped (2)", r.stdout)
+        self.assertEqual((s.counts[0].passed, s.counts[0].skipped, s.counts[0].ran,
+                          s.counts[0].verdict), (0, 2, 0, "fail"))
+
+    def test_skips_never_count_as_run(self):
+        # Three selected, minimum 3, one skipped: two ran, below the minimum.
+        r = self.summarize([("a", "Osaka", "passed"), ("b2", "Osaka", "passed"),
+                            ("c", "Osaka", "skipped")], minimum={"Osaka": 3})
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("Osaka state_test: ran 2 cases, below the minimum 3 (1 skipped)", r.stdout)
+
+    def test_refuses_a_run_below_its_minimum(self):
+        r = self.summarize([("a", "Osaka", "passed")], minimum={"Osaka": 2})
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("ran 1 cases, below the minimum 2", r.stdout)
+
+    def test_refuses_a_fork_without_a_minimum(self):
+        r = self.summarize([("a", "Osaka", "passed")], minimum={"Cancun": 1})
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("Osaka state_test: minimums.toml has no t minimum", r.stdout)
+
+    def test_refuses_an_empty_minimums_file(self):
+        (self.tmp / "dummy").write_text("")
+        r = self.summarize([("a", "Osaka", "passed")], minimum={})
+        self.assertEqual(r.returncode, 1)
+
+    def test_every_row_has_a_verdict(self):
+        # Cancun was selected but nothing was reported for it: its row is there, and fails.
+        self.summarize([("a", "Osaka", "passed")], selected={"Osaka": 1, "Cancun": 1})
+        s = parse(Summary, json.loads((self.tmp / "s.json").read_text()))
+        self.assertEqual({(c.fork, c.verdict) for c in s.counts},
+                         {("Osaka", "pass"), ("Cancun", "fail")})
+
     def test_refuses_results_swapped_between_forks(self):
         # a is selected at Osaka and b at Cancun; the report swaps them. Every id is there
         # once and each fork's total is right, but neither result is its case's.
@@ -517,10 +597,11 @@ class Summarize(Tmp):
             {"fork": f, "format": "state_test", "cases": 1, "selected": 1, "without_code": 0}
             for f in ("Osaka", "Cancun")]}))
         (self.tmp / "oos.toml").write_text("")
+        (self.tmp / "min.toml").write_text(minimums_toml({"Osaka": 1, "Cancun": 1}))
         r = run("summarize.py", self.tmp / "s.json",
                 junit(self.tmp / "j.xml", [("a", "Cancun", "passed"), ("b", "Osaka", "passed")]),
                 "--cases", self.tmp / "c.jsonl", "--stats", self.tmp / "c.stats.json",
-                "--out-of-scope", self.tmp / "oos.toml")
+                "--out-of-scope", self.tmp / "oos.toml", "--minimums", self.tmp / "min.toml")
         self.assertEqual(r.returncode, 1)
         self.assertIn("a reported as Cancun state_test, selected as Osaka state_test", r.stdout)
 
@@ -543,7 +624,8 @@ class Summarize(Tmp):
 
 def summary(counts, failures, accounting=()):
     """failures: (id, kind) or (id, kind, outcome); the outcome defaults to a failure."""
-    return Summary([Count("Osaka", "state_test", f + p, p, f, 0, 0) for f, p in counts],
+    return Summary([Count("Osaka", "state_test", f + p, p, f, 0, 0, f + p, 1,
+                          "fail" if f else "pass") for f, p in counts],
                    [Failure(x[0], "Osaka", "state_test", x[1], "",
                             x[2] if len(x) > 2 else "failure",
                             ["state_root"] if x[1] == "mismatch" else [])
@@ -607,6 +689,21 @@ class CheckControl(Tmp):
         self.assertEqual(r.returncode, 1)
         self.assertIn("cases failed without a fixture mismatch: ['x: unexplained (failure)']",
                       r.stderr)
+
+    def test_refuses_a_control_with_no_rows(self):
+        r = self.check(Summary([], [Failure("x", "Osaka", "state_test", "mismatch", "", "failure",
+                                            ["state_root"])], []), ["x"])
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("the control run has no rows", r.stderr)
+
+    def test_refuses_a_control_row_below_its_minimum_or_with_skips(self):
+        rows = [Count("Osaka", "state_test", 6, 5, 1, 0, 0, 6, 10, "fail"),
+                Count("Cancun", "state_test", 6, 4, 1, 0, 1, 5, 5, "fail")]
+        r = self.check(Summary(rows, [Failure("x", "Osaka", "state_test", "mismatch", "",
+                                              "failure", ["state_root"])], []), ["x"])
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("Osaka state_test ran 6 < 10", r.stderr)
+        self.assertIn("Cancun state_test skipped 1", r.stderr)
 
     def test_refuses_empty_expect(self):
         self.assertEqual(self.check(summary([(1, 5)], [("y", "mismatch")]), ["# nothing"]).returncode, 1)

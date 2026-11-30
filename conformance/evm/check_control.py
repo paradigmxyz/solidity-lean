@@ -7,8 +7,9 @@ SUMMARY.json is summarize.py's Summary of the control run; EXPECT lists, one per
 every selected case of every fork and format reported once), every case it failed carries a
 mismatch from fixture_check.py (its own comparison of the fixture's expected state root, logs
 hash, gas, status or rejection with EthLib's run named the fields that differ), never another
-kind of failure, every case of EXPECT is among those mismatches, and some case passed, so a
-mutation that broke the run does not count.
+kind of failure, every case of EXPECT is among those mismatches, some case passed (so a
+mutation that broke the run does not count), and every row ran at least its minimum with
+nothing skipped.
 """
 
 import sys
@@ -32,6 +33,13 @@ def main() -> int:
     asserted = {f.id for f in summary.failures if caught(f)}
     other = sorted(f"{f.id}: {f.kind} ({f.outcome})" for f in summary.failures if not caught(f))
     problems = []
+    if not summary.counts:
+        problems.append("the control run has no rows")
+    if short := [f"{c.fork} {c.format} ran {c.ran} < {c.minimum}" for c in summary.counts
+                 if c.ran < c.minimum or c.minimum < 1]:
+        problems.append(f"control rows below their minimum: {short}")
+    if skipped := [f"{c.fork} {c.format} skipped {c.skipped}" for c in summary.counts if c.skipped]:
+        problems.append(f"control rows with skipped cases: {skipped}")
     if summary.accounting:
         problems.append(f"the control run is incomplete: {summary.accounting[:5]}")
     if other:

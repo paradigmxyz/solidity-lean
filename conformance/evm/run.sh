@@ -16,7 +16,7 @@ mapfile -t paths < <("$py" -I "$here/select_cases.py" "$root" "$here/opcodes.jso
   --forks "$forks" --formats "$formats" --tier "$tier" --list-dirs)
 root=$("$py" "$here/unpack.py" "$ethlib" "${paths[@]}")
 "$py" -I "$here/select_cases.py" "$root" "$here/opcodes.json" "$out/$name.jsonl" \
-  --forks "$forks" --formats "$formats" --tier "$tier"
+  --forks "$forks" --formats "$formats" --tier "$tier" --minimums "$here/minimums.toml"
 status=0
 (cd "$ethlib" && CONFORMANCE_ETHLIB="$ethlib" CONFORMANCE_CASES="$out/$name.jsonl" \
   CONFORMANCE_TIER="$tier" "$py" -m pytest -c "$here/pytest.ini" --rootdir "$here" \
@@ -24,5 +24,6 @@ status=0
   --junitxml="$out/$name.xml") > "$out/$name.log" 2>&1 || status=$?
 tail -3 "$out/$name.log"
 python3 "$here/summarize.py" "$out/$name.json" "$out/$name.xml" --cases "$out/$name.jsonl" \
-  --stats "$out/$name.jsonl.stats.json" --out-of-scope "$here/out-of-scope.toml" || status=1
+  --stats "$out/$name.jsonl.stats.json" --out-of-scope "$here/out-of-scope.toml" \
+  --minimums "$here/minimums.toml" || status=1
 exit $status

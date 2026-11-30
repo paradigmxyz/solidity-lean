@@ -26,6 +26,7 @@ from conformance_schema import (  # noqa: E402
     BlockFixture,
     CaseRow,
     FixtureIndex,
+    Minimums,
     OpcodeTable,
     Selection,
     SelectionRow,
@@ -33,6 +34,7 @@ from conformance_schema import (  # noqa: E402
     dump_json,
     dump_jsonl,
     load_json,
+    load_toml,
 )
 
 
@@ -74,6 +76,7 @@ def main() -> int:
     parser.add_argument("--formats", default="state_test")
     parser.add_argument("--tier", choices=("certified", "all"), required=True)
     parser.add_argument("--list-dirs", action="store_true")
+    parser.add_argument("--minimums", type=Path)
     args = parser.parse_args()
     forks = args.forks.split(",")
     formats = args.formats.split(",")
@@ -91,6 +94,14 @@ def main() -> int:
         print("\n".join(sorted({"/".join(("fixtures/" + e.json_path).split("/")[:3])
                                 for e in wanted})))
         return 0
+    if args.minimums is None:
+        print("select: --minimums is required to select cases", file=sys.stderr)
+        return 1
+    least = load_toml(Minimums, args.minimums).of(args.tier)
+    pairs = [(f, fmt) for f in forks for fmt in formats]
+    if unlisted := [f"{f} {fmt}" for f, fmt in pairs if (f, fmt) not in least]:
+        print(f"select: minimums.toml has no {args.tier} minimum for {unlisted}", file=sys.stderr)
+        return 1
     table = load_json(OpcodeTable, args.opcodes)
     allowed = table.bytes()
     if not allowed:
@@ -139,6 +150,10 @@ def main() -> int:
     # Every requested fork and format must keep a case, or a run could pass without it.
     if empty := [f"{r.fork} {r.format}" for r in selection.rows if r.selected == 0]:
         print(f"select: the tier selects no case of {empty}", file=sys.stderr)
+        return 1
+    if short := [f"{r.fork} {r.format}: {r.selected} < {least[(r.fork, r.format)]}"
+                 for r in selection.rows if r.selected < least[(r.fork, r.format)]]:
+        print(f"select: fewer cases than the minimum: {short}", file=sys.stderr)
         return 1
     return 0
 

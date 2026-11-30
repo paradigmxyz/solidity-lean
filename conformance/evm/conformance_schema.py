@@ -266,6 +266,33 @@ class Selection:
     rows: list[SelectionRow]
 
 
+# minimums.toml (closed).
+@schema(closed=True)
+class Minimum:
+    tier: str
+    fork: str
+    format: str
+    cases: int
+
+
+@schema(closed=True)
+class Minimums:
+    minimum: list[Minimum]
+
+    def of(self, tier: str) -> dict[tuple[str, str], int]:
+        """The minimum of each fork and format of a tier; a pair listed twice is refused."""
+        found: dict[tuple[str, str], int] = {}
+        for m in self.minimum:
+            if m.tier != tier:
+                continue
+            if (m.fork, m.format) in found:
+                raise SchemaError(f"minimums.toml lists {tier} {m.fork} {m.format} twice")
+            if m.cases < 1:
+                raise SchemaError(f"minimums.toml: {tier} {m.fork} {m.format} must be at least 1")
+            found[(m.fork, m.format)] = m.cases
+        return found
+
+
 # The summary of a run, written by summarize.py (closed).
 @schema(closed=True)
 class Count:
@@ -276,6 +303,11 @@ class Count:
     failed: int
     out_of_scope: int
     skipped: int
+    # The cases that ran: every case but the skipped ones.
+    ran: int
+    minimum: int
+    # pass, or fail when a case did not pass, any was skipped, or ran is below minimum.
+    verdict: str
 
 
 @schema(closed=True)

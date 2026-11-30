@@ -1,11 +1,13 @@
 """Count the outcomes of a conformance run per fork and format, and fail unless it is complete.
 
     python3 summarize.py OUT.json --cases CASES --stats CASES.stats.json \
-        --out-of-scope out-of-scope.toml JUNIT.xml...
+        --out-of-scope out-of-scope.toml --minimums minimums.toml JUNIT.xml...
 
 Writes the Summary to OUT.json and its counts as a Markdown table to stdout (and to
-$GITHUB_STEP_SUMMARY when set). Exits 1 when a case failed, errored or was skipped, when a case
-failed as expected (xfail) without out-of-scope.toml listing it, when a state test lacks
+$GITHUB_STEP_SUMMARY when set), with a verdict for every fork and format. Skipped cases are
+counted apart and never as passes. Exits 1 when a fork and format has no minimum in
+minimums.toml, ran fewer cases than it, or skipped every case, when a case failed, errored or
+was skipped, when a case failed as expected (xfail) without out-of-scope.toml listing it, when a state test lacks
 fixture_check's verdict or passed while that verdict was not a match, when a check of the module
 failed, or when the accounting is off: the reports must hold each case of CASES exactly once,
 under the fork and format CASES gives it, and for every fork and format of the selection exactly
@@ -24,6 +26,7 @@ from conformance_schema import (  # noqa: E402
     CaseRow,
     Count,
     Failure,
+    Minimums,
     OutOfScopeList,
     ReportCase,
     Selection,
@@ -71,6 +74,7 @@ def main() -> int:
     parser.add_argument("--cases", type=Path, required=True)
     parser.add_argument("--stats", type=Path, required=True)
     parser.add_argument("--out-of-scope", type=Path, required=True)
+    parser.add_argument("--minimums", type=Path, required=True)
     args = parser.parse_args()
     declared = {e.id for e in load_toml(OutOfScopeList, args.out_of_scope).case}
     rows = load_jsonl(CaseRow, args.cases)
@@ -115,9 +119,28 @@ def main() -> int:
                 kind, fields = kind_of(case)
                 failures.append(Failure(case.case_id, case.fork, case.format, kind,
                                         case.message[:500], case.result, fields))
+    least = load_toml(Minimums, args.minimums).of(selection.tier)
     accounting = account(rows, selection, tallies, seen)
-    counts = [Count(fork, fmt, t.total(), t.passed, t.failed, t.out_of_scope, t.skipped)
-              for (fork, fmt), t in sorted(tallies.items())]
+    # One row, with its verdict, for every fork and format selected or reported.
+    counts = []
+    for pair in sorted({(r.fork, r.format) for r in selection.rows} | set(tallies)):
+        t = tallies.get(pair, Tally())
+        ran = t.total() - t.skipped
+        minimum = least.get(pair, 0)
+        name = f"{pair[0]} {pair[1]}"
+        if pair not in least:
+            accounting.append(f"{name}: minimums.toml has no {selection.tier} minimum")
+        if t.total() and t.skipped == t.total():
+            accounting.append(f"{name}: every case was skipped ({t.skipped})")
+        if ran < minimum:
+            accounting.append(f"{name}: ran {ran} cases, below the minimum {minimum} "
+                              f"({t.skipped} skipped)")
+        ok = (pair in least and ran >= minimum and t.failed == 0 and t.skipped == 0
+              and t.total() > 0)
+        counts.append(Count(pair[0], pair[1], t.total(), t.passed, t.failed, t.out_of_scope,
+                            t.skipped, ran, minimum, "pass" if ok else "fail"))
+    if any(c.verdict != "pass" for c in counts) and not (failures or accounting):
+        accounting.append("a row failed without a recorded reason")
     summary = Summary(counts, failures, accounting)
     args.out.write_text(dump_json(summary))
     print(render(summary))
@@ -168,10 +191,11 @@ def account(rows: list[CaseRow], selection: Selection, tallies: dict[tuple[str, 
 
 
 def render(summary: Summary) -> str:
-    lines = ["| fork | format | cases | passed | failed | out of scope | skipped |",
-             "|---|---|---:|---:|---:|---:|---:|"]
+    lines = ["| fork | format | cases | passed | failed | out of scope | skipped | ran / min | verdict |",
+             "|---|---|---:|---:|---:|---:|---:|---:|---|"]
     lines += [f"| {c.fork} | {c.format} | {c.cases} | {c.passed} | {c.failed} | "
-              f"{c.out_of_scope} | {c.skipped} |" for c in summary.counts]
+              f"{c.out_of_scope} | {c.skipped} | {c.ran} / {c.minimum} | {c.verdict} |"
+              for c in summary.counts]
     text = "\n".join(lines) + "\n"
     problems = summary.accounting + [f"{f.fork} {f.format} {f.id}: {f.kind}"
                                      for f in summary.failures]
