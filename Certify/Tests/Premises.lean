@@ -33,6 +33,11 @@ structure Shape (P : Nat → Prop) : Prop where
   inhabited : ∃ g : Nat, g = g
   equiv : ∀ g, P g → g = g
 def Wrap (g : Nat) : Prop := StaticRunner g → g = g
+/-- Data named like a premise (as EthLib's `MessageRunner` is a type): not a premise. -/
+def MsgRunner : Type := Nat → Nat
+/-- **Named hypothesis**-style docstring on data: not a premise either. -/
+def dataHyp : Nat := 3
+def runWith (r : MsgRunner) (g : Nat) : Nat := r g
 end Stub
 
 open Stub
@@ -53,7 +58,7 @@ def expect (n : Name) (refused : Bool) (needle : String := "") : MetaM Unit := d
   let all := "; ".intercalate (fs.toList.map (·.describe))
   if err?.isSome != refused then
     throwError "{n}: expected refused = {refused}, got {err?.isSome}: {why} [{all}]"
-  unless ((why ++ all).splitOn needle).length > 1 do
+  unless needle.isEmpty || ((why ++ all).splitOn needle).length > 1 do
     throwError "{n}: the reason does not say {needle}: {why} [{all}]"
 
 -- Runner premises: assumed, refused wherever they hide.
@@ -72,6 +77,9 @@ def r6 : Prop := Mystery → 2 = 2
 #eval expect ``r6 true "runner premise Certify.Tests.Premises.Stub.Mystery is a hypothesis"
 def r7 : Prop := ¬ StaticRunner 30
 #eval expect ``r7 true "StaticRunner is a hypothesis"
+-- Data named or documented like a premise is not one: a run built on a runner type.
+def d1 : Prop := ∀ r : MsgRunner, ∀ g, runWith r g = r g → dataHyp = 3
+#eval expect ``d1 false ""
 -- Their twins: claimed, so proved by the statement.
 def a1 : Prop := StaticRunner 3 ∧ ∃ g, CalleesRun g
 #eval expect ``a1 false "is a claim"
