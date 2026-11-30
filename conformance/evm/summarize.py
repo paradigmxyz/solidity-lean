@@ -18,7 +18,7 @@ import argparse
 import os
 import sys
 from collections import Counter
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -78,12 +78,18 @@ def main() -> int:
     args = parser.parse_args()
     declared = {e.id for e in load_toml(OutOfScopeList, args.out_of_scope).case}
     rows = load_jsonl(CaseRow, args.cases)
+    by_name = {f"test_case[{row.id}]": row for row in rows}
     selection = load_json(Selection, args.stats)
     tallies: dict[tuple[str, str], Tally] = {}
     failures: list[Failure] = []
     seen: Counter = Counter()
     for report in args.reports:
         for case in read_junit(report):
+            if case.case_id is None and case.result == "skipped" and (
+                    row := by_name.get(case.name)) is not None:
+                # A case skipped before its body ran records none of its properties; its name
+                # still says which case it is, and the cases file gives its fork and format.
+                case = replace(case, case_id=row.id, fork=row.fork, format=row.format)
             if case.case_id is None:
                 if case.result != "passed":
                     failures.append(Failure(case.name, "", "", "module", case.message[:500],
@@ -91,7 +97,12 @@ def main() -> int:
                 continue
             tally = tallies.setdefault((case.fork, case.format), Tally())
             seen[(case.case_id, case.fork, case.format)] += 1
-            if case.format == "state_test" and case.verdict is None:
+            if case.result == "skipped":
+                # Skipped is never passed or run, whatever else the case recorded.
+                tally.skipped += 1
+                failures.append(Failure(case.case_id, case.fork, case.format, "skipped",
+                                        case.message[:500], case.result, case.mismatch))
+            elif case.format == "state_test" and case.verdict is None:
                 # Every state test carries fixture_check's verdict; one without it is unaccounted.
                 tally.failed += 1
                 failures.append(Failure(case.case_id, case.fork, case.format, "missing_verdict",

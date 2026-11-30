@@ -560,6 +560,21 @@ class Summarize(Tmp):
         self.assertEqual((s.counts[0].passed, s.counts[0].skipped, s.counts[0].ran,
                           s.counts[0].verdict), (0, 2, 0, "fail"))
 
+    def test_counts_a_case_skipped_before_its_body(self):
+        # A marker skip records no properties: only its name says which case it was.
+        (self.tmp / "j2.xml").write_text(
+            '<testsuites><testsuite><testcase classname="m" name="test_case[a]">'
+            "<skipped type='pytest.skip' message='x'/></testcase></testsuite></testsuites>")
+        self.summarize([("a", "Osaka", "skipped")])
+        r = run("summarize.py", self.tmp / "s.json", self.tmp / "j2.xml",
+                "--cases", self.tmp / "c.jsonl", "--stats", self.tmp / "c.stats.json",
+                "--out-of-scope", self.tmp / "oos.toml", "--minimums", self.tmp / "min.toml")
+        s = parse(Summary, json.loads((self.tmp / "s.json").read_text()))
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("Osaka state_test: every case was skipped (1)", r.stdout)
+        self.assertEqual((s.counts[0].skipped, s.counts[0].ran, s.failures[0].kind),
+                         (1, 0, "skipped"))
+
     def test_skips_never_count_as_run(self):
         # Three selected, minimum 3, one skipped: two ran, below the minimum.
         r = self.summarize([("a", "Osaka", "passed"), ("b2", "Osaka", "passed"),
