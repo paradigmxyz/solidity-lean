@@ -3,6 +3,7 @@ import Certify.WP.Refine
 import Certify.WP.Gas
 import Certify.Schema.Document
 import Certify.Command
+import Certify.Rules
 
 /-! # Certify
 
