@@ -7,7 +7,7 @@ it compiled.
 
 ```lean
 -- Verify/Generic/Expected.lean
-def Expected (src : Source) (spec : Spec) (bytes : List Nat) : Prop :=
+def Expected {ws : List Nat} (src : Source ws) (spec : Spec) (bytes : List Nat) : Prop :=
   bytes.all (· < 256) = true ∧ spec.Covered ∧
     (spec.Assumed → ∀ ctx, spec.Contexts ctx → ∃ c, src.checked = .ok c ∧
       CertifiedAt (src.semAt ctx) c ctx (runtimeCode bytes) (spec.Valid ctx) (spec.Allowed ctx)
@@ -18,7 +18,7 @@ def Expected (src : Source) (spec : Spec) (bytes : List Nat) : Prop :=
 
 | Parameter | What it is | Who writes it |
 |---|---|---|
-| `src : Source` | `unit`: solc's AST of the source unit, imported by `scripts/solc_ast_to_lean_source.py`; `contract`: the contract's name; `fuel` | the driver, from the fresh solc AST |
+| `src : Source ws` | `unit`: solc's AST of the source unit, imported by `scripts/solc_ast_to_lean_source.py`; `contract`: the contract's name; `fuel`; the index `ws` is the constructor's argument words (default none) | the driver, from the fresh solc AST |
 | `spec : Spec` | `Contexts` (covered frames), `entries` (declared entrypoints and their calls), `Valid`, `Allowed`, `Post`, `gas` (each a function of the context), `assumptions` (named Props) | the reviewed spec module (solar-verify's export or a reviewed Lean term); the driver names it |
 | `bytes : List Nat` | the runtime bytes solar emitted in this run, as numbers | the driver, from its own compile |
 
@@ -45,12 +45,13 @@ solar parser, resolution or lowering bug shows up as a failed stage, never as a 
 
 ## One parametric context
 
-`Context` carries the caller, a parameter of both semantics (`solidCoreFrom` and
-`Final.Target.runWithFrom`). The contract's address and the block and transaction are
-`Target.message`'s fixed values, recorded as coverage. A statement for one caller sets
-`Contexts := (· = Context.default)` and is reported as single-caller coverage; there is no parallel
-fixed-caller family. `certifiedAt_default` and `translation_of_compiled` carry the existing
-single-frame results (`Shapes.Certified`, `Shapes.Compiled`) into the default context.
+`Context` carries the caller, a parameter of both semantics (`solidCoreFromArgs`, which is
+`solidCoreFrom` with no constructor arguments, and `Final.Target.runWithFrom`). The contract's
+address and the block and transaction are `Target.message`'s fixed values, recorded as coverage.
+A statement for one caller sets `Contexts := (· = Context.default)` and is reported as
+single-caller coverage; there is no parallel fixed-caller family. `certifiedAt_default` and
+`translation_of_compiled` carry the existing single-frame results (`Shapes.Certified`,
+`Shapes.Compiled`) into the default context.
 
 ## Tiers
 
@@ -140,25 +141,12 @@ Both are proved from the existing theorems (`Contracts.Counter.ShapeExport.publi
 `SolidCore.Spec.UniswapV2.ERC20.Certified.certified`) through `certifiedAt_default`; neither adds
 a contract-specific statement.
 
-## Shape selection to remove from acceptance
-
-These choose the published statement per contract and must route through `Expected` instead
-(outside this interface's files; for the driver and integration owners):
-
-* solar `tools/certify/final.py`: `shape.json` `kind` selects among `Shapes.Certified`,
-  `Shapes.Functional`, `Shapes.OpenFunctional` and `Shapes.Compiled`, with free-form Lean terms for
-  `valid`, `allowed`, `post`, `gas`. Only `Expected` is reported Certified; the other kinds become
-  "not certified" statuses with their reason.
-* solidity-lean `Certified/*/Final.lean` and `record.json`: generated per contract from those
-  kinds; regenerate from the template above.
-* solidity-lean `scripts/refinement/axiom-audit.sh`: a fixed list of audited parts; the generic
-  check is the closed-type and axiom check of `final` above.
-
 ## Known gaps
 
 * Reason-aware gas (out-of-gas vs empty revert): not stated (see above).
 * Only the caller is a context parameter; the contract's address, block and transaction are fixed.
 * Lifecycle tier (constructor establishment, preservation by every entrypoint, reentrancy): not
   provided.
-* The existing instances cover one context; any-caller results (`ResourcesFrom`) exist for
-  transfer's translation only, not for its specification.
+* The instances in `Verify/Generic/Instances/` cover the default context only; for transfer,
+  `Certified/erc20_any` states `Expected` with every real caller as a context
+  (`Contexts ctx := ctx.Ok`).
