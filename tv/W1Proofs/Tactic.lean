@@ -1148,6 +1148,9 @@ macro "sym_exec" : tactic => `(tactic| (
         | (exfalso; sym_comm_contra)
         | sym_select
         | sym_agree)
+    -- a leaf whose two ends are equal only up to unfolding, such as a call that stops before it
+    -- writes anything (`State.initial call` against its fields): the kernel checks it either way
+    | rfl
     | fail "sym_exec: the runs end in different results on this path, or the procedure cannot tell"))
 
 end SolarTV.Milestone.W1
