@@ -76,11 +76,15 @@ certified tier, since every block calls the system contracts of the pre-state.
 [out-of-scope.toml](out-of-scope.toml) lists the cases EthLib knowingly fails that do not bear on
 the certified bytes, each with its reason and source; each must fail (strict xfail), so a fixed
 case fails the run until its entry goes. Only this list makes a case out of scope: an expected
-failure it does not name counts as a failure. It excuses only a failed comparison of the fixture
-(EthLib's runner raised an assertion, or pytest's `Failed` for an expected error that did not
-happen, and for a state test fixture_check named a mismatch): the marker expects only those, and
-the summary refuses any other as `excused_error`. A report whose test case holds more than one
-outcome is refused. It is empty: no selected case fails.
+failure it does not name counts as a failure. An entry names its case, fork and tier and holds
+there only, never for the same id at another fork or tier. It is for state tests only (an entry
+naming a case of another format is refused), and it excuses only a failed comparison of the
+fixture: EthLib's runner raised an assertion, or pytest's `Failed` for an expected error that
+did not happen, and fixture_check named a mismatch. The marker expects only those raises, and
+the summary refuses any other as `excused_error`; no other format counts as compared, since
+EthLib's blockchain runner, for one, asserts on a block that does not decode before it compares.
+A report whose test case holds more than one outcome is refused. It is empty: no selected case
+fails.
 
 Not covered by this job:
 
@@ -103,8 +107,9 @@ one change to EthLib that the certified bytes depend on:
 [check_refusals.sh](check_refusals.sh) shows each refusal of the runner bites (no archive cache,
 no case, a format with no runner, an out-of-scope entry without a reason, with a blank reason,
 with an unknown key, one that passes, one that names no selected case, a planted assertion, an
-operational error in an out-of-scope case with and without the marker's guard, a run whose every
-case is skipped), and [test_tools.py](test_tools.py) does the same for the scripts.
+operational error in an out-of-scope case with and without the marker's guard, an out-of-scope
+entry at another fork, at another tier, or for a blockchain test, no tier, a run whose every case
+is skipped), and [test_tools.py](test_tools.py) does the same for the scripts.
 
 For every state test the job also records the verdict of [fixture_check.py](fixture_check.py):
 its own comparison of the fixture's expected result (state root, logs hash, gas used, status,
