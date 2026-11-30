@@ -36,6 +36,9 @@ def Certify.Tests.badEvents : Bundle where
       ensures := [(.lit 0)],
       succeedsIf := [(.bin .eq (.env .value) (.lit 0))] }] }
 
+-- The limits the proofs need: the command lowers them for a proof and never raises them.
+set_option maxHeartbeats 4000000 in
+set_option maxRecDepth 400000 in
 #guard_msgs (drop error) in
 certify_spec Certify.Tests.BadEvents from
   { «namespace» := `SolidCore.Refinement.Solar.Events,
@@ -83,6 +86,8 @@ def Certify.Tests.badEvents2 : Bundle where
       ensures := [],
       succeedsIf := [(.bin .eq (.env .value) (.lit 0))] }] }
 
+set_option maxHeartbeats 4000000 in
+set_option maxRecDepth 400000 in
 #guard_msgs (drop error) in
 certify_spec Certify.Tests.BadEvents2 from
   { «namespace» := `SolidCore.Refinement.Solar.Events,

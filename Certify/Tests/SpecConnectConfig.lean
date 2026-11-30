@@ -24,6 +24,9 @@ def reqWith (rs : Array FunctionRoute) (ws : Array Nat) : IO CertifyRequest := d
   unless cfg.namespace == `Certified.entry_example.Lowering && !cfg.loops && cfg.whiles.isEmpty &&
       cfg.ctorArgs.isNone && cfg.imports.isEmpty && cfg.ghostFixed && cfg.moduleName == `entry_example.SpecConnect do
     throwError "generic: wrong options"
+  -- Each proof's budget is the request's heartbeats, not a larger default.
+  unless cfg.heartbeats == c.lean.heartbeats do
+    throwError "generic: proof budget {cfg.heartbeats}, request {c.lean.heartbeats}"
   -- loopErasure: --loops on LoopCore; constructor widths give --ctor-args.
   let c ← reqWith #[{ function := "Entry.sum", selector := 2, route := .loopErasure 0 }] #[2 ^ 256 - 1]
   let cfg := configOfRequest env c B

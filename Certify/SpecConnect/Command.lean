@@ -159,14 +159,20 @@ def addData (name : Name) (type value : Expr) : RunM Unit := do
 /-- The axioms a published theorem may depend on. -/
 def allowedAxioms : List Name := [``propext, ``Classical.choice, ``Quot.sound]
 
-/-- Elaborate `type`, prove it by `tac` under `budget` heartbeats (thousands, as `maxHeartbeats`)
-and add it as the theorem `name`: a failure, with its unsolved goals, when the tactic fails, leaves
-goals or runs out of heartbeats; with `audit`, also when the proof depends on an axiom other than the
-three (`allowedAxioms`), and the theorem is then not added. -/
+/-- The caller's limit `caller` lowered to a helper's `helper` (`maxHeartbeats` and `maxRecDepth`, where
+0 is no limit): a helper may lower the limits it runs under, never raise them. -/
+def lowerLimit (caller helper : Nat) : Nat :=
+  if caller == 0 then helper else if helper == 0 then caller else min caller helper
+
+/-- Elaborate `type`, prove it by `tac` and add it as the theorem `name`, within the caller's resource
+limits (under `#certify`, the request's): its recursion depth, and its heartbeats lowered to `budget`
+(thousands, as `maxHeartbeats`), never raised. A failure, with its unsolved goals, when the tactic
+fails, leaves goals or runs out of heartbeats; with `audit`, also when the proof depends on an axiom
+other than the three (`allowedAxioms`), and the theorem is then not added. -/
 def proveThm (function obligation : String) (name : Name) (type : Term) (tac : TSyntax `tactic)
-    (budget : Nat) (recDepth : Nat := 512) (audit : Bool := false) : RunM Bool := do
+    (budget : Nat) (audit : Bool := false) : RunM Bool := do
   let r ← liftM (m := CommandElabM) <| liftTermElabM <|
-    withTheReader Core.Context (fun c => { c with maxHeartbeats := budget * 1000, maxRecDepth := max c.maxRecDepth recDepth }) <|
+    withTheReader Core.Context (fun c => { c with maxHeartbeats := lowerLimit c.maxHeartbeats (budget * 1000) }) <|
     withCurrHeartbeats do
     let ty ← Term.elabType type
     Term.synthesizeSyntheticMVarsNoPostponing
@@ -546,11 +552,9 @@ def fromCmds (cfg : Config) (mod : Name) (bundleRef : Name) (f : Fn) (payable : 
     ("erase_from_eq", ← `(kernel_rfl $eraseEq $eraseQ (some ($n, some $treeFrom, $pay, $wsl)) using $us*))]
   if treeOnly then return out
   if f.nsi > 0 then
-    out := out.push ("meets0_from", ← `(set_option maxHeartbeats 4000000 in
-      theorem $meets0 : TreeMeetsFrom spec ($specId).noSucc $n $treeFrom := by
+    out := out.push ("meets0_from", ← `(theorem $meets0 : TreeMeetsFrom spec ($specId).noSucc $n $treeFrom := by
         certify_meets [$ds0,*]))
-    out := out.push ("succeeds_from", ← `(set_option maxHeartbeats 4000000 in
-      set_option linter.unusedTactic false in
+    out := out.push ("succeeds_from", ← `(set_option linter.unusedTactic false in
       set_option linter.unreachableTactic false in
       set_option linter.unnecessarySeqFocus false in
       theorem $succ : ∀ a, a < 2 ^ 160 → a ≠ selfAddress →
@@ -559,8 +563,7 @@ def fromCmds (cfg : Config) (mod : Name) (bundleRef : Name) (f : Fn) (payable : 
     out := out.push ("meets_from", ← `(theorem $meetsF : TreeMeetsFrom spec $specId $n $treeFrom :=
       fun a ha hne => treeMeetsFixedAt_of_succeeds ($meets0 a ha hne) ($succ a ha hne)))
   else
-    out := out.push ("meets_from", ← `(set_option maxHeartbeats 4000000 in
-      theorem $meetsF : TreeMeetsFrom spec $specId $n $treeFrom := by
+    out := out.push ("meets_from", ← `(theorem $meetsF : TreeMeetsFrom spec $specId $n $treeFrom := by
         certify_meets [$ds,*]))
   out := out.push ("value_refuses", ← `(theorem $vr : ValueRefuses spec $specId := by
       intro a v iargs pre hv0 hv hne hsat
@@ -793,8 +796,7 @@ def aggregateCmds (cfg : Config) (fs : Array Fn) : CommandElabM (Array (String �
     ("validArgs", ← `(/-- **The valid calls for the argument words `ws`**: each connected function's calls (no value)
         from any storage covering what the constructor leaves on `ws`. -/
         def validArgs (ws : List Nat) : SolarTV.Call → Prop := fun call => $d0)),
-    ("holds_args", ← `(set_option maxRecDepth 100000 in
-        /-- **The whole exported spec holds of the contract deployed with every argument list** on which
+    ("holds_args", ← `(/-- **The whole exported spec holds of the contract deployed with every argument list** on which
         the constructor returns, on `validArgs ws`: each function spec on its own function's calls, and
         vacuously on another selector's. -/
         theorem holds_args {c : SolidCore.Solidity.TypeCheck.CheckedContract} (hc : $contract:ident = .ok c)
@@ -1186,6 +1188,7 @@ def runSpecBody (mod : Name) (cfg : Config) : RunM Unit := do
   if let some (sdef, _) := srcDef then
     for c in ← liftM (m := CommandElabM) (receiptCmds cfg (cfg.bundle.getPrefix ++ `manifest) sdef pr.contractName mod) do
       discard <| run G "receipt" c
+  -- Each proof's heartbeat budget, which lowers the caller's limit and never raises it.
   let budget := cfg.heartbeats
   -- Refutations the kernel checks, on no axiom but the three (a refutation that needs another one
   -- is a proposal that did not check).
@@ -1297,10 +1300,10 @@ def runSpecBody (mod : Name) (cfg : Config) : RunM Unit := do
       let t0N ← `(tactic| certify_meets [$ds0,*])
       let tac0 ← introT (if hsepArg.isSome then t0H else t0N)
       let ok0 ← proveThm f.name "meets0" (mod ++ Name.mkSimple s!"{f.fid}_meets0")
-        (← withSep (← `($meetsC spec ($specId).noSucc ctx $n $treeId))) tac0 budget 400000
+        (← withSep (← `($meetsC spec ($specId).noSucc ctx $n $treeId))) tac0 budget
       let stac ← introT (← `(tactic| certify_meets [$ds,*]))
       let okS ← proveThm f.name "succeeds" (mod ++ Name.mkSimple s!"{f.fid}_succeeds")
-        (← withSep (← `(TreeSucceeds spec $specId ctx $n $treeId))) stac budget 400000
+        (← withSep (← `(TreeSucceeds spec $specId ctx $n $treeId))) stac budget
       if ok0 && okS then
         let comb := loc (if cfg.ghostFixed then "treeMeetsFixed_of_succeeds" else "treeMeets_of_succeeds")
         let m0 := loc s!"{f.fid}_meets0"

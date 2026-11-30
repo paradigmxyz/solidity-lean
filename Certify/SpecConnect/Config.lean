@@ -91,7 +91,8 @@ structure Config where
   /-- Run the counterexample search where spec_connect.py does (`--ghost-fixed`, without
   `--tree-only`, `--loops` and `--ctor-args`). -/
   search : Bool := true
-  /-- The heartbeat budget of each proof obligation (`maxHeartbeats`). -/
+  /-- The heartbeat budget of each proof obligation (`maxHeartbeats`): it lowers the limit the command
+  runs under (a request's under `#certify`) and never raises it. -/
   heartbeats : Nat := 4000000
   /-- Where to write the JSON verdict (failures and proved theorems), when given. -/
   output : Option System.FilePath := none

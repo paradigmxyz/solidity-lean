@@ -66,14 +66,19 @@ def runPart (tool : String) (path : String) (k : PartM Unit) : CommandElabM Unit
   let (req, dir) ← (readRequest path : IO _)
   let module := (← getEnv).mainModule
   let state ← IO.mkRef ({} : PartState)
-  -- The request's Lean resource settings hold for everything the part elaborates.
+  -- The request's Lean resource settings hold for everything the part elaborates: the options, and
+  -- the recursion depth the command state keeps beside them (which `set_option` sets, and which every
+  -- `CoreM` step of the command reads), restored after the part.
   let opts (o : Options) : Options :=
     let o := maxHeartbeats.set o req.lean.heartbeats
     match req.lean.maxRecDepth with
     | some d => maxRecDepth.set o d
     | none => o
+  let depth0 := (← get).maxRecDepth
   let failure ← withScope (fun sc => { sc with opts := opts sc.opts }) do
+    if let some d := req.lean.maxRecDepth then modify fun s => { s with maxRecDepth := d }
     try k.run { req, dir, state }; pure none catch e => pure (some e)
+  modify fun s => { s with maxRecDepth := depth0 }
   if let some e := failure then
     let why ← e.toMessageData.toString
     let t : TheoremResult := { name := s!"{module}", status := .failed, why := some why }

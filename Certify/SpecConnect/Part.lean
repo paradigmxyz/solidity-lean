@@ -58,7 +58,7 @@ def configOfRequest (env : Environment) (req : CertifyRequest) (bundle : Name) :
       | .while _ => some (whileInputOf req r.function)
       | _ => none,
     ctorArgs := if loops then some !req.constructorWidths.isEmpty else none,
-    specSlots := false }
+    specSlots := false, heartbeats := req.lean.heartbeats }
 
 /-- The theorems of a run's report: each failure `failed` or `refused` (under `mod`), each refutation
 `refuted` under its declaration's name with its statement and axioms, and each published theorem

@@ -21,6 +21,9 @@ Regression test of `certify_vc`'s unfold set: this module's root (`Certify`) is 
 module's (`SolidCore`) nor the exported spec's (`events`), and the bundle must still be unfolded.
 -/
 
+-- The limits the proofs need: the command lowers them for a proof and never raises them.
+set_option maxHeartbeats 4000000 in
+set_option maxRecDepth 400000 in
 certify_spec Certify.Tests.EventsSpec from
   { «namespace» := `SolidCore.Refinement.Solar.Events,
     bundle := `Certified.events.gen.Events.Spec.Events,
