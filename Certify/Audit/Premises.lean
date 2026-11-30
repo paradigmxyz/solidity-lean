@@ -175,6 +175,8 @@ structure Pos where
   /-- The statement entails what is walked: false below a disjunct (a constructor of an inductive
   with several), so that no branch is taken for a fact. -/
   entailed : Bool := true
+  /-- Below a binder or a hypothesis of the spine: no claim here is the statement's outright. -/
+  bound : Bool := false
 
 /-- What the walk collects: the findings, and the statement's closed claims (the propositions
 it asserts outright, outside every binder and hypothesis), which are witnesses too. -/
@@ -586,7 +588,7 @@ partial def walk (candidates : Array (Name × Expr)) (p : Pos) (e : Expr) : Audi
   unless ← mentionsE e do return
   if p.fuel == 0 then return ← unknown p e
   let p := { p with fuel := p.fuel - 1 }
-  if p.entailed && p.pol && p.root?.isNone && p.locals.isEmpty && !e.hasLooseBVars && !e.hasFVar then
+  if p.entailed && p.pol && p.root?.isNone && !p.bound && !e.hasLooseBVars && !e.hasFVar then
     fact e
   match e with
   | .forallE n t b bi =>
@@ -598,12 +600,12 @@ partial def walk (candidates : Array (Name × Expr)) (p : Pos) (e : Expr) : Audi
       walk candidates { p with pol := !p.pol, root?, path := s!"hypothesis {n}" :: p.path } t
       withLocalDecl n bi t fun h => do
         let locals := if p.root?.isNone && p.pol then p.locals.push h else p.locals
-        walk candidates { p with locals } (b.instantiate1 h)
+        walk candidates { p with locals, bound := true } (b.instantiate1 h)
     else
       if ← dataMentions t then unknown { p with path := s!"type of {n}" :: p.path } t
       withLocalDecl n bi t fun x => do
         let locals := if p.root?.isNone then p.locals.push x else p.locals
-        walk candidates { p with locals, path := s!"∀ {n}" :: p.path } (b.instantiate1 x)
+        walk candidates { p with locals, bound := true, path := s!"∀ {n}" :: p.path } (b.instantiate1 x)
   | .letE n _ v b _ => walk candidates { p with path := s!"let {n}" :: p.path } (b.instantiate1 v)
   | _ =>
     match e.getAppFn with
@@ -652,20 +654,27 @@ partial def walkInductive (candidates : Array (Name × Expr)) (p : Pos) (e : Exp
 
 partial def walkFields (candidates : Array (Name × Expr)) (p : Pos) (ctor : Name) (ty : Expr) :
     AuditM Unit := do
-  match ty.consumeMData with
-  | .forallE n t b bi =>
-    let t := t.headBeta
-    let field := s!"{ctor}.{n}"
-    if ← isProp t then
-      walk candidates { p with path := s!"field {field}" :: p.path } t
-      withLocalDecl n bi t fun h => walkFields candidates p ctor (b.instantiate1 h)
-    else
-      if ← dataMentions t then unknown { p with path := s!"field {field}" :: p.path } t
+  -- Every field is in scope while any one is walked: an obligation built inside one field then
+  -- closes over the constraints its siblings put on the same binders (`∃ x, C x ∧ (Sep x → …)`).
+  let rec intro (ty : Expr) (fs : Array (Name × Expr × Bool)) (p : Pos) : AuditM Unit := do
+    match ty.consumeMData with
+    | .forallE n t b bi =>
+      let t := t.headBeta
+      let prop ← isProp t
+      if !prop then
+        if ← dataMentions t then unknown { p with path := s!"field {ctor}.{n}" :: p.path } t
       withLocalDecl n bi t fun x => do
         let locals := if p.root?.isNone then p.locals.push x else p.locals
-        walkFields candidates { p with locals, path := s!"∃ {n}" :: p.path } ctor
-          (b.instantiate1 x)
-  | _ => return
+        let p' := if prop then { p with locals }
+          else { p with locals, bound := true, path := s!"∃ {n}" :: p.path }
+        intro (b.instantiate1 x) (fs.push (n, x, prop)) p'
+    | _ =>
+      for (n, x, prop) in fs do
+        if prop then
+          -- Its own proof is no constraint on itself.
+          let locals := p.locals.filter (· != x)
+          walk candidates { p with locals, path := s!"field {ctor}.{n}" :: p.path } (← inferType x)
+  intro ty #[] p
 
 end
 

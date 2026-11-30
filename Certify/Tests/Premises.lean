@@ -198,6 +198,20 @@ theorem weaker : ∃ k, FootSeparated k := ⟨0, (by decide : 0 < 3)⟩
 end w16
 #eval expect ``w16.S true "∃ (k : Nat), FootSeparated k ∧ k > 5"
 
+-- Opening an existential keeps its sibling constraints: the obligation of Sep x below
+-- `∃ x, x > 5 ∧ (Sep x → …)` is `∃ x, x > 5 ∧ Sep x`, which no x meets.
+namespace w17
+def S : Prop := ∃ x, x > 5 ∧ (FootSeparated x → x < 3)
+theorem weaker : ∃ x, FootSeparated x := ⟨0, (by decide : 0 < 3)⟩
+end w17
+#eval expect ``w17.S true "w > 5 ∧ FootSeparated w"
+-- Its twin: a satisfiable sibling constraint with its joint witness.
+namespace w18
+def S : Prop := ∃ x, x < 2 ∧ (FootSeparated x → x < 3)
+theorem inst : ∃ x, x < 2 ∧ FootSeparated x := ⟨0, by decide, (by decide : 0 < 3)⟩
+end w18
+#eval expect ``w18.S false "proved by Certify.Tests.Premises.w18.inst"
+
 -- A disjunct is not entailed: one branch of an `Or` the statement claims is no witness.
 namespace w11
 def S : Prop := ((∃ k, FootSeparated k) ∨ True) ∧ ∀ k, FootSeparated k → k < 3
