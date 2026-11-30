@@ -48,6 +48,13 @@ inductive RBad : Prop
 /-- An indexed family that reaches no premise. -/
 inductive IGood : Nat → Prop
   | mk : IGood 0
+mutual
+/-- A cycle: `CycA` reaches `CycB` before the premise; `CycB` reaches it only through `CycA`. -/
+inductive CycA : Prop
+  | mk : CycB → StaticRunner 3 → CycA
+inductive CycB : Prop
+  | mk : CycA → CycB
+end
 end Stub
 
 open Stub
@@ -98,6 +105,10 @@ def i2 : Prop := RBad → 1 = 1
 -- Its twin: an indexed family that reaches none is no obstacle.
 def i3 : Prop := IGood 0 → StaticRunner 3
 #eval expect ``i3 false "is a claim"
+-- Reachability across a cycle: asking about CycA first must not cache CycB as reaching nothing.
+#eval show MetaM Unit from do
+  let ((b, _), _) ← ((do let _ ← mentions ``CycA; mentions ``CycB).run {}).run {}
+  unless b do throwError "CycB reaches StaticRunner through CycA, but mentions says no"
 -- Their twins: claimed, so proved by the statement.
 def a1 : Prop := StaticRunner 3 ∧ ∃ g, CalleesRun g
 #eval expect ``a1 false "is a claim"

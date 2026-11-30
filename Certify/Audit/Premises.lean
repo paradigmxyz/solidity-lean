@@ -223,17 +223,9 @@ def isPremise (c : Name) : MetaM Bool := do
   let ((k, _), _) ← ((kindOf c).run {}).run {}
   return k.isSome
 
-/-- Whether a constant reaches a premise through the definitions, opaque values and inductive
-types it is built from (theorems, whose proofs say nothing of a statement's meaning, are not
-followed). -/
-partial def mentions (c : Name) : AuditM Bool := do
-  if let some b := (← get).mentions[c]? then return b
-  if (← kindOf c).isSome then
-    modify fun s => { s with mentions := s.mentions.insert c true }
-    return true
-  -- Cycles (mutual inductives, recursive definitions) are cut by assuming false while in progress.
-  modify fun s => { s with mentions := s.mentions.insert c false }
-  let env ← getEnv
+/-- The constants a constant is built from: its definitions, opaque values and inductive types
+(theorems, whose proofs say nothing of a statement's meaning, are not followed). -/
+def edges (env : Environment) (c : Name) : List Name :=
   let exprs : List Expr := match env.find? c with
     | some (.defnInfo d) => [d.type, d.value]
     | some (.opaqueInfo d) => [d.type, d.value]
@@ -241,15 +233,35 @@ partial def mentions (c : Name) : AuditM Bool := do
     | some (.inductInfo d) => d.type :: d.ctors.filterMap fun k => (env.find? k).map (·.type)
     | some (.ctorInfo d) => [d.type, .const d.induct []]
     | _ => []
-  let mut b := false
-  for e in exprs do
-    for k in e.getUsedConstants do
-      if k != c && (← mentions k) then
-        b := true
-        break
-    if b then break
-  modify fun s => { s with mentions := s.mentions.insert c b }
-  return b
+  exprs.flatMap (·.getUsedConstants.toList)
+
+/-- Whether a constant reaches a premise through what it is built from. A complete search from
+`c`: a negative answer is cached only for the constants of a search that found none, so a
+dependency cycle never caches a false negative. -/
+def mentions (c : Name) : AuditM Bool := do
+  if let some b := (← get).mentions[c]? then return b
+  let env ← getEnv
+  let mut seen : Std.HashSet Name := {}
+  let mut todo := [c]
+  let mut found := false
+  while !todo.isEmpty do
+    let k := todo.head!
+    todo := todo.tail!
+    if seen.contains k then continue
+    seen := seen.insert k
+    match (← get).mentions[k]? with
+    | some true => found := true; break
+    | some false => continue
+    | none => pure ()
+    if (← kindOf k).isSome then
+      found := true
+      break
+    todo := edges env k ++ todo
+  if found then
+    modify fun s => { s with mentions := s.mentions.insert c true }
+  else
+    modify fun s => { s with mentions := seen.fold (init := s.mentions) fun m k => m.insert k false }
+  return found
 
 def mentionsE (e : Expr) : AuditM Bool := do
   for k in e.getUsedConstants do
