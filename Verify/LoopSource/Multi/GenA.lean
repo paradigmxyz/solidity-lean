@@ -1,0 +1,117 @@
+import Verify.LoopSource.Multi.CoupleSeqs
+import Verify.LoopSource.Invariant.GenWhile
+
+/-!
+# The abstract-exit route's generator (untrusted): data, coupling and a concrete pre-check
+
+For a function whose body is one block with a `while` loop at its top level, `pre ++ whileLoop cnd body ::
+post`, this module computes what the abstract-exit route's theorems take and checks the proposed parts on
+concrete valuations before anything is emitted. Nothing here is trusted: the emitted modules state each
+fact for the kernel (`check` and the erasures by `kernel_rfl`, the sequents by `wordnorm`).
+
+* `dataA`: the source side. The prefix `pre` must erase (`eraseStep`) to one normal end, the loop's state
+  `S1` (first version: a prefix that may revert or return is refused, so the source always reaches the
+  loop); the loop's data is `GenWhile.dataOf`'s with no exit words (`check` never reads them); the header
+  must start right after the call's words (`wd.base E = nargs`, which `toSrcθ`'s substitution needs); the
+  suffix erases at the header; the tree is `brTree` of the whole popped branch.
+* `proposeθ`: the coupling, each source header word as a word the MIR header holds (one of the cut's
+  header words, or a call word), fitted where the MIR's traced header valuations and the source's
+  `iterV` agree step by step on every small call. Untrusted: the coupled sequents check it.
+* `precheck`: the coupled sequents (`coupledSeqs`) and the source sequents (`whileSeqsA`) evaluated on the
+  traced valuations; a refuted sequent refuses with its index.
+-/
+
+namespace Verify.LoopSource.Multi.GenA
+open SolidCore.Solidity.Source SolidCore.Refinement SolidCore.Refinement.Generic
+open SolidCore.Refinement.Generic.Loop
+open Verify.LoopSource.Equiv Verify.LoopSource.Invariant Verify.LoopSource.Multi
+open Verify.LoopSource.Equiv.Inv (F Seq callsOf holdsB leafAt traceFrom)
+open Verify.LoopSource.Equiv.GenObl (Config)
+
+/-- The loop at the top level of a statement list: the statements before it, its condition and body,
+and the statements after it. -/
+def splitLoop : List Stmt → Option (List Stmt × Expr × Stmt × List Stmt)
+  | [] => none
+  | .whileLoop c b :: rest => some ([], c, b, rest)
+  | s :: rest => (splitLoop rest).map fun (pre, c, b, post) => (s :: pre, c, b, post)
+
+/-- What the abstract-exit route's theorems take of the source. -/
+structure DataA where
+  E : EraseEnv
+  fn : FunctionDef
+  ws : List Nat
+  wd : WhileData
+  /-- The loop's statement fuel: the body erases at `n + 1` and the function runs at `n + 2`. -/
+  n : Nat
+  pre : List Stmt
+  cnd : Expr
+  body : Stmt
+  post : List Stmt
+  bpre : Br
+  bpost : Br
+  bfull : Br
+  T : Tree
+
+def ofOption {α : Type} (why : String) : Option α → Except String α
+  | some a => .ok a
+  | none => .error why
+
+/-- **The source side of the abstract-exit route**, at the statement fuel `cfg.fuel = n + 2`. -/
+def dataA (cfg : Config) : Except String DataA := do
+  let (E, fn) ← GenWhile.envOf? cfg
+  let ws ← ofOption "the function's parameters are not words" (widthsOf fn.params fn.paramAbiCleanups)
+  let .block ss := fn.body | throw "the function's body is not one block"
+  let (pre, cnd, body, post) ← ofOption "no while loop at the top level of the function's body"
+    (splitLoop ss)
+  if cfg.fuel < 2 then throw "the statement fuel is below 2"
+  let n := cfg.fuel - 2
+  let bpre ← ofOption "the statements before the loop do not erase (eraseStep)"
+    (eraseSeq (eraseStep E (n + 1)) pre (initState fn).push)
+  let .leaf (.normal S1) := bpre
+    | throw "the statements before the loop may end other than normally (a revert or a return): not supported yet"
+  let wd ← GenWhile.dataOf E S1 cnd body
+  if !check E wd cnd body then throw "the loop's data does not check (Invariant.check)"
+  if wd.base E != cfg.nargs then
+    throw s!"the loop's header starts at word {wd.base E}, not after the call's {cfg.nargs} words"
+  if !(decide (wd.k + loopFuel ≤ n)) then throw "the statement fuel is below the loop's"
+  let bpost ← ofOption "the statements after the loop do not erase at the header (eraseStep)"
+    (eraseSeq (eraseStep E (n + 1)) post (wd.H E))
+  let bfull ← ofOption "the branch does not join" (bpre.bind (fun _ => some bpost))
+  let T ← ofOption "the branch has no tree (brTree)" (brTree fn (argFacts ws 0) (bfull.mapS SymState.pop))
+  pure { E, fn, ws, wd, n, pre, cnd, body, post, bpre, bpost, bfull, T }
+
+/-- The MIR's header valuations on a call, in order. -/
+def mirTrace (nargs : Nat) (le li : List (Facts × Out)) (fuel : Nat) (ρ : Val) : List Val :=
+  match leafAt ρ le with
+  | some (.back hs) => traceFrom nargs li fuel (nextVal nargs ρ hs)
+  | _ => []
+
+/-- Each traced MIR header valuation with the source's header valuation at the same step. -/
+def pairs (d : DataA) (nargs : Nat) (le li : List (Facts × Out)) (calls : List Val) (fuel : Nat) :
+    List (Val × Val) :=
+  calls.flatMap fun ρ => (mirTrace nargs le li fuel ρ).zipIdx.map fun (σ, k) => (σ, iterV d.E d.wd ρ k)
+
+/-- **The coupling**, fitted: for each source header word, the first MIR header word or call word equal
+to it on every traced pair. -/
+def proposeθ (d : DataA) (nargs nhw : Nat) (ps : List (Val × Val)) : Except String (List WExpr) := do
+  if ps.isEmpty then throw "no traced run reaches the loop's header twice: nothing to fit"
+  let cands : List WExpr := (List.range nhw).map (fun k => .arg (nargs + k)) ++ (List.range nargs).map .arg
+  (List.range d.wd.len).mapM fun j =>
+    match cands.find? (fun c => ps.all fun (σ, s) => c.eval σ == (WExpr.arg (nargs + j)).eval s) with
+    | some c => pure c
+    | none => throw s!"no MIR header word equals source header word {j} on every traced step"
+
+/-- **The pre-check**: the coupled and the source sequents on the traced valuations. -/
+def precheck (d : DataA) (nargs : Nat) (θs : List WExpr) (Is X : List F) (μ : WExpr)
+    (cases : List Facts) (le li : List (Facts × Out)) (probe srcProbe : List Val) :
+    Except String (List Seq × List Seq) := do
+  let θ := fun j => θs.getD j (.lit 0)
+  let cs := coupledSeqs d.E d.wd nargs θ Is X cases d.T le li
+  let ss ← ofOption "whileSeqsA is none: a fact mentions a header word" (whileSeqsA d.E d.wd Is μ)
+  if let some i := GenWhile.refutedAt cs probe then
+    throw s!"coupled sequent {i} has a concrete counterexample"
+  if let some i := GenWhile.refutedAt ss srcProbe then
+    throw s!"source sequent {i} has a concrete counterexample"
+  pure (cs, ss)
+
+end Verify.LoopSource.Multi.GenA
