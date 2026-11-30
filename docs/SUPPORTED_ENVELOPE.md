@@ -11,7 +11,7 @@ reviewed inputs.
 Statuses: **Supported** (no premise beyond the statement), **Supported-with-premise** (the premise
 is part of the statement or its recorded coverage, and the report lists it), **BLOCKED**.
 
-The machine-readable list is `Verify/Generic/envelope.json`; the table below is generated from it.
+The machine-readable list is `Verify/Generic/envelope.json`; the table below lists the same features.
 `Verify/Generic/envelope_check.py` applies it to solc's AST:
 
 ```sh
@@ -56,7 +56,7 @@ statement (`spec.Contexts`); the contract's address (0x1000) and the block and t
 | `external-calls` | calls to other contracts or accounts (external, low-level call/delegatecall/staticcall, transfer/send) | **BLOCKED** | calls to other contracts or accounts (external, low-level call/delegatecall/staticcall, transfer/send): Expected runs the source in a closed world; the open-world shape (Shapes.OpenFunctional) is never Certified |
 | `reentrancy` | reentrancy | **BLOCKED** | reentrancy: needs external calls and the actual post-state of a reentrant call; not stated |
 | `create` | contract creation (new C, CREATE) | **BLOCKED** | contract creation (new C, CREATE): source and assembly nodes exist (CreateNode, AssembleCreate) but no certificate composes them |
-| `create2` | salted creation (new C{salt | **BLOCKED** | salted creation (new C{salt: s}, CREATE2): not certified end to end |
+| `create2` | salted creation (new C{salt: s}, CREATE2) | **BLOCKED** | salted creation (new C{salt: s}, CREATE2): not certified end to end |
 | `new-array` | memory array allocation | **BLOCKED** | memory array allocation: not certified |
 | `gas-bound` | Constant gas bound per valid call, below 2^64 | **Supported** | observable-equality bound: from the bound on, the bytes' observable equals the source's; an empty revert is not told apart from out-of-gas, so this is not a no-out-of-gas guarantee (evidence: every certified instance) |
 | `constructor` | Constructors without parameters | **Supported-with-premise** | runtime tier only: the init code is not covered and valid calls range over any storage the spec admits (storage that writes the constructor's slots); constructor establishment of the spec's invariant is not stated (evidence: Certified/verify_counter, Certified/verify_token) |
@@ -81,24 +81,3 @@ statement (`spec.Contexts`); the contract's address (0x1000) and the block and t
 | `block-tx-env` | block.* and tx.* reads | **Supported-with-premise** | the block and transaction are Target.message's fixed values, recorded in coverage, not quantified |
 | `keccak` | keccak256 and abi.encode of value types | **Supported-with-premise** | EthLib's Keccak-256 on both sides; no injectivity assumed by the translation (Certified/abi_hash, compiled) |
 | `other-builtins` | other builtins (ecrecover, sha256, ripemd160, addmod, mulmod, gasleft, blockhash, abi.decode, abi.encodePacked, abi.encodeWithSelector, ...) | **BLOCKED** | other builtins (ecrecover, sha256, ripemd160, addmod, mulmod, gasleft, blockhash, abi.decode, abi.encodePacked, abi.encodeWithSelector, ...) |
-
-## Gate receipts
-
-`envelope_check.py` with solc 0.8.35 on the repository's fixtures and on one negative per blocked
-family (exit 0 unless BLOCKED, exit 3 when BLOCKED):
-
-| Contract | Entries | Result |
-|---|---|---|
-| Certified/counter Counter | all | Supported |
-| Certified/mulx Main | all | Supported |
-| Certified/events Events | all | Supported-with-premise (caller) |
-| Certified/bank Bank | all | Supported-with-premise (mapping, caller) |
-| Certified/verify_token Token | all | Supported-with-premise (mapping, constructor, caller) |
-| Certified/abi_hash AbiHash | all | Supported-with-premise (keccak) |
-| Certified/verify_counter Counter | `bump`, 1 loop certificate | BLOCKED (loops: no generic consumer of loop certificates; constructor-args) |
-| UniswapV2ERC20 (port) | `transfer(address,uint256)` | Supported-with-premise (mapping, constructor, caller); 12 public functions excluded |
-| UniswapV2ERC20 (port) | all | BLOCKED (nested-mapping, storage-aggregates, other-builtins, unclassified-call) |
-| any | `--tier lifecycle` | BLOCKED (lifecycle) |
-| negatives | inheritance with code, nested mapping, immutable, low-level call, inline assembly, division, recursion, `new`, custom error, payable, `string` parameter, `msg.value`, loop, unchecked `*`, constructor with parameters, constant, `mapping(address => bool)`, public function called internally | BLOCKED, each with its feature |
-
-The generic driver's probe of the held-out contracts at solar 902cccc2 / solidity-lean bc6da61b found stage-check gaps inside the envelope's own features: `Tree.canon` does not orient `gt a b` as `lt b a` (a `>` against storage can fail the source stage), and the MIR symbolic run of a public pure function with early returns can be undefined. Such a contract passes the gate and still fails its proof; the driver reports the per-function verdict as BLOCKED, never Certified.
