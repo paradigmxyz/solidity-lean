@@ -16,6 +16,11 @@ import Verify.LoopSource.Equiv.Counter.Closed
   certificate's per-iteration and exit gas, evaluated from its block costs (`per_iter`, `exit_eq`);
 * `bump_past`, `bump_not_certified_past`: on the calls whose gas is at least `2 ^ 64`,
   equivalence only, and no strongest status at their gas.
+
+Scope: a building block on the Counter export this repository tracks (`SolarTV.Export.Counter`, the
+hand-maintained `Contracts.VerifyCounter.Source`): it shows the per-call statement holds of those
+bytes. It is not a fresh run of solar's certify driver on a source; that run's per-call statement
+waits on the loop route emitting a `gas_term` part (solar's tools/certify/loop_final.py).
 -/
 
 namespace Verify.Gas.Loop.Test.Bump

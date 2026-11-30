@@ -15,6 +15,11 @@ import Verify.Gas.Loop.Test.BumpInputs
 
 The Fits and gas text here is final.py's output, copied by solar's tools/certify test
 (test_final_percall.py checks that it still is).
+
+Scope: a building block on the Counter export this repository tracks (`SolarTV.Export.Counter`, the
+hand-maintained `Contracts.VerifyCounter.Source`): it shows the per-call statement holds of those
+bytes. It is not a fresh run of solar's certify driver on a source; that run's per-call statement
+waits on the loop route emitting a `gas_term` part (solar's tools/certify/loop_final.py).
 -/
 
 namespace Verify.Gas.Loop.Test.BumpFinal
