@@ -224,10 +224,13 @@ def check (name proofMod : String) (hex? : Option String) : IO (UInt32 × Array 
     return ← no s!"{finalThm} depends on no axiom at all: a published statement's proof uses propext, Classical.choice or Quot.sound" svalJ
   -- No premise the statement assumes instead of proving (Certify/Audit/Premises.lean): a runner
   -- premise only where the statement claims it, a witness premise only with its satisfiable
-  -- instance proved by a theorem of the run's modules. The walk runs in the statement module's
-  -- environment; the witnesses are read from final's.
+  -- instance proved by a theorem of the run's modules that final's replay closure holds. The walk
+  -- runs in the statement module's environment; the witnesses are read from final's.
+  let closure ← match closureOf env finalThm with
+    | .ok cl => pure cl
+    | .error e => return ← no s!"premises: {e}" svalJ
   let (pfs, perr?) ← Premises.auditIO senv sval
-    (Premises.candidatesIn env (·.getRoot == finalMod.getRoot))
+    (Premises.candidatesIn env closure (·.getRoot == finalMod.getRoot))
   let svalJ := svalJ.push ("premises", .arr (pfs.map (·.toJVal)))
   if let some why := perr? then
     return ← no s!"premises: {why}" svalJ

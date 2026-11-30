@@ -15,7 +15,8 @@ registered premise:
   the premise must be proved, not assumed.
 * a **witness premise** (storage-hash separation, `HashScope*`, an environment or world premise
   such as `CallEnvOk`) may be assumed only with a kernel-checked satisfiable instance: a theorem,
-  among the candidates the caller passes (the run's own modules), whose type is the instance the
+  among the candidates the caller passes (check-final: the theorems of the run's own modules in
+  final's constant closure, which the kernel replay checks), whose type is the instance the
   audit builds, `∃ x₁ … xₙ, H₁ ∧ … ∧ Hₖ ∧ H`, where `H` is the hypothesis the premise occurs in,
   `x₁ … xₙ` are the binders of the statement `H` depends on and `H₁ … Hₖ` the statement's
   hypotheses that constrain them; or a claim the statement itself entails outright (outside every
@@ -330,15 +331,19 @@ def instanceOf (locals : Array Expr) (h : Expr) : MetaM Expr := do
     out := mkApp2 (mkConst ``Exists [u]) t l
   return out
 
-/-- The candidate witnesses: the theorems (name and type) of the modules `sel` picks, in `env`. -/
-def candidatesIn (env : Environment) (sel : Name → Bool) : Array (Name × Expr) := Id.run do
+/-- The candidate witnesses: the theorems (name and type) of `closure` (final's constant closure,
+which the kernel replay checks) declared by a module `sel` picks. A theorem outside the closure is
+never replayed, so it is never a witness. -/
+def candidatesIn (env : Environment) (closure : Std.HashMap Name ConstantInfo) (sel : Name → Bool) :
+    Array (Name × Expr) := Id.run do
   let mut out := #[]
-  for m in env.header.moduleNames, d in env.header.moduleData do
-    unless sel m do continue
-    for ci in d.constants do
-      if let .thmInfo t := ci then
-        if t.levelParams.isEmpty then out := out.push (t.name, t.type)
-  return out
+  for (n, ci) in closure do
+    if let .thmInfo t := ci then
+      if t.levelParams.isEmpty then
+        if let some i := env.getModuleIdxFor? n then
+          if let some m := env.header.moduleNames[i.toNat]? then
+            if sel m then out := out.push (n, t.type)
+  return out.qsort fun a b => a.1.toString < b.1.toString
 
 /-- The candidate whose type is `inst`: syntactically, else up to definitional unfolding. A type
 that names a constant the audit's environment lacks is no witness. -/
