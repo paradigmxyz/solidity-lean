@@ -289,6 +289,8 @@ class Failure:
     # disagreement (the runner passed but fixture_check found a mismatch), or module.
     kind: str
     message: str
+    # The test's own outcome as pytest reported it: failure, error, skipped, xfail or passed.
+    outcome: str
     mismatch: list[str] = field(default_factory=list)
 
 

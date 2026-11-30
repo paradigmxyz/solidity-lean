@@ -48,16 +48,20 @@ class Tally:
 
 
 def kind_of(case: ReportCase) -> tuple[str, list[str]]:
-    """What a failed case's failure was, from fixture_check's recorded verdict, never from the
-    message: mismatch (with the fields), unexplained (the fixture's result matched), check_error,
-    or, for formats fixture_check does not cover, error or exception."""
+    """What a case that did not pass was. A skip or an error is that, whatever the verdict: the
+    case did not run to its comparison. A failure (pytest's outcome "failure") is classed by
+    fixture_check's recorded verdict, never by the message: mismatch (with the fields),
+    unexplained (the fixture's result matched), check_error, or, for formats fixture_check does
+    not cover, exception."""
+    if case.result in ("skipped", "error"):
+        return case.result, case.mismatch
     if case.verdict == "mismatch":
         return "mismatch", case.mismatch
     if case.verdict == "match":
         return "unexplained", []
     if case.verdict == "error":
         return "check_error", []
-    return ("error" if case.result == "error" else "exception"), []
+    return "exception", []
 
 
 def main() -> int:
@@ -78,7 +82,8 @@ def main() -> int:
         for case in read_junit(report):
             if case.case_id is None:
                 if case.result != "passed":
-                    failures.append(Failure(case.name, "", "", "module", case.message[:500]))
+                    failures.append(Failure(case.name, "", "", "module", case.message[:500],
+                                            case.result))
                 continue
             tally = tallies.setdefault((case.fork, case.format), Tally())
             seen[(case.case_id, case.fork, case.format)] += 1
@@ -86,14 +91,14 @@ def main() -> int:
                 # Every state test carries fixture_check's verdict; one without it is unaccounted.
                 tally.failed += 1
                 failures.append(Failure(case.case_id, case.fork, case.format, "missing_verdict",
-                                        case.message[:500]))
+                                        case.message[:500], case.result))
             elif case.result == "passed" and case.verdict in (None, "match"):
                 tally.passed += 1
             elif case.result == "passed":
                 # EthLib's runner passed it, the independent comparison did not.
                 tally.failed += 1
                 failures.append(Failure(case.case_id, case.fork, case.format, "disagreement",
-                                        case.verdict or "", case.mismatch))
+                                        case.verdict or "", case.result, case.mismatch))
             elif (case.result == "xfail" and case.case_id in declared
                   and case.out_of_scope is not None):
                 tally.out_of_scope += 1
@@ -101,7 +106,7 @@ def main() -> int:
                 # Out of scope only by out-of-scope.toml, never by a marker alone.
                 tally.failed += 1
                 failures.append(Failure(case.case_id, case.fork, case.format,
-                                        "undeclared_xfail", case.message[:500]))
+                                        "undeclared_xfail", case.message[:500], case.result))
             else:
                 if case.result == "skipped":
                     tally.skipped += 1
@@ -109,7 +114,7 @@ def main() -> int:
                     tally.failed += 1
                 kind, fields = kind_of(case)
                 failures.append(Failure(case.case_id, case.fork, case.format, kind,
-                                        case.message[:500], fields))
+                                        case.message[:500], case.result, fields))
     accounting = account(rows, selection, tallies, seen)
     counts = [Count(fork, fmt, t.total(), t.passed, t.failed, t.out_of_scope, t.skipped)
               for (fork, fmt), t in sorted(tallies.items())]

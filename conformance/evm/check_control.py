@@ -15,7 +15,13 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from conformance_schema import Summary, load_json  # noqa: E402
+from conformance_schema import Failure, Summary, load_json  # noqa: E402
+
+
+def caught(f: Failure) -> bool:
+    """A case the mutation was caught by: it ran to its comparison and failed there (pytest's
+    outcome "failure", never a skip or an error), and fixture_check named the fields that differ."""
+    return f.kind == "mismatch" and f.outcome == "failure" and bool(f.mismatch)
 
 
 def main() -> int:
@@ -23,9 +29,8 @@ def main() -> int:
     expect = [line.split("#", 1)[0].strip() for line in Path(sys.argv[2]).read_text().splitlines()]
     expect = [e for e in expect if e]
     passed = sum(c.passed for c in summary.counts)
-    asserted = {f.id for f in summary.failures if f.kind == "mismatch" and f.mismatch}
-    other = sorted(f"{f.id}: {f.kind}" for f in summary.failures
-                   if not (f.kind == "mismatch" and f.mismatch))
+    asserted = {f.id for f in summary.failures if caught(f)}
+    other = sorted(f"{f.id}: {f.kind} ({f.outcome})" for f in summary.failures if not caught(f))
     problems = []
     if summary.accounting:
         problems.append(f"the control run is incomplete: {summary.accounting[:5]}")

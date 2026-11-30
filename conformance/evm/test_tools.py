@@ -423,6 +423,15 @@ class Summarize(Tmp):
         s = parse(Summary, json.loads((self.tmp / "s.json").read_text()))
         self.assertEqual(s.failures[0].kind, "unexplained")
 
+    def test_a_skip_or_error_is_never_a_mismatch(self):
+        # The reviewer's case: the comparator recorded a mismatch, but the test itself was
+        # skipped or errored before its comparison.
+        for outcome in ("skipped", "error"):
+            r = self.summarize([("a", "Osaka", outcome, "mismatch:state_root")])
+            s = parse(Summary, json.loads((self.tmp / "s.json").read_text()))
+            self.assertEqual((r.returncode, s.failures[0].kind, s.failures[0].outcome),
+                             (1, outcome, outcome), outcome)
+
     def test_refuses_a_pass_the_comparison_disputes(self):
         r = self.summarize([("a", "Osaka", "passed", "mismatch:logs_hash")])
         self.assertEqual(r.returncode, 1)
@@ -472,9 +481,12 @@ class Summarize(Tmp):
 
 
 def summary(counts, failures, accounting=()):
+    """failures: (id, kind) or (id, kind, outcome); the outcome defaults to a failure."""
     return Summary([Count("Osaka", "state_test", f + p, p, f, 0, 0) for f, p in counts],
-                   [Failure(i, "Osaka", "state_test", k, "", ["state_root"] if k == "mismatch" else [])
-                    for i, k in failures],
+                   [Failure(x[0], "Osaka", "state_test", x[1], "",
+                            x[2] if len(x) > 2 else "failure",
+                            ["state_root"] if x[1] == "mismatch" else [])
+                    for x in failures],
                    list(accounting))
 
 
@@ -522,11 +534,18 @@ class CheckControl(Tmp):
         self.assertEqual(r.returncode, 1)
         self.assertIn("expected fixture mismatches that did not happen: ['x']", r.stderr)
 
+    def test_refuses_a_mismatch_whose_test_was_skipped_or_errored(self):
+        for outcome in ("skipped", "error", "xfail", "passed"):
+            r = self.check(summary([(1, 5)], [("x", "mismatch", outcome)]), ["x"])
+            self.assertEqual(r.returncode, 1, outcome)
+            self.assertIn(f"x: mismatch ({outcome})", r.stderr)
+
     def test_refuses_an_expected_case_failed_without_mismatch(self):
         # An expected id whose failure is an AssertionError the fixture comparison does not back.
         r = self.check(summary([(1, 5)], [("x", "unexplained")]), ["x"])
         self.assertEqual(r.returncode, 1)
-        self.assertIn("cases failed without a fixture mismatch: ['x: unexplained']", r.stderr)
+        self.assertIn("cases failed without a fixture mismatch: ['x: unexplained (failure)']",
+                      r.stderr)
 
     def test_refuses_empty_expect(self):
         self.assertEqual(self.check(summary([(1, 5)], [("y", "mismatch")]), ["# nothing"]).returncode, 1)
