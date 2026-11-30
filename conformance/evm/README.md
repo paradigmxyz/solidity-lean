@@ -75,7 +75,8 @@ certified tier, since every block calls the system contracts of the pre-state.
 
 [out-of-scope.toml](out-of-scope.toml) lists the cases EthLib knowingly fails that do not bear on
 the certified bytes, each with its reason and source; each must fail (strict xfail), so a fixed
-case fails the run until its entry goes. It is empty: no selected case fails.
+case fails the run until its entry goes. Only this list makes a case out of scope: an expected
+failure it does not name counts as a failure. It is empty: no selected case fails.
 
 Not covered by this job:
 
@@ -96,13 +97,32 @@ one change to EthLib that the certified bytes depend on:
 | [calldataload-tail.patch](controls/calldataload-tail.patch) | CALLDATALOAD past the end of the call data reads 0 instead of the zero-padded tail | 62 (31 Osaka, 31 Cancun) |
 
 [check_refusals.sh](check_refusals.sh) shows each refusal of the runner bites (no archive cache,
-no case, a format with no runner, an out-of-scope entry without a reason, one that passes, one
-that names no selected case), and [test_tools.py](test_tools.py) does the same for the scripts.
+no case, a format with no runner, an out-of-scope entry without a reason, with a blank reason,
+with an unknown key, one that passes, one that names no selected case), and
+[test_tools.py](test_tools.py) does the same for the scripts.
 
-CI applies `add-overflow.patch`, rebuilds, and requires the certified tier to fail with the
-cases in [controls/add-overflow.expect](controls/add-overflow.expect) among its failures
-([check_control.py](check_control.py)); a control that fails every case (a broken build) does
-not count.
+CI applies `add-overflow.patch`, rebuilds, and requires the certified tier to fail
+([check_control.py](check_control.py)). The control bites only when its run is complete (every
+fork and format reported with all the cases it selected), every case it fails fails by a
+fixture's assertion (a wrong state root, logs hash, gas or status, or an expected error that did
+not happen) and not by an error, another exception or a skip, the cases of
+[controls/add-overflow.expect](controls/add-overflow.expect) are among those failures, and some
+case passes, so a mutation that breaks the run does not count.
+
+## Accounting
+
+A run passes only if the reports hold every selected case exactly once and, for each requested
+fork and format, exactly the number of cases the selection kept, which must not be 0
+([summarize.py](summarize.py)). So a fork the certified tier filters down to nothing, or one that
+drops out of the reports, fails the run.
+
+## Documents
+
+Every document the job reads (its pins and out-of-scope list, Lake's manifest, EthLib's sources,
+the opcode table, the fixtures and their index, its cases and selection files, its summaries and
+pytest's JUnit reports) is decoded once into a dataclass by
+[conformance_schema.py](conformance_schema.py), which refuses a missing key, a value of the wrong
+type and, in the job's own files, an unknown key. No script reads raw JSON, TOML or XML fields.
 
 ## Running it
 
