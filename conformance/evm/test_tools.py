@@ -402,6 +402,24 @@ class CheckControl(Tmp):
     def test_refuses_a_prefix_of_the_id(self):
         self.assertEqual(self.check(summary([(1, 5)], [("xy", "assertion")]), ["x"]).returncode, 1)
 
+    def test_refuses_an_incomplete_run(self):
+        gap = "Cancun state_test: the selection kept 9 cases, the reports hold 0"
+        s = summary([(1, 5)], [("x", "assertion")], [gap])
+        r = self.check(s, ["x"])
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("the control run is incomplete", r.stderr)
+
+    def test_refuses_a_failure_other_than_an_assertion(self):
+        for kind in ("exception", "error", "skipped", "undeclared_xfail", "module"):
+            r = self.check(summary([(2, 5)], [("x", "assertion"), ("y", kind)]), ["x"])
+            self.assertEqual(r.returncode, 1, kind)
+            self.assertIn(f"y: {kind}", r.stderr)
+
+    def test_refuses_an_expected_case_failed_by_exception(self):
+        r = self.check(summary([(1, 5)], [("x", "exception")]), ["x"])
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("expected assertion failures that did not happen: ['x']", r.stderr)
+
     def test_refuses_empty_expect(self):
         self.assertEqual(self.check(summary([(1, 5)], [("y", "assertion")]), ["# nothing"]).returncode, 1)
 

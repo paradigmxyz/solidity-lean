@@ -3,8 +3,11 @@
     python3 check_control.py SUMMARY.json EXPECT
 
 SUMMARY.json is summarize.py's Summary of the control run; EXPECT lists, one per line, case ids
-that must be among its failures ('#' starts a comment). The run must also have passed cases, so
-a control that broke everything (a build or import error) does not count as biting.
+('#' starts a comment). The control bites only when the run is complete (its accounting holds:
+every selected case of every fork and format reported once), every case it failed failed by a
+fixture's assertion (a wrong state root, logs hash, gas, status, or an expected error that did
+not happen), never by an error, another exception or a skip, every case of EXPECT is among those
+assertion failures, and some case passed, so a mutation that broke the run does not count.
 """
 
 import sys
@@ -18,23 +21,26 @@ def main() -> int:
     summary = load_json(Summary, sys.argv[1])
     expect = [line.split("#", 1)[0].strip() for line in Path(sys.argv[2]).read_text().splitlines()]
     expect = [e for e in expect if e]
-    failed = sum(c.failed for c in summary.counts)
     passed = sum(c.passed for c in summary.counts)
-    failed_ids = {f.id for f in summary.failures}
-    missing = [e for e in expect if e not in failed_ids]
+    asserted = {f.id for f in summary.failures if f.kind == "assertion"}
+    other = sorted(f"{f.id}: {f.kind}" for f in summary.failures if f.kind != "assertion")
     problems = []
-    if failed == 0:
-        problems.append("the control failed no case")
+    if summary.accounting:
+        problems.append(f"the control run is incomplete: {summary.accounting[:5]}")
+    if other:
+        problems.append(f"cases failed other than by a fixture's assertion: {other[:5]}")
+    if not asserted:
+        problems.append("the control failed no case by an assertion")
     if passed == 0:
         problems.append("the control passed no case: it broke the run, not the model")
     if not expect:
         problems.append("the expect file names no case")
-    if missing:
-        problems.append(f"expected failures that did not fail: {missing}")
+    if missing := [e for e in expect if e not in asserted]:
+        problems.append(f"expected assertion failures that did not happen: {missing}")
     for p in problems:
         print(f"check_control: {p}", file=sys.stderr)
     if not problems:
-        print(f"check_control: ok: {failed} failed, {passed} passed, "
+        print(f"check_control: ok: {len(asserted)} failed by assertion, {passed} passed, "
               f"all {len(expect)} expected failures among them")
     return 1 if problems else 0
 
