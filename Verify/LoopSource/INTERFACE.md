@@ -197,12 +197,15 @@ rejects a wrong one.
 
 `Verify.LoopSource.Equiv.GenObl.run (cfg : Config) : IO UInt32`, run by the certify driver as
 `lake env lean --run Certified/<name>/Loops/<fn>/Gen.lean`. `Config`: `stage0`, `stage0Name`, `cut`,
-`cutName`, `contract?`, `contractName`, `sel`, `nargs`, `imports`, `pre`, `ns`, `root`, `files`, and
-`body? : Option Br := none` with `bodyName : String := ""`, the loop route's summary of the function's
-body (the source erasure has no loop case; without it `run` refuses). It writes
-`<root>/<pre>{Data,V0..Vk,Obl}.lean` with `leaves`, `tree` (by `kernel_rfl`), `seqs`, `valid` and `obl`
-in `ns`, prints `{"format":"loop obligations 1","modules":[…],"measure":"…"}` and returns 0, or
-returns 2 with the reason on stderr.
+`cutName`, `contract?`, `contractName`, `sel`, `nargs`, `imports`, `pre`, `ns`, `root`, `files`,
+`fuel : Nat := 2 ^ 256 + 8` (the statement fuel) and `summary? : Option Summary := none`. With no
+summary the body's tree is its erasure (`eraseLoopStmt` at `fuel`, proved by `kernel_rfl` as
+`erased_eq`); with one it is the summary's tree, checked against the imported source (`shape_eq`,
+`runs`). It writes `<root>/<pre>{Data,V0..Vk,Obl}.lean` with `leaves`, `tree`, `seqs`, `valid` and
+`obl` in `ns`, prints `{"format":"loop obligations 1","route":…,"modules":[…],"measure":"…"}`
+and returns 0, or returns 2 with the reason on stderr.
 
 The iteration-bound premise for Counter's resources is `CounterGas.BumpCallBounded K` with its
-witness `CounterGas.bounded_inhabited` (`Counter/Gas.lean`); `Shapes.Resources` under it is OPEN.
+witness `CounterGas.bounded_inhabited` (`Counter/Gas.lean`). `counter_join_generated`
+(`Verify/Gas/FixedFuel/Gen/CounterJoin.lean`) states Counter.bump's `Shapes.Certified` on those
+calls, with the gas bound `K * 1414400 + 3536012`.
