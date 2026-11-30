@@ -300,13 +300,18 @@ def readContractExports (body : Json) : Except String (List ContractExport) := d
   let cs ← (body.getObjValD "contracts").getArr?.mapError ("spec_export.contracts: " ++ ·)
   cs.toList.mapM readContractExport
 
-/-- The contract `name` of a `spec_export` document's body, or the only one when `name` is empty
-(every contract of the body is read strictly first). -/
+/-- The contract `name` of a `spec_export` document's body (by its name or its bundle's), or the
+only one when `name` is empty; refused when that is not exactly one contract, so a body with several
+contracts never yields its first by default (every contract of the body is read strictly first). -/
 def contractOfJson (body : Json) (name : String) : Except String ContractExport := do
   let cs ← readContractExports body
-  let pick := cs.find? fun c => name.isEmpty || c.name == name || c.bundle.spec.name == name
-  let some c := pick | throw s!"spec_export: no contract {name}"
-  return c
+  let picks := cs.filter fun c => name.isEmpty || c.name == name || c.bundle.spec.name == name
+  match picks, name.isEmpty with
+  | [c], _ => return c
+  | [], false => throw s!"spec_export: no contract {name}"
+  | [], true => throw "spec_export: the document has no contract"
+  | _, false => throw s!"spec_export: {picks.length} contracts are named {name}"
+  | _, true => throw s!"spec_export: the document has {picks.length} contracts ({", ".intercalate (picks.map (·.name))}), so a contract must be named"
 
 /-- Add `name : type := value` as a definition. -/
 def addDef (name : Name) (type value : Expr) : CoreM Unit := do

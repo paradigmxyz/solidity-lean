@@ -97,6 +97,23 @@ def expect (what text needle : String) : IO Unit := do
   expect "the largest u32 selector" (← withContract (setSel (2 ^ 32 - 1))) "ok Entry"
   expect "a width past u16" ((← IO.FS.readFile fixture).replace "\"bits\": 256" "\"bits\": 65536")
     "65536 does not fit in u16"
+  -- A body with two contracts names the one it means: unnamed, it is refused, not read as its first.
+  let two ← do
+    let j ← IO.ofExcept (Json.parse (← IO.FS.readFile fixture))
+    let body := j.getObjValD "body"
+    let some c := (body.getObjValD "contracts").getArr?.toOption.bind (·[0]?) | throw (IO.userError "no contract")
+    let b := c.getObjValD "bundle"
+    let other := (c.setObjVal! "name" "Another").setObjVal! "bundle"
+      (b.setObjVal! "spec" ((b.getObjValD "spec").setObjVal! "name" "Another"))
+    pure (body.setObjVal! "contracts" (Json.arr #[c, other]))
+  let pick (n : String) : String := match contractOfJson two n with
+    | .ok c => s!"ok {c.name}"
+    | .error e => e
+  unless has (pick "") "the document has 2 contracts (Entry, Another), so a contract must be named" do
+    throw (IO.userError s!"two contracts, unnamed: {pick ""}")
+  unless pick "Another" == "ok Another" && pick "Entry" == "ok Entry" do
+    throw (IO.userError s!"two contracts, named: {pick "Another"}, {pick "Entry"}")
+  unless has (pick "Third") "no contract Third" do throw (IO.userError s!"an unknown name: {pick "Third"}")
   -- A key twice is refused before the text is parsed.
   expect "ghost_sets twice" (((← IO.FS.readFile fixture).replace "\"ghost_sets\": [" "\"ghost_sets\": [], \"ghost_sets\": ["))
     "duplicate key \"ghost_sets\""
