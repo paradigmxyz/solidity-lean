@@ -1,12 +1,13 @@
 import Verify.LoopSource.Multi.ExitU
 import Verify.LoopSource.Multi.RunF
+import Verify.LoopSource.Multi.RunU
 
 /-!
 # The MIR loop coupled to the source loop
 
 `OblF` (`RunF.lean`) lets a cut-point certificate's exit leaves show any observable `F ρ` of the call
 valuation. For a source `while` loop that ends at its own exit (`srcExit`, `ExitU.lean`), the observable
-is the source's tree at that exit, `F ρ = (T.eval (srcExit E wd ρ)).obs`, which no tree over the call's
+is the source's tree at its end, `F ρ = (T.eval (srcVal E wd G ρ)).obs` (`srcExit` when the prefix reaches the loop, `G`), which no tree over the call's
 words names. This module proves `OblF` for it from obligations about single leaves, by coupling the MIR
 loop to the source loop:
 
@@ -39,20 +40,22 @@ def toSrcθ (E : EraseEnv) (wd : WhileData) (n : Nat) (θ : Nat → WExpr) (σ :
   wd.at_ E (trunc n σ) (fun j => (θ j).eval σ)
 
 /-- **The source loop's record over the call valuation**, with the step count in its invariant. -/
-def recA (E : EraseEnv) (wd : WhileData) (I : Val → Val → Prop) (μ : Val → Val → Nat) (ρ : Val) :
-    LoopRecord :=
-  { H := wd.H E, P := IterP E wd I ρ, m := μ ρ, c := wd.c, bb := .leaf (.normal (wd.H E)) }
+def recA (E : EraseEnv) (wd : WhileData) (I : Val → Val → Prop) (μ : Val → Val → Nat)
+    (G : Val → Prop) (ρ : Val) : LoopRecord :=
+  { H := wd.H E, P := fun σ => IterP E wd I ρ σ ∧ G ρ, m := μ ρ, c := wd.c,
+    bb := .leaf (.normal (wd.H E)) }
 
 /-- **The coupled leaves meet `OblF`** for the source tree at the source's own exit. -/
 theorem oblF_coupled {E : EraseEnv} {wd : WhileData} {I : Val → Val → Prop} {μ : Val → Val → Nat}
-    (ho : OblA E wd I μ) {n : Nat} {θ : Nat → WExpr} {X : Val → Prop} {cases : List Facts}
+    (ho : OblA E wd I μ) {G : Val → Prop} {n : Nat} {θ : Nat → WExpr} {X : Val → Prop}
+    {cases : List Facts}
     {T : Tree} {le li : List (Facts × Out)}
     (hentry_exit : ∀ ρ : Val, ρ.args.length = n → ρ.Ok → E.facts.Hold ρ → ∀ p ∈ le, p.1.Hold ρ →
-      ∀ T', p.2 = .exit T' → (T'.eval ρ).obs = (T.eval (srcExit E wd ρ)).obs)
+      ∀ T', p.2 = .exit T' → (T'.eval ρ).obs = (T.eval (srcVal E wd G ρ)).obs)
     (hentry_back : ∀ ρ : Val, ρ.args.length = n → ρ.Ok → E.facts.Hold ρ → ∀ p ∈ le, p.1.Hold ρ →
       ∀ hs, p.2 = .back hs →
         (∀ j, j < wd.len → (θ j).eval (nextVal n ρ hs) =
-          ((entries wd.S1 wd.slots).getD j (.lit 0)).eval ρ) ∧ X (nextVal n ρ hs))
+          ((entries wd.S1 wd.slots).getD j (.lit 0)).eval ρ) ∧ X (nextVal n ρ hs) ∧ G ρ)
     (hiter_exit : ∀ σ : Val, n ≤ σ.args.length → σ.Ok → E.facts.Hold (trunc n σ) →
       IterP E wd I (trunc n σ) (toSrcθ E wd n θ σ) → X σ → ∀ p ∈ li, p.1.Hold σ →
       ∀ T', p.2 = .exit T' →
@@ -65,14 +68,14 @@ theorem oblF_coupled {E : EraseEnv} {wd : WhileData} {I : Val → Val → Prop} 
         X (nextVal n σ hs))
     (hfacts : ∀ σ : Val, n ≤ σ.args.length → σ.Ok → E.facts.Hold (trunc n σ) →
       IterP E wd I (trunc n σ) (toSrcθ E wd n θ σ) → X σ → ∃ F ∈ cases, F.Hold σ) :
-    OblF (recA E wd I μ) (toSrcθ E wd n θ) X (fun ρ => E.facts.Hold ρ ∧ ρ.Ok) n cases
-      (fun ρ => (T.eval (srcExit E wd ρ)).obs) le li where
+    OblF (recA E wd I μ G) (toSrcθ E wd n θ) X (fun ρ => E.facts.Hold ρ ∧ ρ.Ok) n cases
+      (fun ρ => (T.eval (srcVal E wd G ρ)).obs) le li where
   entry ρ hlen hok hA p hp hh := by
     cases h2 : p.2 with
     | exit T' => exact hentry_exit ρ hlen hok hA.1 p hp hh T' h2
     | back hs =>
-      obtain ⟨hθ, hX⟩ := hentry_back ρ hlen hok hA.1 p hp hh hs h2
-      refine ⟨⟨?_, 0, ?_, fun _ h => absurd h (Nat.not_lt_zero _)⟩, hX⟩
+      obtain ⟨hθ, hX, hG⟩ := hentry_back ρ hlen hok hA.1 p hp hh hs h2
+      refine ⟨⟨⟨?_, 0, ?_, fun _ h => absurd h (Nat.not_lt_zero _)⟩, hG⟩, hX⟩
       · have he : toSrcθ E wd n θ (nextVal n ρ hs) = headVal ρ (wd.base E) wd.S1 wd.slots := by
           simp only [toSrcθ, WhileData.at_, trunc_nextVal hlen.ge hs, trunc_self hlen]
           exact extV_congr ρ _ _ hθ
@@ -85,14 +88,14 @@ theorem oblF_coupled {E : EraseEnv} {wd : WhileData} {I : Val → Val → Prop} 
   iter σ hl hok hA hP hX p hp hh := by
     cases h2 : p.2 with
     | exit T' =>
-      obtain ⟨hc, hobs⟩ := hiter_exit σ hl hok hA.1 hP hX p hp hh T' h2
-      obtain ⟨_, k, hk, hprev⟩ := hP
-      show (T'.eval σ).obs = (T.eval (srcExit E wd (trunc n σ))).obs
-      rw [srcExit_eq (k := k) (hk ▸ hc) hprev, ← hk]
+      obtain ⟨hc, hobs⟩ := hiter_exit σ hl hok hA.1 hP.1 hX p hp hh T' h2
+      obtain ⟨⟨_, k, hk, hprev⟩, hG⟩ := hP
+      show (T'.eval σ).obs = (T.eval (srcVal E wd G (trunc n σ))).obs
+      rw [srcVal_pos hG, srcExit_eq (k := k) (hk ▸ hc) hprev, ← hk]
       exact hobs
     | back hs =>
-      obtain ⟨hc, hθ, hX'⟩ := hiter_back σ hl hok hA.1 hP hX p hp hh hs h2
-      obtain ⟨hI, k, hk, hprev⟩ := hP
+      obtain ⟨hc, hθ, hX'⟩ := hiter_back σ hl hok hA.1 hP.1 hX p hp hh hs h2
+      obtain ⟨⟨hI, k, hk, hprev⟩, hG⟩ := hP
       obtain ⟨f, hf, hkf⟩ := iterV_at E wd (trunc n σ) k
       have hσ : toSrcθ E wd n θ σ = wd.at_ E (trunc n σ) f := hk.trans hkf
       have hnext : toSrcθ E wd n θ (nextVal n σ hs) =
@@ -102,7 +105,7 @@ theorem oblF_coupled {E : EraseEnv} {wd : WhileData} {I : Val → Val → Prop} 
         rw [hθ j hj, hσ]
         rfl
       rw [hσ] at hI hc
-      refine ⟨⟨⟨?_, k, hk, hprev⟩, ?_, ⟨?_, k + 1, ?_, fun k' hk' => ?_⟩, ?_⟩, hX'⟩
+      refine ⟨⟨⟨⟨?_, k, hk, hprev⟩, hG⟩, ?_, ⟨⟨?_, k + 1, ?_, fun k' hk' => ?_⟩, hG⟩, ?_⟩, hX'⟩
       · rw [hσ]; exact hI
       · show wd.c.eval (toSrcθ E wd n θ σ) ≠ 0
         rw [hσ]; exact hc
@@ -116,7 +119,7 @@ theorem oblF_coupled {E : EraseEnv} {wd : WhileData} {I : Val → Val → Prop} 
       · show μ (trunc n σ) (toSrcθ E wd n θ (nextVal n σ hs)) < μ (trunc n σ) (toSrcθ E wd n θ σ)
         rw [hnext, hσ]
         exact ho.dec (trunc n σ) f hok hA.1 hf hI hc
-  facts σ hl hok hA hP hX := hfacts σ hl hok hA.1 hP hX
+  facts σ hl hok hA hP hX := hfacts σ hl hok hA.1 hP.1 hX
 
 /-- info: 'Verify.LoopSource.Multi.oblF_coupled' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in
