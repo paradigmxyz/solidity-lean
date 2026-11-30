@@ -56,7 +56,8 @@ theorem runs_prefix {E : EraseEnv} {n : Nat} {ctx : Context} {f : Stmt → SymSt
     ∀ pre S0 bpre rt, eraseSeq f pre S0 = some bpre → (∀ S, bpre.eval ρ = .normal S → S = S1) →
       StmtRel ρ E ctx rt S0 →
       ∃ r, Stmt.evalList n E.tbl ctx rt (pre ++ suf) = .done (.ok r) ∧
-        ((∀ S, bpre.eval ρ ≠ .normal S) ∧ LeafRel ρ E ctx r (bpre.eval ρ) ∨ Q r) := by
+        ((∀ S, bpre.eval ρ ≠ .normal S) ∧ LeafRel ρ E ctx r (bpre.eval ρ) ∨
+          (∃ S, bpre.eval ρ = .normal S) ∧ Q r) := by
   intro pre
   induction pre with
   | nil =>
@@ -66,7 +67,7 @@ theorem runs_prefix {E : EraseEnv} {n : Nat} {ctx : Context} {f : Stmt → SymSt
     have hS := hend S0 rfl
     subst hS
     obtain ⟨r, hr, hq⟩ := hsuf rt hrel
-    exact ⟨r, by simpa using hr, Or.inr hq⟩
+    exact ⟨r, by simpa using hr, Or.inr ⟨⟨_, rfl⟩, hq⟩⟩
   | cons s rest ih =>
     intro S0 bpre rt h hend hrel
     simp only [eraseSeq, Option.bind_eq_bind, Option.bind_eq_some_iff] at h
@@ -108,6 +109,7 @@ theorem runs_list_whileA {E : EraseEnv} {wd : WhileData} {I : Val → Val → Pr
     (hrel : StmtRel ρ E ctx rt S0) :
     ∃ r, Stmt.evalList (n + 1) E.tbl ctx rt (pre ++ .whileLoop cnd body :: post) = .done (.ok r) ∧
       ((∀ S, bpre.eval ρ ≠ .normal S) ∧ LeafRel ρ E ctx r (bpre.eval ρ) ∨
+        (∃ S, bpre.eval ρ = .normal S) ∧
         ∃ g : Nat → Nat, (∀ j, g j < Generic.wordSize) ∧ I ρ (wd.at_ E ρ g) ∧
           wd.c.eval (wd.at_ E ρ g) = 0 ∧
           LeafRel (wd.at_ E ρ g) E ctx r (bpost.eval (wd.at_ E ρ g))) := by

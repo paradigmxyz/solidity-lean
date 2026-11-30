@@ -37,16 +37,16 @@ theorem bodyRunsA {E : EraseEnv} {wd : WhileData} {I : Val → Val → Prop}
       ∃ r, Stmt.eval (n + 2) E.tbl ctx rt fn.body = .done (.ok r) ∧
         ((∀ S, bpre.eval ρ ≠ .normal S) ∧
             LeafRel ρ E ctx r ((bpre.mapS SymState.pop).eval ρ) ∨
-          ∃ g : Nat → Nat, (∀ j, g j < Generic.wordSize) ∧ I ρ (wd.at_ E ρ g) ∧
+          (∃ S, bpre.eval ρ = .normal S) ∧ ∃ g : Nat → Nat, (∀ j, g j < Generic.wordSize) ∧ I ρ (wd.at_ E ρ g) ∧
             wd.c.eval (wd.at_ E ρ g) = 0 ∧
             LeafRel (wd.at_ E ρ g) E ctx r ((bpost.mapS SymState.pop).eval (wd.at_ E ρ g))) := by
   intro ρ ctx rt hrel
   obtain ⟨r, hr, hend⟩ :=
     runs_list_whileA ho hk hchk (hf ctx) hpre hends hpost hrel.pushScope
   refine ⟨r.mapRuntime Runtime.popScope, by rw [hbody]; exact eval_block_of hr, ?_⟩
-  rcases hend with ⟨hne, hl⟩ | ⟨g, hg, hI, hc, hl⟩
+  rcases hend with ⟨hne, hl⟩ | ⟨hS, g, hg, hI, hc, hl⟩
   · exact Or.inl ⟨hne, by rw [Br.eval_mapS]; exact hl.popScope⟩
-  · exact Or.inr ⟨g, hg, hI, hc, by rw [Br.eval_mapS]; exact hl.popScope⟩
+  · exact Or.inr ⟨hS, g, hg, hI, hc, by rw [Br.eval_mapS]; exact hl.popScope⟩
 
 /-- **A property both kinds of end imply holds of the body's run.** `Qpost` is checked at every exit
 valuation the invariant and the zero condition allow. -/
@@ -69,7 +69,7 @@ theorem bodyRunsA_meets {E : EraseEnv} {wd : WhileData} {I : Val → Val → Pro
   intro ρ ctx rt hrel
   obtain ⟨r, hr, hend⟩ := bodyRunsA ho hk hchk hf hbody hpre hends hpost ρ ctx rt hrel
   refine ⟨r, hr, ?_⟩
-  rcases hend with ⟨hne, hl⟩ | ⟨g, hg, hI, hc, hl⟩
+  rcases hend with ⟨hne, hl⟩ | ⟨_, g, hg, hI, hc, hl⟩
   · exact Qpre ρ ctx r hne hl
   · exact Qpost ρ ctx r g hg hI hc hl
 
