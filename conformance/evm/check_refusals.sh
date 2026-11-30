@@ -11,6 +11,9 @@ here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 py="$ethlib/.venv/bin/python"
 tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
 bad=0
+# Each expect call below must run and refuse: a run that checked fewer refusals than this fails.
+want=11
+refused=0
 
 # run NAME DIR CASES [ENV...]: run the module in DIR on CASES; print its exit and output.
 run() {
@@ -28,7 +31,7 @@ expect() {
   elif ! grep -q -- "$needle" "$tmp/$name.log"; then
     echo "REFUSAL WRONG: $name failed without '$needle':"; tail -5 "$tmp/$name.log"; bad=1
   else
-    echo "refused: $name"
+    echo "refused: $name"; refused=$((refused + 1))
   fi
 }
 
@@ -93,7 +96,10 @@ from conformance_schema import CaseRow, Selection, SelectionRow, dump_json, load
 sel = Selection("refusal", [SelectionRow(row.fork, row.format, 1, 1, 0)])
 open(sys.argv[3], "w").write(dump_json(sel))
 EOF
+  printf '[[minimum]]\ntier = "refusal"\nfork = "%s"\nformat = "state_test"\ncases = 1\n' \
+    "$fork" > "$tmp/one.min.toml"
   python3 "$here/summarize.py" "$tmp/planted.json" "$tmp/planted.xml" --cases "$tmp/one.jsonl" \
+    --minimums "$tmp/one.min.toml" \
     --stats "$tmp/one.stats.json" --out-of-scope "$here/out-of-scope.toml" >> "$tmp/planted.log" 2>&1
   printf '%s\n' "$one" > "$tmp/planted.expect"
   python3 "$here/check_control.py" "$tmp/planted.json" "$tmp/planted.expect" >> "$tmp/planted.log" 2>&1
@@ -104,4 +110,24 @@ expect planted "failed without a fixture mismatch" planted
 unpack_no_cache() { env ETHLIB_ARCHIVES= "$py" "$here/unpack.py" "$ethlib" fixtures/.meta/index.json > "$tmp/unpack.log" 2>&1; }
 expect unpack "set ETHLIB_ARCHIVES" unpack_no_cache
 
+# A run whose cases were all skipped is not a pass: the test module skipped by a planted marker.
+all_skipped() {
+  rm -rf "$tmp/s"; cp -r "$here" "$tmp/s"
+  sed -i 's/^def test_case(case, request, record_property) -> None:$/@pytest.mark.skip(reason="planted")\n&/' \
+    "$tmp/s/test_evm_conformance.py"
+  grep -q 'reason="planted"' "$tmp/s/test_evm_conformance.py" || return 0
+  run all-skipped "$tmp/s" "$tmp/one.jsonl" ETHLIB_ARCHIVES="$ETHLIB_ARCHIVES"
+  printf '[[minimum]]\ntier = "refusal"\nfork = "%s"\nformat = "state_test"\ncases = 1\n' \
+    "$fork" > "$tmp/one.min.toml"
+  python3 "$here/summarize.py" "$tmp/all-skipped.json" "$tmp/all-skipped.xml" \
+    --cases "$tmp/one.jsonl" --stats "$tmp/one.stats.json" --minimums "$tmp/one.min.toml" \
+    --out-of-scope "$here/out-of-scope.toml" >> "$tmp/all-skipped.log" 2>&1
+}
+expect all-skipped "every case was skipped" all_skipped
+
+if [ "$refused" -ne "$want" ]; then
+  echo "refusals checked: $refused of $want"; bad=1
+else
+  echo "refusals checked: $refused of $want"
+fi
 exit $bad
