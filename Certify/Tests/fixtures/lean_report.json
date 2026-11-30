@@ -1,0 +1,29 @@
+{
+  "schema": "solar-certify",
+  "version": "1.2",
+  "kind": "lean_report",
+  "body": {
+    "module": "entry_example.Final",
+    "probes": {
+      "fresh": {
+        "bytes": 53
+      }
+    },
+    "theorems": [
+      {
+        "axioms": [
+          "Classical.choice",
+          "Quot.sound",
+          "propext"
+        ],
+        "class": null,
+        "error": null,
+        "name": "Certified.entry_example.Final.final",
+        "statement": "Certified.entry_example.Final.Statement",
+        "status": "checked",
+        "why": null
+      }
+    ],
+    "tool": "check_final"
+  }
+}
