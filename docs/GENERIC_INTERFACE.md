@@ -39,7 +39,8 @@ solar parser, resolution or lowering bug shows up as a failed stage, never as a 
    * `TranslationAt` (the source translation, no user spec): equivalence at every gas below
      `2^256` (every result of the bytes is the source's or a failure that changes nothing),
      termination of the source, and resources (`ResourcesAt`: the bound `gas ctx call` is below `2^64`, and at every
-     supplied gas from that bound up to `2^256` the bytes' observable equals the source's);
+     supplied gas at least that bound and strictly below `2^256` the bytes' observable equals the
+     source's);
    * `SpecProof` (the user spec, no bytes): every source result on a valid call has an allowed
      status and meets the postcondition.
 
@@ -67,10 +68,10 @@ single-caller coverage; there is no parallel fixed-caller family. `certifiedAt_d
 
 ## Resources and out-of-gas
 
-`ResourcesAt` is observable equality from the bound on. `Final.Target.runMsg` keeps only
+`ResourcesAt` is observable equality at every gas at least the bound and strictly below `2^256`. `Final.Target.runMsg` keeps only
 `evm.error.isNone`, so an empty revert and an out-of-gas halt have the same observable: where the
 source reverts with empty data, the bound does not by itself exclude out-of-gas. Reports say
-"from the bound on the bytes give the source's observable", never "does not run out of gas", and
+"at every gas at least the bound and strictly below 2^256 the bytes give the source's observable", never "does not run out of gas", and
 never claim the bytes fail below the bound. A reason-aware judgment (keeping EthLib's error kind)
 needs a change to `Verify/Final.lean` and the assembly checkers' gas theorems; it is listed as a
 gap below.
