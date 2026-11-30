@@ -18,7 +18,7 @@ bytecode.
   discharges it with the record's proved `Final.final`); `bytecode_meets` (row P on the exact
   runtime bytes).
 * `Instances/Flag.lean`: Flag (rc2-acc5-flag), with its certificate proved by the record's
-  modules. Those come from the immutable record (DEPENDENCIES.md): `flag_record.sh` assembles them
+  modules. Those come from the immutable record commit that `flag_record.sh` pins: it assembles them
   into `Certified/flag_4ce5cf9a` and checks all 33 files against `FLAG_RECORD.sha256`.
 * `Tests.lean`, `TestRuns.lean`, `Cases/`, `gen_cases.py`, `check.sh`: the tests. `Audit.lean`
   and `AuditFlag.lean`: the production closure's axioms.
@@ -78,12 +78,12 @@ no storage model of its own, no extra axiom.
 **Axiom policy.** `Audit.lean` walks every constant of every `Verify.SourceText` module it imports
 (and `AuditFlag.lean` with Flag's instance) through `Lean.collectAxioms` and fails on anything
 outside propext, Classical.choice and Quot.sound, including native_decide's axioms and sorry.
-No module of the branch uses native evaluation.
+No `Verify.SourceText` module uses native evaluation.
 
 ## Cases
 
-Two independent sources. Flag is the record's source. LedgerRelay was chosen by independent
-acceptance before any test ran, and its bytes were frozen (sha256 8c89354e…2f6d). The mutations
+Two independent sources. Flag is the record's source. LedgerRelay's bytes are frozen (sha256
+8c89354e…2f6d). The mutations
 are fixed text edits in `gen_cases.py`. The pinned upstream frontend (solc 0.8.35 AST through
 `scripts/solc_ast_to_lean_source.py`, solar-verify `--emit-lean-spec`, solc `--hashes`) accepts all 17.
 
@@ -111,32 +111,25 @@ ensures' literals, the ABI), never the hash. A parser refusal is never counted a
 A regenerated, internally consistent certificate for a renamed valid program would be valid;
 these tests do not claim otherwise.
 
-**Property row for LedgerRelay: NOT RUN.** No `Expected` of LedgerRelay is proved, so no LedgerRelay
-instance of `statement_of_agree` exists. The swap mutant reaches the denotation check (the runs
-above), not a property check. Row P exists only for Flag, through its proved certificate. What a
-LedgerRelay certificate still needs is in DEPENDENCIES.md.
+Row P exists only for Flag, through its proved certificate. No `Expected` of LedgerRelay is
+proved, so the swap mutant reaches the denotation check (the runs above), not a property check.
 
 ## Trusted computing base, for Flag's statement
 
-Before (the record's own statement): solc's AST, the importer
-(`scripts/solc_ast_to_lean_source.py`), the port and flattener, and the spec export
-(`solar-verify --emit-lean-spec`); the statement was about the importer's output, and the
-source text's link to it was the digest of what certify read.
-
-After, for `flag_source_text : SourceStatement bytes …` (a statement of the bytes):
+For `flag_source_text : SourceStatement bytes …` (a statement of the bytes):
 
 * trusted: **G0** (`Grammar.lean`) as the meaning of the text in its grammar; SolidCore's semantics
-  and the spec semantics, as before; Lean's kernel;
-* no longer trusted for this statement: the importer and the spec export, whose outputs the
+  and the spec semantics; Lean's kernel;
+* not trusted for this statement: the importer and the spec export, whose outputs the
   kernel checks equal to G0's reading; the port and flattener (Flag is one file, read directly);
 * not used by the statement: `importedSourceName`. It is a label outside `importedSourceUnit`,
   and no other module of the record refers to it;
-* solc: only as the compiler whose AST the importer reads, now checked rather than trusted. G0
+* solc: only as the compiler whose AST the importer reads, checked rather than trusted. G0
   computes selectors itself (`Cases/Selectors.lean`, Keccak by the kernel).
 
 This replaces trust in the importer and the spec export with trust in G0. It does not remove
-frontend trust: G0's correctness against Solidity is OPEN. The frontend-correspondence item is
-closed only in the form "the importer and the spec export agree with G0 on Flag's exact bytes".
+frontend trust: G0's correctness against Solidity is not proved. What is proved is that the
+importer and the spec export agree with G0 on Flag's exact bytes.
 
 ## Running
 
@@ -148,4 +141,5 @@ record assembly, the Flag build and its audit. It checks the pinned upstream too
 builds `VerifySourceText`, audits the production closure's axioms, checks unaltered copies (must
 pass), tampered expectations and tampered audits (must fail). With `--flag` it also assembles the
 Flag record (`flag_record.sh`), builds `VerifySourceTextFlag` and audits it. It exits 0 when every row
-matches. A clean checkout needs nothing else; DEPENDENCIES.md lists every input.
+matches. `check.sh` pins solc and solar-verify by sha256 and `flag_record.sh` pins the record
+commit; every other input is in the checkout.
