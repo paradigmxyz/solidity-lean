@@ -1,1 +1,0 @@
-REJECTED: replay: final.statement differs between record.json and certify-record.json
