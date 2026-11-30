@@ -20,8 +20,9 @@ open Lean
 inductive Form where
   /-- A string. -/
   | str
-  /-- A natural number, as a JSON number. -/
-  | nat
+  /-- An unsigned integer of `bits` bits (the schema's `u8`, `u16`, `u32` or `u64`), as a JSON
+  number: Rust's reader refuses one that does not fit, and so does this check. -/
+  | uint (bits : Nat)
   /-- A boolean. -/
   | bool
   /-- An integer that can exceed 2^53: a canonical decimal string. -/
@@ -57,8 +58,8 @@ private def short (j : Json) : String := (j.compress.take 80).toString
 partial def Form.check (defs : List (String × Form)) (what : String) : Form → Json → Except String Unit
   | .str, .str _ => pure ()
   | .str, j => .error s!"{what}: expected a string, got {short j}"
-  | .nat, j => match j.getNat? with
-    | .ok _ => pure ()
+  | .uint bits, j => match j.getNat? with
+    | .ok n => if n < 2 ^ bits then pure () else .error s!"{what}: {n} does not fit in u{bits}"
     | .error _ => .error s!"{what}: expected a natural number, got {short j}"
   | .bool, .bool _ => pure ()
   | .bool, j => .error s!"{what}: expected a boolean, got {short j}"
@@ -114,6 +115,15 @@ partial def Form.check (defs : List (String × Form)) (what : String) : Form →
 
 namespace Form
 
+/-- The schema's `u8`. -/
+def u8 : Form := .uint 8
+/-- The schema's `u16`. -/
+def u16 : Form := .uint 16
+/-- The schema's `u32`. -/
+def u32 : Form := .uint 32
+/-- The schema's `u64`. -/
+def u64 : Form := .uint 64
+
 /-! ## The forms of the documents read here -/
 
 /-- Every document kind of the schema (`lib.rs`'s `Kind`), in its order: an envelope's `kind` and a
@@ -130,37 +140,37 @@ def sourceFile : Form := .obj [("path", .str), ("sha256", .sha)]
 def certifyRequest : Form := .obj [("name", .str), ("contract", .str), ("module", .str),
   ("tier", .enum ["compiled", "functional", "open_functional", "certified", "lifecycle"]),
   ("source", sourceFile), ("documents", .arr (.obj [("kind", .enum kinds), ("path", .str), ("sha256", .sha)])),
-  ("constructor_args", .arr .int), ("lean", .obj [("heartbeats", .nat), ("max_rec_depth", .opt .nat)]),
+  ("constructor_args", .arr .int), ("lean", .obj [("heartbeats", .u64), ("max_rec_depth", .opt .u64)]),
   ("report", .str),
-  ("succeeds_witness", .opt (.obj [("function", .str), ("selector", .nat), ("arity", .nat), ("args", .arr .int),
+  ("succeeds_witness", .opt (.obj [("function", .str), ("selector", .u32), ("arity", .u32), ("args", .arr .int),
     ("value", .int)])),
-  ("routes", .arr (.obj [("function", .str), ("selector", .nat),
-    ("route", .tagged [("generic", none), ("loopErasure", some (.obj [("loop", .nat)])),
-      ("while", some (.obj [("loop", .nat)])), ("unrolled", some (.obj [("loop", .nat), ("iterations", .int)]))])])),
-  ("any_caller", .bool), ("constructor_widths", .arr .nat),
+  ("routes", .arr (.obj [("function", .str), ("selector", .u32),
+    ("route", .tagged [("generic", none), ("loopErasure", some (.obj [("loop", .u32)])),
+      ("while", some (.obj [("loop", .u32)])), ("unrolled", some (.obj [("loop", .u32), ("iterations", .int)]))])])),
+  ("any_caller", .bool), ("constructor_widths", .arr .u16),
   ("negative", .opt (.obj [("id", .str), ("expected_class", .str)]))]
 
 /-- The spec language of `spec.rs` (solidity-lean's `SolidCore.Spec`), by name: an `Int` of the
 schema (a literal's `v`, a slot's `n`) is a decimal string, a `u8`, `u16` or `u32` (a width, an
-index, a size, a shift, a selector, the fuel) a JSON number. -/
+index, a size, a shift, a selector, the fuel) a JSON number of the width `spec.rs` gives it. -/
 def specDefs : List (String × Form) := [
-  ("Ty", .tagged [("uint", some (.obj [("bits", .nat)])), ("int", some (.obj [("bits", .nat)])), ("bool", none),
-    ("address", none), ("fixedBytes", some (.obj [("n", .nat)])), ("enum", some (.obj [("count", .nat)])),
+  ("Ty", .tagged [("uint", some (.obj [("bits", .u16)])), ("int", some (.obj [("bits", .u16)])), ("bool", none),
+    ("address", none), ("fixedBytes", some (.obj [("n", .u8)])), ("enum", some (.obj [("count", .u16)])),
     ("math", none)]),
   ("EnvVar", .enum ["sender", "value", "timestamp", "self", "time"]),
   ("UnOp", .enum ["neg", "not"]),
   ("BinOp", .enum ["add", "sub", "mul", "div", "mod", "pow", "band", "bor", "bxor", "eq", "ne", "lt", "le",
     "gt", "ge", "and", "or", "implies"]),
-  ("Term", .tagged [("lit", some (.obj [("v", .int)])), ("arg", some (.obj [("i", .nat)])),
-    ("ret", some (.obj [("i", .nat)])), ("var", some (.obj [("name", .str)])),
+  ("Term", .tagged [("lit", some (.obj [("v", .int)])), ("arg", some (.obj [("i", .u32)])),
+    ("ret", some (.obj [("i", .u32)])), ("var", some (.obj [("name", .str)])),
     ("env", some (.obj [("v", .ref "EnvVar")])),
-    ("load", some (.obj [("place", .ref "Place"), ("offset", .ref "Term"), ("size", .nat), ("ty", .ref "Ty")])),
+    ("load", some (.obj [("place", .ref "Place"), ("offset", .ref "Term"), ("size", .u32), ("ty", .ref "Ty")])),
     ("len", some (.obj [("place", .ref "Place")])),
     ("ghost", some (.obj [("name", .str), ("keys", .arr (.ref "Term"))])),
     ("old", some (.obj [("e", .ref "Term")])),
     ("un", some (.obj [("op", .ref "UnOp"), ("e", .ref "Term")])),
     ("bin", some (.obj [("op", .ref "BinOp"), ("a", .ref "Term"), ("b", .ref "Term")])),
-    ("shl", some (.obj [("e", .ref "Term"), ("k", .nat)])), ("shr", some (.obj [("e", .ref "Term"), ("k", .nat)])),
+    ("shl", some (.obj [("e", .ref "Term"), ("k", .u32)])), ("shr", some (.obj [("e", .ref "Term"), ("k", .u32)])),
     ("ite", some (.obj [("c", .ref "Term"), ("a", .ref "Term"), ("b", .ref "Term")])),
     ("all", some (.obj [("x", .str), ("ty", .ref "Ty"), ("body", .ref "Term")])),
     ("ex", some (.obj [("x", .str), ("ty", .ref "Ty"), ("body", .ref "Term")])),
@@ -168,36 +178,36 @@ def specDefs : List (String × Form) := [
   ("Place", .tagged [("slot", some (.obj [("n", .int)])),
     ("offset", some (.obj [("base", .ref "Place"), ("k", .ref "Term")])),
     ("entry", some (.obj [("base", .ref "Place"), ("key", .ref "Term")])),
-    ("elem", some (.obj [("base", .ref "Place"), ("index", .ref "Term"), ("slots", .nat)])),
-    ("packedElem", some (.obj [("base", .ref "Place"), ("index", .ref "Term"), ("perSlot", .nat)]))]),
+    ("elem", some (.obj [("base", .ref "Place"), ("index", .ref "Term"), ("slots", .u32)])),
+    ("packedElem", some (.obj [("base", .ref "Place"), ("index", .ref "Term"), ("perSlot", .u32)]))]),
   ("SpecFn", .obj [("name", .str), ("params", .arr (.pair .str (.ref "Ty"))), ("ret", .ref "Ty"),
     ("body", .ref "Term"), ("isOpaque", .bool)]),
   ("GhostSet", .pair .str (.pair (.arr (.ref "Term")) (.ref "Term"))),
-  ("FnSpec", .obj [("name", .str), ("selector", .nat), ("params", .arr (.ref "Ty")), ("rets", .arr (.ref "Ty")),
+  ("FnSpec", .obj [("name", .str), ("selector", .u32), ("params", .arr (.ref "Ty")), ("rets", .arr (.ref "Ty")),
     ("payable", .bool), ("requires", .arr (.ref "Term")), ("ensures", .arr (.ref "Term")),
     ("succeedsIf", .arr (.ref "Term")), ("ghostSets", .arr (.ref "GhostSet"))]),
   ("CtorSpec", .obj [("params", .arr (.ref "Ty")), ("requires", .arr (.ref "Term")), ("ensures", .arr (.ref "Term"))]),
   ("ContractSpec", .obj [("name", .str), ("fns", .arr (.ref "SpecFn")), ("invariants", .arr (.ref "Term")),
     ("ghosts", .arr .str), ("specs", .arr (.ref "FnSpec")), ("ctor", .opt (.ref "CtorSpec"))]),
-  ("Bundle", .obj [("spec", .ref "ContractSpec"), ("fuel", .nat)])]
+  ("Bundle", .obj [("spec", .ref "ContractSpec"), ("fuel", .u32)])]
 
 /-- The definitions every form may name. -/
 def defs : List (String × Form) := specDefs
 
 /-- `spec::FnFacts`. -/
-def fnFacts : Form := .obj [("name", .str), ("selector", .nat),
+def fnFacts : Form := .obj [("name", .str), ("selector", .u32),
   ("slots", .obj [("flat", .arr .int), ("nested", .arr .int)]), ("succeeds_if_nonpayable", .bool),
   ("env", .arr (.ref "EnvVar")), ("unclassified", .arr .str)]
 
 /-- `spec::FnGhostSets`: a function's name, its selector and its ghost assignments, Lean's
 `String × Nat × List (String × List Term × Term)`, written `[name, [selector, sets]]`. -/
-def fnGhostSets : Form := .pair .str (.pair .nat (.arr (.ref "GhostSet")))
+def fnGhostSets : Form := .pair .str (.pair .u32 (.arr (.ref "GhostSet")))
 
 /-- `spec::ContractExport`. -/
 def contractExport : Form := .obj [("name", .str), ("bundle", .ref "Bundle"), ("facts", .arr fnFacts),
   ("ctor_refused", .opt .str), ("ghost_refused", .arr (.pair .str .str)), ("ghost_sets", .arr fnGhostSets),
   ("ctor_ghost_sets", .arr (.ref "GhostSet")), ("ctor_ghost_sets_declared", .bool),
-  ("ctor_export", .opt (.obj [("fns", .arr (.ref "SpecFn")), ("fuel", .nat), ("params", .arr (.ref "Ty")),
+  ("ctor_export", .opt (.obj [("fns", .arr (.ref "SpecFn")), ("fuel", .u32), ("params", .arr (.ref "Ty")),
     ("requires", .arr (.ref "Term")), ("ensures", .arr (.ref "Term")), ("succeeds_if", .arr (.ref "Term"))]))]
 
 /-- The `spec_export` document's body (`spec::SpecExport`). -/

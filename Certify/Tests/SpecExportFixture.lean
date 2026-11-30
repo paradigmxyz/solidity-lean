@@ -83,6 +83,20 @@ def expect (what text needle : String) : IO Unit := do
   expect "a string selector" (← withContract fun c =>
     c.setObjVal! "ghost_sets" (Json.arr #[Json.arr #["Entry.echo", Json.arr #["2404511224", Json.arr #[]]]]))
     "expected a natural number"
+  -- Each integer has the width spec.rs gives it: a selector past u32 (with the ghost transition that
+  -- names it cleared) and a type's width past u16 are refused, the largest u32 selector is read.
+  let setSel (n : Nat) (c : Json) : Json :=
+    let b := c.getObjValD "bundle"
+    let sp := b.getObjValD "spec"
+    let sel (f : Json) := f.setObjVal! "selector" (toJson n)
+    let specs := ((sp.getObjValD "specs").getArr?.toOption.getD #[]).map sel
+    let facts := ((c.getObjValD "facts").getArr?.toOption.getD #[]).map sel
+    ((c.setObjVal! "bundle" (b.setObjVal! "spec" (sp.setObjVal! "specs" (Json.arr specs)))).setObjVal! "facts"
+      (Json.arr facts)).setObjVal! "ghost_sets" (Json.arr #[])
+  expect "a selector past u32" (← withContract (setSel (2 ^ 32))) "4294967296 does not fit in u32"
+  expect "the largest u32 selector" (← withContract (setSel (2 ^ 32 - 1))) "ok Entry"
+  expect "a width past u16" ((← IO.FS.readFile fixture).replace "\"bits\": 256" "\"bits\": 65536")
+    "65536 does not fit in u16"
   -- A key twice is refused before the text is parsed.
   expect "ghost_sets twice" (((← IO.FS.readFile fixture).replace "\"ghost_sets\": [" "\"ghost_sets\": [], \"ghost_sets\": ["))
     "duplicate key \"ghost_sets\""

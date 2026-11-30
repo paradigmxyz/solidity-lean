@@ -23,10 +23,14 @@ open Lean Elab Command
 namespace SpecJson
 
 /-- A `u8`, `u16` or `u32` of the spec language (a width, an index, a size, a shift, a selector, the
-fuel): a JSON number, never a string. -/
+fuel): a JSON number, never a string, that fits in a `u32`. The decoders below share this reader, so
+each field's own width is its form's (`Schema.Form.specDefs`, after `spec.rs`), which a document is
+checked against before it is decoded; this bound keeps a value no field allows out of every term. -/
 def natOfJson? (j : Json) : Except String Nat :=
   match j with
-  | .num _ => j.getNat?
+  | .num _ => do
+    let n ← j.getNat?
+    if n < 2 ^ 32 then pure n else .error s!"{n} does not fit in u32"
   | j => .error s!"expected a natural number, got {(j.compress.take 80).toString}"
 
 /-- An `Int` of the schema (a literal's `v`): a canonical decimal string, never a JSON number (it can

@@ -78,7 +78,14 @@ open Certify Certify.Schema Lean
     | b => b
   IO.FS.createDirAll ".lake"
   let cases := [("no negative", (j.setObjVal! "body" body).compress, "missing field \"negative\""),
-    ("tier twice", text.replace "\"tier\": " "\"tier\": \"compiled\", \"tier\": ", "duplicate key \"tier\"")]
+    ("tier twice", text.replace "\"tier\": " "\"tier\": \"compiled\", \"tier\": ", "duplicate key \"tier\""),
+    -- Each integer has the width request.rs gives it.
+    ("heartbeats past u64", text.replace "\"heartbeats\": 2000000" "\"heartbeats\": 18446744073709551616",
+      "18446744073709551616 does not fit in u64"),
+    ("a constructor width past u16", text.replace "\"constructor_widths\": []" "\"constructor_widths\": [65536]",
+      "65536 does not fit in u16"),
+    ("a route selector past u32", text.replace "\"selector\": 2404511224\n" "\"selector\": 4294967296\n",
+      "4294967296 does not fit in u32")]
   for (what, doc, needle) in cases do
     IO.FS.writeFile ".lake/certify-request-refused.json" doc
     let r ← (readRequest ".lake/certify-request-refused.json" >>= fun _ => pure "read").toBaseIO
