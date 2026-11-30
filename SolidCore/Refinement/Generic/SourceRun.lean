@@ -40,10 +40,11 @@ def envOf (core : Contract) : EraseEnv :=
 
 /-! ## The shape of the parameters -/
 
-/-- A parameter type of the fragment: a word, a signed word or a `bytes32`. -/
+/-- A parameter type of the fragment: a word, a signed word, a `bytes32`, a calldata struct of one
+word, or a `bytesN` below 32 bytes. -/
 abbrev ParamTy (ty : Source.Ty) : Prop :=
   ty = .uint256 ∨ ty = .address ∨ ty = .bool ∨ ty = .int256 ∨ ty = .fixedBytes 32 ∨
-    ty = .tuple [.uint256]
+    ty = .tuple [.uint256] ∨ ∃ n, 0 < n ∧ n < 32 ∧ ty = .fixedBytes n
 
 /-- An ABI cleanup of a parameter of the fragment. -/
 abbrev ParamCleanup (c : AbiCleanup) : Prop :=
@@ -59,7 +60,8 @@ theorem paramWidth_spec {p : BindingDecl} {c : AbiCleanup} {w : Nat} (h : paramW
         (p.ty = .int256 ∧ c = .int 256 ∧ w = 2 ^ 256 - 1) ∨
         (p.ty = .fixedBytes 32 ∧ c = .none ∧ w = 2 ^ 256 - 1) ∨
         (p.ty = .tuple [.uint256] ∧ c = .tuple [.uint 256] ∧ w = 2 ^ 256 - 1))) ∨
-      (p.ty = .int256 ∧ ∃ b, c = .int b ∧ 0 < b ∧ b < 256 ∧ w = wordSize + b)) := by
+      (p.ty = .int256 ∧ ∃ b, c = .int b ∧ 0 < b ∧ b < 256 ∧ w = wordSize + b) ∨
+      (∃ n, 0 < n ∧ n < 32 ∧ p.ty = .fixedBytes n ∧ c = .none ∧ w = 2 * wordSize + n)) := by
   unfold paramWidthT at h
   split at h
   · simp at h
@@ -97,12 +99,18 @@ theorem paramWidth_spec {p : BindingDecl} {c : AbiCleanup} {w : Nat} (h : paramW
     · rename_i hb
       simp only [Option.some.injEq] at h
       subst h
-      exact ⟨hs', .inr ⟨by assumption, _, rfl, hb.1, hb.2, rfl⟩⟩
+      exact ⟨hs', .inr (.inl ⟨by assumption, _, rfl, hb.1, hb.2, rfl⟩)⟩
     · simp at h
   · rename_i ht
     simp only [Option.some.injEq] at h
     subst h
     exact ⟨hs', .inl ⟨by decide, .inr (.inr (.inr (.inr (.inr (.inl ⟨ht, rfl, rfl⟩)))))⟩⟩
+  · split at h
+    · rename_i hn
+      simp only [Option.some.injEq] at h
+      subst h
+      exact ⟨hs', .inr (.inr ⟨_, hn.1, hn.2, by assumption, rfl, rfl⟩)⟩
+    · simp at h
   · rename_i ht
     simp only [Option.some.injEq] at h
     subst h
@@ -111,9 +119,10 @@ theorem paramWidth_spec {p : BindingDecl} {c : AbiCleanup} {w : Nat} (h : paramW
 
 theorem paramWidth_ty {p : BindingDecl} {c : AbiCleanup} {w : Nat} (h : paramWidthT p c = some w) :
     ParamTy p.ty := by
-  rcases (paramWidth_spec h).2 with ⟨-, hk⟩ | ⟨ht, -⟩
-  swap
+  rcases (paramWidth_spec h).2 with ⟨-, hk⟩ | ⟨ht, -⟩ | ⟨n, hn0, hn, ht, -⟩
+  rotate_left
   · exact .inr (.inr (.inr (.inl ht)))
+  · exact .inr (.inr (.inr (.inr (.inr (.inr ⟨n, hn0, hn, ht⟩)))))
   rcases hk with ⟨ht, -⟩ | ⟨ht, -⟩ | ⟨ht, -⟩ | ⟨ht, -⟩ | ⟨ht, -⟩ | ⟨ht, -⟩ | ⟨ht, -⟩
   · exact .inl ht
   · exact .inl ht
@@ -121,13 +130,14 @@ theorem paramWidth_ty {p : BindingDecl} {c : AbiCleanup} {w : Nat} (h : paramWid
   · exact .inr (.inr (.inl ht))
   · exact .inr (.inr (.inr (.inl ht)))
   · exact .inr (.inr (.inr (.inr (.inl ht))))
-  · exact .inr (.inr (.inr (.inr (.inr ht))))
+  · exact .inr (.inr (.inr (.inr (.inr (.inl ht)))))
 
 theorem paramWidth_cleanup {p : BindingDecl} {c : AbiCleanup} {w : Nat} (h : paramWidthT p c = some w) :
     ParamCleanup c := by
-  rcases (paramWidth_spec h).2 with ⟨hw, hk⟩ | ⟨-, b, hc, hb0, hb, -⟩
-  swap
+  rcases (paramWidth_spec h).2 with ⟨hw, hk⟩ | ⟨-, b, hc, hb0, hb, -⟩ | ⟨-, -, -, -, hc, -⟩
+  rotate_left
   · exact .inr (.inr (.inr (.inr (.inl ⟨b, hc, hb0, hb⟩))))
+  · exact .inl hc
   rcases hk with ⟨-, b, hc, hb0, hb, -⟩ | ⟨-, hc⟩ | ⟨-, hc, -⟩ | ⟨-, hc, -⟩ |
       ⟨-, hc, -⟩ | ⟨-, hc, -⟩ | ⟨-, hc, -⟩
   · exact .inr (.inl ⟨b, hc, hb0, hb⟩)
@@ -142,7 +152,7 @@ theorem widthsOf_spec : ∀ {ps : List BindingDecl} {cs : List AbiCleanup} {ws :
     widthsOfT ps cs = some ws →
       cs.length = ps.length ∧ ws.length = ps.length ∧
       (∀ p ∈ ps, ParamTy p.ty ∧ p.isStorageRef = false) ∧
-      (∀ c ∈ cs, ParamCleanup c) ∧ (∀ w ∈ ws, w < wordSize + 256)
+      (∀ c ∈ cs, ParamCleanup c) ∧ (∀ w ∈ ws, w < 2 * wordSize + 32)
   | [], [], ws, h => by
     simp only [widthsOfT, Option.some.injEq] at h
     subst h
@@ -152,8 +162,9 @@ theorem widthsOf_spec : ∀ {ps : List BindingDecl} {cs : List AbiCleanup} {ws :
     obtain ⟨w, hw, ws', hws', rfl⟩ := h
     obtain ⟨h1, h2, h3, h4, h5⟩ := widthsOf_spec hws'
     obtain ⟨hs, hk⟩ := paramWidth_spec hw
-    have hwl : w < wordSize + 256 := by
-      rcases hk with ⟨hw', -⟩ | ⟨-, b, -, -, hb, rfl⟩ <;> omega
+    have hwl : w < 2 * wordSize + 32 := by
+      have : (256 : Nat) ≤ wordSize := by decide
+      rcases hk with ⟨hw', -⟩ | ⟨-, b, -, -, hb, rfl⟩ | ⟨n, -, hn, -, -, rfl⟩ <;> omega
     refine ⟨by simp [h1], by simp [h2], ?_, ?_, ?_⟩
     · intro q hq
       rcases List.mem_cons.mp hq with rfl | hq
@@ -190,10 +201,14 @@ def tyValsRaw : List Source.Ty → List Nat → List Value
   | ty :: tys, a :: as => rawVal ty a :: tyValsRaw tys as
   | _, _ => []
 
-/-- The value a call's parameter binds as its word does: the word, or for a calldata struct of one
-word, its lazily checked tuple (which no word coerces to). -/
+/-- The value a call's parameter binds as its word does: the word, for a calldata struct of one
+word its lazily checked tuple (which no word coerces to), and for a `bytesN` below 32 bytes the
+word of its value, its top `n` bytes. -/
 def argVal (ty : Source.Ty) (a : Nat) : Value :=
-  if tagOf ty = .tup1 then Tag.tup1.val a else .word a
+  match tagOf ty with
+  | .tup1 => Tag.tup1.val a
+  | .bytesN n => .word (a / 2 ^ (8 * (32 - n)))
+  | _ => .word a
 
 /-- The values the parameters bind as their words do. -/
 def argVals : List Source.Ty → List Nat → List Value
@@ -271,6 +286,7 @@ below `2 ^ 160` and a `bool` word at most 1. -/
 def decodeClean : Source.Ty → Nat → Bool
   | .address, a => decide (a < 2 ^ 160)
   | .bool, a => decide (a ≤ 1)
+  | .fixedBytes n, a => if 0 < n ∧ n < 32 then decide (a % 2 ^ (8 * (32 - n)) = 0) else true
   | _, _ => true
 
 /-- Whether SolidCore's decoder accepts every argument word for its parameter's type. -/
@@ -295,10 +311,14 @@ a bound below `wordSize`, and its own sign extension from `w - wordSize` bits ot
 def argOk (w a : Nat) : Bool :=
   if w < 2 ^ 256 then decide (a ≤ w)
   else if 0 < w - 2 ^ 256 ∧ w - 2 ^ 256 < 256 then decide (sextNat (w - 2 ^ 256) a = a)
+  else if 0 < w - 2 * 2 ^ 256 ∧ w - 2 * 2 ^ 256 < 32 then
+    decide (a % 2 ^ (8 * (32 - (w - 2 * 2 ^ 256))) = 0)
   else true
 
 theorem argOk_eq (w a : Nat) : argOk w a = if w < wordSize then decide (a ≤ w)
     else if 0 < w - wordSize ∧ w - wordSize < 256 then decide (sextNat (w - wordSize) a = a)
+    else if 0 < w - 2 * wordSize ∧ w - 2 * wordSize < 32 then
+      decide (a % 2 ^ (8 * (32 - (w - 2 * wordSize))) = 0)
     else true := rfl
 
 theorem argOk_zero (w : Nat) : argOk w 0 = true := by
@@ -307,7 +327,18 @@ theorem argOk_zero (w : Nat) : argOk w 0 = true := by
   · simp
   · split
     · simp [sextNat, Nat.two_pow_pos]
-    · rfl
+    · split
+      · simp
+      · rfl
+
+theorem argOk_bn (a n : Nat) (hn : 0 < n ∧ n < 32) :
+    argOk (2 * wordSize + n) a = decide (a % 2 ^ (8 * (32 - n)) = 0) := by
+  have h1 : ¬ 2 * wordSize + n < wordSize := by omega
+  have h2 : ¬ (0 < 2 * wordSize + n - wordSize ∧ 2 * wordSize + n - wordSize < 256) := by
+    have : (256 : Nat) ≤ wordSize := by decide
+    omega
+  have h3 : 2 * wordSize + n - 2 * wordSize = n := by omega
+  simp only [argOk_eq, h1, h2, h3, hn, and_self, ↓reduceIte]
 
 theorem argOk_lt {w : Nat} (a : Nat) (h : w < wordSize) : argOk w a = decide (a ≤ w) := by
   simp [argOk_eq, h]
@@ -321,9 +352,16 @@ def argsClean : List Nat → List Nat → Bool
   | w :: ws, a :: as => argOk w a && argsClean ws as
   | _, _ => true
 
+theorem tagOf_bn {n : Nat} (hn0 : 0 < n) (hn : n < 32) : tagOf (.fixedBytes n) = .bytesN n := by
+  unfold tagOf
+  split
+  all_goals first
+    | (rename_i h; cases h <;> first | (exfalso; omega) | (simp [hn]; done))
+    | simp_all
+
 theorem headWords_word {ty : Source.Ty} (h : ParamTy ty) :
     ABI.Ty.abiHeadWords? ty = some 1 := by
-  rcases h with rfl | rfl | rfl | rfl | rfl | rfl <;>
+  rcases h with rfl | rfl | rfl | rfl | rfl | rfl | ⟨n, -, -, rfl⟩ <;>
     simp [ABI.Ty.abiHeadWords?, ABI.Ty.isDynamicAbi, ABI.Ty.staticAbiHeadWords?,
       ABI.Ty.listHasDynamicAbi, ABI.Ty.listStaticAbiHeadWords?]
 
@@ -365,7 +403,7 @@ theorem decodeAux_words (args : List Nat) (hargs : ∀ a ∈ args, a < wordSize)
     have hty : ParamTy ty := hps _ List.mem_cons_self
     have ha := hargs _ (List.getElem_mem hi)
     rw [List.drop_eq_getElem_cons hi]
-    rcases hty with rfl | rfl | rfl | rfl | rfl | rfl
+    rcases hty with rfl | rfl | rfl | rfl | rfl | rfl | ⟨n, hn0, hn, rfl⟩
     · simp only [ABI.decodeArgsAux?, ABI.decodeValueAt?, ABI.Ty.abiDecodeFuel,
         ABI.decodeValueAtWithFuel?, ABI.wordBytes, hr, ABI.abiArgOpt,
         headWords_word (Or.inl rfl), bind, Except.bind, pure, Except.pure, ih, List.map_cons,
@@ -422,11 +460,29 @@ theorem decodeAux_words (args : List Nat) (hargs : ∀ a ∈ args, a < wordSize)
     · have hd : ABI.decodeValueAt? lazy (Dirty.argBytes args) idx (.tuple [.uint256]) =
           .ok (.tuple [.word args[idx]]) := decode_tuple1 args hargs hi lazy
       simp only [ABI.decodeArgsAux?, hd, ABI.abiArgOpt,
-        headWords_word (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr rfl))))), bind, Except.bind, pure,
+        headWords_word (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl rfl)))))), bind, Except.bind, pure,
         Except.pure, ih, List.map_cons, decodeCleanAll, decodeClean, Bool.true_and, tyValsRaw,
         rawVal, tagOf, ↓reduceIte]
       by_cases hc : decodeCleanAll (List.map Prod.snd ps) (List.drop (idx + 1) args) = true <;>
         simp [hc]
+    · have hd : ABI.decodeValueAt? lazy (Dirty.argBytes args) idx (.fixedBytes n) =
+          if (Abi.Word.bytesN n).clean args[idx] then
+            .ok (.fixedBytes n (args[idx] / 2 ^ (8 * (32 - n))))
+          else .error .empty :=
+        Abi.decode_fixedBytes args hargs hi hn0 (by omega) 0 lazy
+      have hc' : (Abi.Word.bytesN n).clean args[idx] = decide (args[idx] % 2 ^ (8 * (32 - n)) = 0) := by
+        by_cases h0 : args[idx] % 2 ^ (8 * (32 - n)) = 0 <;>
+          simp [Abi.Word.clean, hn0, show n ≤ 32 by omega, h0] <;> exact ha
+      have htag := tagOf_bn hn0 hn
+      simp only [ABI.decodeArgsAux?, hd, hc', ABI.abiArgOpt,
+        headWords_word (.inr (.inr (.inr (.inr (.inr (.inr ⟨n, hn0, hn, rfl⟩)))))), bind,
+        Except.bind, pure, Except.pure, ih, List.map_cons, decodeCleanAll, decodeClean, hn0, hn,
+        and_self, ↓reduceIte, tyValsRaw, rawVal, htag, Tag.val, reduceCtorEq]
+      by_cases h1 : args[idx] % 2 ^ (8 * (32 - n)) = 0
+      · simp only [h1, decide_true, Bool.true_and, ↓reduceIte]
+        by_cases hc : decodeCleanAll (List.map Prod.snd ps) (List.drop (idx + 1) args) = true <;>
+          simp [hc]
+      · simp [h1]
 
 theorem accepts_int256 (a : Nat) (ha : a < wordSize) : AbiCleanup.accepts (.int 256) (.int a) = true := by
   have hn : SolidCore.Solidity.Shared.norm a = a := norm_lt ha
@@ -490,8 +546,8 @@ theorem lazyParamValues_vals : ∀ (ps : List BindingDecl) (cs : List AbiCleanup
       (fun b hb => ha b (List.mem_cons_of_mem _ hb))
     have hlt := ha a List.mem_cons_self
     obtain ⟨-, hk⟩ := paramWidth_spec hw1
-    rcases hk with ⟨hm, hk⟩ | ⟨ht, b, rfl, hb0, hb, -⟩
-    swap
+    rcases hk with ⟨hm, hk⟩ | ⟨ht, b, rfl, hb0, hb, -⟩ | ⟨n, hn0, hn, ht, rfl, -⟩
+    rotate_left
     · have hbb : 0 < b ∧ b < 256 := ⟨hb0, hb⟩
       simp only [List.map_cons, tyVals, tyValsRaw, rawVal, ht, tagOf, Tag.val, reduceCtorEq, ↓reduceIte, AbiCleanups.lazyParamValues, ih,
         AbiCleanup.lazyParamValue, cleanupsClean, cleanArg, hbb, and_self, ↓reduceIte, bind,
@@ -499,6 +555,10 @@ theorem lazyParamValues_vals : ∀ (ps : List BindingDecl) (cs : List AbiCleanup
       by_cases h : sextNat b a = a
       · by_cases hc : cleanupsClean cs args = true <;> simp [h, hc]
       · simp [h]
+    · have htag := tagOf_bn hn0 hn
+      by_cases hc : cleanupsClean cs args = true <;>
+        simp [List.map_cons, tyVals, tyValsRaw, rawVal, ht, htag, Tag.val, AbiCleanups.lazyParamValues,
+          ih, AbiCleanup.lazyParamValue, cleanupsClean, cleanArg, hc, bind, Option.bind]
     rcases hk with ⟨ht, b, rfl, hb0, hb, -⟩ | ⟨ht, rfl⟩ | ⟨ht, rfl, -⟩ | ⟨ht, rfl, -⟩ |
         ⟨ht, rfl, -⟩ | ⟨ht, rfl, -⟩ | ⟨ht, rfl, -⟩
     · by_cases h : a < 2 ^ b
@@ -548,9 +608,10 @@ theorem argsClean_widths : ∀ {ps : List BindingDecl} {cs : List AbiCleanup} {w
     obtain ⟨-, hk⟩ := paramWidth_spec hw
     simp only [argsClean_cons, ih, List.map_cons, decodeCleanAll, cleanupsClean]
     have key : argOk w a = (decodeClean p.ty a && cleanArg c a) := by
-      rcases hk with ⟨hwlt, hk⟩ | ⟨ht, b, rfl, hb0, hb, rfl⟩
-      swap
+      rcases hk with ⟨hwlt, hk⟩ | ⟨ht, b, rfl, hb0, hb, rfl⟩ | ⟨n, hn0, hn, ht, rfl, rfl⟩
+      rotate_left
       · simp [argOk_sext a b ⟨hb0, hb⟩, ht, decodeClean, cleanArg, hb0, hb]
+      · simp [argOk_bn a n ⟨hn0, hn⟩, ht, decodeClean, cleanArg, hn0, hn]
       rw [argOk_lt a hwlt]
       rcases hk with ⟨ht, b, rfl, hb0, -, rfl⟩ | ⟨ht, rfl⟩ | ⟨ht, rfl, rfl⟩ | ⟨ht, rfl, rfl⟩ |
           ⟨ht, rfl, rfl⟩ | ⟨ht, rfl, rfl⟩ | ⟨ht, rfl, rfl⟩
@@ -662,7 +723,9 @@ theorem bindArgs_words (ρ : Val) (hρ : ∀ a ∈ ρ.args, a < wordSize) :
 
 theorem coerce_param_clean {ty : Source.Ty} (h : ParamTy ty) {v : Nat} (hv : decodeClean ty v = true)
     (hlt : v < wordSize) : ty.coerceValue? (argVal ty v) = some ((tagOf ty).val v) := by
-  rcases h with rfl | rfl | rfl | rfl | rfl | rfl
+  rcases h with rfl | rfl | rfl | rfl | rfl | rfl | ⟨n, hn0, hn, rfl⟩
+  rotate_right
+  · simp [argVal, tagOf_bn hn0 hn, Tag.val, Source.Ty.coerceValue?]
   · rfl
   · rfl
   · simp only [decodeClean, decide_eq_true_eq] at hv
@@ -675,7 +738,12 @@ theorem coerce_param_clean {ty : Source.Ty} (h : ParamTy ty) {v : Nat} (hv : dec
 /-- SolidCore coerces a parameter's decoded value as it coerces its word. -/
 theorem coerce_tyVal {ty : Source.Ty} (h : ParamTy ty) {v : Nat} (hlt : v < wordSize) :
     ty.coerceValue? ((tagOf ty).val v) = ty.coerceValue? (argVal ty v) := by
-  rcases h with rfl | rfl | rfl | rfl | rfl | rfl
+  rcases h with rfl | rfl | rfl | rfl | rfl | rfl | ⟨n, hn0, hn, rfl⟩
+  rotate_right
+  · have hq : v / 2 ^ (8 * (32 - n)) < wordSize := lt_of_le_of_lt (Nat.div_le_self _ _) hlt
+    simp [argVal, tagOf_bn hn0 hn, Tag.val, Source.Ty.coerceValue?, normWord,
+      SolidCore.Solidity.Shared.norm, Nat.mod_eq_of_lt hq,
+      show SolidCore.Solidity.Shared.wordModulus = wordSize from rfl]
   · rfl
   · rfl
   · rfl
@@ -749,9 +817,12 @@ theorem bindArgs_clean (ρ : Val) (hρ : ∀ a ∈ ρ.args, a < wordSize) (T : T
     obtain ⟨hs, hk⟩ := paramWidth_spec hw1
     have hty : ParamTy p.ty := paramWidth_ty hw1
     have hdc : decodeClean p.ty ρ.args[i] = true := by
-      rcases hk with ⟨hwlt, hk⟩ | ⟨ht, -⟩
-      swap
+      rcases hk with ⟨hwlt, hk⟩ | ⟨ht, -⟩ | ⟨n, hn0, hn, ht, -, rfl⟩
+      rotate_left
       · simp [ht, decodeClean]
+      · have hcl1 := hcl.1
+        rw [argOk_bn _ n ⟨hn0, hn⟩] at hcl1
+        simpa [ht, decodeClean, hn0, hn] using hcl1
       have hcl1 := hcl.1
       rw [argOk_lt _ hwlt, decide_eq_true_eq] at hcl1
       rcases hk with ⟨ht, -⟩ | ⟨ht, -⟩ | ⟨ht, -, rfl⟩ | ⟨ht, -, rfl⟩ | ⟨ht, -⟩ | ⟨ht, -⟩ | ⟨ht, -⟩
@@ -1302,13 +1373,22 @@ theorem paramGuards_eval (ρ : Val) (t : Tree) (hρ : ∀ a ∈ ρ.args, a < wor
             fun h' => h ((eval_sextGuard ρ hb _).mp h')
           simp [h, h0]
       · rename_i hb
-        have hok : argOk w ((WExpr.arg i).eval ρ) = true := by
-          have := WExpr.eval_lt ρ (.arg i)
-          rw [argOk_eq]
-          split
-          · simp; omega
-          · simp [hb]
-        simp [ih, hok]
+        split
+        · rename_i hn
+          simp only [Tree.eval, ih, argOk_eq, show ¬ w < wordSize by omega, ↓reduceIte, hb, hn, and_self]
+          by_cases h : (WExpr.arg i).eval ρ % 2 ^ (8 * (32 - (w - 2 * wordSize))) = 0
+          · simp [h, (eval_bnGuard ρ hn (.arg i)).mpr h]
+          · have h0 : ¬ (bnGuard (w - 2 * wordSize) (.arg i)).eval ρ = 0 :=
+              fun h' => h ((eval_bnGuard ρ hn _).mp h')
+            simp [h, h0]
+        · rename_i hn
+          have hok : argOk w ((WExpr.arg i).eval ρ) = true := by
+            have := WExpr.eval_lt ρ (.arg i)
+            rw [argOk_eq]
+            split
+            · simp; omega
+            · simp [hb, hn]
+          simp [ih, hok]
 
 /-- Past the argument checks, the facts they leave hold. -/
 theorem argFacts_hold (ρ : Val) (hρ : ∀ a ∈ ρ.args, a < wordSize) :

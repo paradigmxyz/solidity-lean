@@ -573,6 +573,33 @@ theorem eval_sextGuard (ρ : Val) {b : Nat} (hb : 0 < b ∧ b < 256) (x : WExpr)
   rw [show wordSize = 2 ^ 256 from rfl, Nat.mod_eq_of_lt (Nat.xor_lt_two_pow ha hs), ]
   exact ⟨fun h => (xor_zero h).symm, fun h => by rw [h, Nat.xor_self]⟩
 
+/-- Nonzero exactly when a `bytesN` argument word, `0 < n < 32`, has a nonzero byte below its
+`n` bytes: the word shifted left by those `n` bytes. Solar checks a `bytesN` parameter so. -/
+def bnGuard (n : Nat) (x : WExpr) : WExpr := .bin .shl (.lit (8 * n)) x
+
+/-- A word shifted left by `k` bits is zero exactly when its low `256 - k` bits are. -/
+theorem shl_mod_eq_zero {k : Nat} (x : Nat) (hk : k ≤ 256) :
+    x * 2 ^ k % wordSize = 0 ↔ x % 2 ^ (256 - k) = 0 := by
+  have h : wordSize = 2 ^ (256 - k) * 2 ^ k := by
+    rw [← Nat.pow_add, Nat.sub_add_cancel hk]
+  rw [h, Nat.mul_mod_mul_right]
+  constructor
+  · intro h0
+    rcases Nat.mul_eq_zero.mp h0 with h1 | h1
+    · exact h1
+    · exact absurd h1 (Nat.pos_iff_ne_zero.mp (Nat.two_pow_pos k))
+  · intro h0
+    rw [h0, Nat.zero_mul]
+
+theorem eval_bnGuard (ρ : Val) {n : Nat} (hn : 0 < n ∧ n < 32) (x : WExpr) :
+    (bnGuard n x).eval ρ = 0 ↔ x.eval ρ % 2 ^ (8 * (32 - n)) = 0 := by
+  have h8 : 8 * n % wordSize = 8 * n :=
+    Nat.mod_eq_of_lt (Nat.lt_of_lt_of_le (show 8 * n < 256 by omega) (by decide))
+  have hx := x.eval_lt ρ
+  simp only [bnGuard, WExpr.eval, BinOp.eval, h8, show 8 * n < 256 by omega, ↓reduceIte, Nat.mod_mod]
+  rw [shl_mod_eq_zero _ (by omega),
+    show 256 - 8 * n = 8 * (32 - n) by omega]
+
 
 theorem sextNat_eq_iff {b w : Nat} (hb : 0 < b ∧ b < 256) (hw : w < wordSize) :
     sextNat b w = w ↔ (w < 2 ^ (b - 1) ∨ wordSize - 2 ^ (b - 1) ≤ w) := by

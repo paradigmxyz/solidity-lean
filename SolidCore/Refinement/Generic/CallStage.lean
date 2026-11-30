@@ -46,13 +46,22 @@ theorem paramGuardsC_eval (ρ : Val) (A : Callee) (T : CTree) (hρ : ∀ a ∈ �
             fun h' => h ((eval_sextGuard ρ hb _).mp h')
           simp [h, h0, Tree.eval]
       · rename_i hb
-        have hok : argOk w ((WExpr.arg i).eval ρ) = true := by
-          have := WExpr.eval_lt ρ (.arg i)
-          rw [argOk_eq]
-          split
-          · simp; omega
-          · simp [hb]
-        simp [ih, hok]
+        split
+        · rename_i hn
+          simp only [CTree.eval, ih, argOk_eq, show ¬ w < wordSize by omega, ↓reduceIte, hb, hn, and_self]
+          by_cases h : (WExpr.arg i).eval ρ % 2 ^ (8 * (32 - (w - 2 * wordSize))) = 0
+          · simp [h, (eval_bnGuard ρ hn (.arg i)).mpr h]
+          · have h0 : ¬ (bnGuard (w - 2 * wordSize) (.arg i)).eval ρ = 0 :=
+              fun h' => h ((eval_bnGuard ρ hn _).mp h')
+            simp [h, h0, Tree.eval]
+        · rename_i hn
+          have hok : argOk w ((WExpr.arg i).eval ρ) = true := by
+            have := WExpr.eval_lt ρ (.arg i)
+            rw [argOk_eq]
+            split
+            · simp; omega
+            · simp [hb, hn]
+          simp [ih, hok]
 
 theorem paramGuardsC_reach (ρ : Val) (T : CTree) (hρ : ∀ a ∈ ρ.args, a < wordSize) :
     ∀ (ws : List Nat) (i : Nat),
@@ -76,13 +85,22 @@ theorem paramGuardsC_reach (ρ : Val) (T : CTree) (hρ : ∀ a ∈ ρ.args, a < 
             fun h' => h ((eval_sextGuard ρ hb _).mp h')
           simp [h, h0]
       · rename_i hb
-        have hok : argOk w ((WExpr.arg i).eval ρ) = true := by
-          have := WExpr.eval_lt ρ (.arg i)
-          rw [argOk_eq]
-          split
-          · simp; omega
-          · simp [hb]
-        simp [ih, hok]
+        split
+        · rename_i hn
+          simp only [CTree.reach, ih, argOk_eq, show ¬ w < wordSize by omega, ↓reduceIte, hb, hn, and_self]
+          by_cases h : (WExpr.arg i).eval ρ % 2 ^ (8 * (32 - (w - 2 * wordSize))) = 0
+          · simp [h, (eval_bnGuard ρ hn (.arg i)).mpr h]
+          · have h0 : ¬ (bnGuard (w - 2 * wordSize) (.arg i)).eval ρ = 0 :=
+              fun h' => h ((eval_bnGuard ρ hn _).mp h')
+            simp [h, h0]
+        · rename_i hn
+          have hok : argOk w ((WExpr.arg i).eval ρ) = true := by
+            have := WExpr.eval_lt ρ (.arg i)
+            rw [argOk_eq]
+            split
+            · simp; omega
+            · simp [hb, hn]
+          simp [ih, hok]
 
 /-! ## The check -/
 
@@ -194,14 +212,16 @@ theorem targetsArg_paramGuardsC (j : Nat) (T : CTree) : ∀ (ws : List Nat) (i :
   | [], _ => rfl
   | w :: ws, i => by
     simp only [paramGuardsC]
-    split <;> (try split) <;> simp [CTree.targetsArg, targetsArg_paramGuardsC j T ws (i + 1)]
+    split <;> (try split) <;> (try split) <;>
+      simp [CTree.targetsArg, targetsArg_paramGuardsC j T ws (i + 1)]
 
 theorem callFree_paramGuardsC (T : CTree) : ∀ (ws : List Nat) (i : Nat),
     (paramGuardsC ws i T).callFree = T.callFree
   | [], _ => rfl
   | w :: ws, i => by
     simp only [paramGuardsC]
-    split <;> (try split) <;> simp [CTree.callFree, callFree_paramGuardsC T ws (i + 1)]
+    split <;> (try split) <;> (try split) <;>
+      simp [CTree.callFree, callFree_paramGuardsC T ws (i + 1)]
 
 theorem CallFacts.extend {sel n : Nat} {args : List Nat} {st : Nat → Nat} {c : Nat} {call : Call}
     (hn : args.length = n) (h : CallFacts sel n ⟨args, st, solHash, c⟩ call) (extra : List Nat) :

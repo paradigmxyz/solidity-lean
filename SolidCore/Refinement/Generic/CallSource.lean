@@ -99,6 +99,9 @@ def paramGuardsC : List Nat → Nat → CTree → CTree
     else if 0 < m - wordSize ∧ m - wordSize < 256 then
       .ite (sextGuard (m - wordSize) (.arg i)) (.tree (.halt false [] [] []))
         (paramGuardsC ms (i + 1) t)
+    else if 0 < m - 2 * wordSize ∧ m - 2 * wordSize < 32 then
+      .ite (bnGuard (m - 2 * wordSize) (.arg i)) (.tree (.halt false [] [] []))
+        (paramGuardsC ms (i + 1) t)
     else paramGuardsC ms (i + 1) t
 
 /-- **The call tree of an external call of `fn`**: the plain tree of a call-free function, or the

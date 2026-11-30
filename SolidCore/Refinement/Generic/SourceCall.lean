@@ -55,6 +55,7 @@ def paramWidthT (p : BindingDecl) (c : AbiCleanup) : Option Nat :=
     | .int256, .int 256 => some (2 ^ 256 - 1)
     | .int256, .int b => if 0 < b ∧ b < 256 then some (wordSize + b) else none
     | .fixedBytes 32, .none => some (2 ^ 256 - 1)
+    | .fixedBytes n, .none => if 0 < n ∧ n < 32 then some (2 * wordSize + n) else none
     | .tuple [.uint256], .tuple [.uint 256] => some (2 ^ 256 - 1)
     | _, _ => none
 
@@ -63,6 +64,7 @@ def paramWidthT (p : BindingDecl) (c : AbiCleanup) : Option Nat :=
 def tagOf : Ty → Tag
   | .int256 => .int
   | .fixedBytes 32 => .bytes32
+  | .fixedBytes n => if 0 < n ∧ n < 32 then .bytesN n else .word
   | .tuple [.uint256] => .tup1
   | _ => .word
 
@@ -121,6 +123,8 @@ def paramGuards : List Nat → Nat → Tree → Tree
       .ite (.bin .gt (.arg i) (.lit m)) (.halt false [] [] []) (paramGuards ms (i + 1) t)
     else if 0 < m - wordSize ∧ m - wordSize < 256 then
       .ite (sextGuard (m - wordSize) (.arg i)) (.halt false [] [] []) (paramGuards ms (i + 1) t)
+    else if 0 < m - 2 * wordSize ∧ m - 2 * wordSize < 32 then
+      .ite (bnGuard (m - 2 * wordSize) (.arg i)) (.halt false [] [] []) (paramGuards ms (i + 1) t)
     else paramGuards ms (i + 1) t
 
 /-- What the argument checks from parameter `i` on leave known: each word of a parameter of
