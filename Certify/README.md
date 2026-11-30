@@ -10,7 +10,9 @@ request. The kernel checks everything; nothing a part computes is trusted.
 
 1. The driver compiles the source, exports its documents and writes a `certify_request` naming
    each document with its SHA-256 (`Certify/Schema`). Lean checks every digest before it reads a
-   document, and rejects unknown fields and newer minor versions.
+   document, and reads exactly schema version 2.1 (solar's `crates/certify-schema`): a document
+   with a key twice in an object, an unknown or a missing field (every field is required) or
+   another version is refused.
 2. The driver writes the run's modules, each `#certify <part> "<request>"`, and builds them with
    lake. Each part writes `<module>.report.json`: every theorem with its status (`checked`,
    `failed`, `refused`, `refuted`), axioms, statement and, on failure, its class and position.
@@ -24,9 +26,11 @@ request. The kernel checks everything; nothing a part computes is trusted.
 | Path | What it holds |
 |---|---|
 | `WP/` | Weakest preconditions over SolarTV's deterministic layers (`Wp`), WP refinement up to `Agree` (`Refines`, equivalent to `Certified`: `refines_iff_certified`), `Refines.spec` (a source property carried to every refining program), `mir_to_evmir_refines`, and the gas-indexed judgment (`Gas.Costs`, `Gas.threshold`, `Gas.loop`). |
-| `Schema/` | The interchange: envelope, versions, strict field reading, `certify_request`, `lean_report`, `replay_receipt`, and SHA-256. |
+| `Schema/` | The interchange: envelope, versions, strict field reading, duplicate keys (`Duplicate.lean`), the forms of the documents read through JSON (`Form.lean`: `certify_request`, `spec_export`), `certify_request`, `lean_report`, `replay_receipt`, the schema's canonical text, and SHA-256. |
 | `Command.lean` | `#certify` and the part runner (`runPart`, `PartM`), with the request's Lean budgets. Parts register themselves with `macro_rules`; a part nobody registered is an error. |
 | `Rules/` | One rule set for the verification conditions about a function's spec: simp sets (`certify_unfold`, `certify_tree`, `certify_spec`, `certify_arith`), Aesop rule sets (`certify`, `certify_leaf`) and the entry tactic `certify_vc`, which picks a generator by the goal's head, closes leaves by explicit priorities, enforces its budget and fails with the unsolved goal. The header of `Rules.lean` explains its design. |
+| `SpecToBytecode/` | The spec-to-bytecode theorem, proved once: from the source stage's kernel checks, a backend given as WP refinement, the loop checker and the gas bound, the erasure table and one tree verification condition per function, it gives the shape a contract's statement asks for (`compiled`, `certified`, `certified_witnessed`, `anyCaller`, `openFunctional`, `compiledK`, `compiledRuntime`, `Ctor.compiledArgs`). |
+| `SpecConnect/` | The spec connection, `#certify spec_connect "<request>"` (`Part.lean`): the request's `spec_export` document read strictly (`SpecExport.lean`; `C_ghostSets` from its `ghost_sets`), the probe of a contract against its exported spec evaluated in the interpreter, its trees stated by kernel checks, each function's spec proved of its tree by `certify_vc`, counterexample search (`Search.lean`) and kernel refutations. A loop or while route also needs the exporter's provenance inputs, which a request does not carry: such a request is refused. |
 | `Audit/` | `replay`, `replay-account`, `check-final`, `axioms`. |
 | `Cli.lean`, `Main.lean` | `lake exe certify`: the command registry. |
 
