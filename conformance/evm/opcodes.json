@@ -1,0 +1,383 @@
+{
+ "about": "The opcodes of the certified runtime bytecode the conformance tier 'certified' is built from: 43 distinct runtimes of the certified corpus (Statement.lean runtimeHex of each CERTIFIED entry) and Entry's 53 bytes (solar-tv/examples/solidity/abi-bytecode/Entry.sol). Regenerate with harvest.py.",
+ "runtimes": [
+  {
+   "sha256_prefix": "048f236f3c69d4b8",
+   "bytes": 95
+  },
+  {
+   "sha256_prefix": "061d6d4ed739c745",
+   "bytes": 42
+  },
+  {
+   "sha256_prefix": "0c4f72ed067daa4c",
+   "bytes": 75
+  },
+  {
+   "sha256_prefix": "0d5f4f05ad1046d8",
+   "bytes": 42
+  },
+  {
+   "sha256_prefix": "12305e2c671c6306",
+   "bytes": 88
+  },
+  {
+   "sha256_prefix": "24d2438e4d77b39b",
+   "bytes": 68
+  },
+  {
+   "sha256_prefix": "2adbc0ada80d1649",
+   "bytes": 62
+  },
+  {
+   "sha256_prefix": "3d6ced91171c76e6",
+   "bytes": 30
+  },
+  {
+   "sha256_prefix": "3e0584397584b828",
+   "bytes": 50
+  },
+  {
+   "sha256_prefix": "4ac6a427e10e54ab",
+   "bytes": 36
+  },
+  {
+   "sha256_prefix": "4e1b622f82898fc9",
+   "bytes": 105
+  },
+  {
+   "sha256_prefix": "4ebf12dcd2d28ab9",
+   "bytes": 51
+  },
+  {
+   "sha256_prefix": "509845d3b18cf635",
+   "bytes": 248
+  },
+  {
+   "sha256_prefix": "50a14c5eb77a3401",
+   "bytes": 46
+  },
+  {
+   "sha256_prefix": "555ff037b981045a",
+   "bytes": 62
+  },
+  {
+   "sha256_prefix": "6339f5f5d01b6446",
+   "bytes": 68
+  },
+  {
+   "sha256_prefix": "677b07ea988db2de",
+   "bytes": 43
+  },
+  {
+   "sha256_prefix": "6822ae3ae80ffd14",
+   "bytes": 34
+  },
+  {
+   "sha256_prefix": "70da83a00e6865c4",
+   "bytes": 59
+  },
+  {
+   "sha256_prefix": "7e4fced8401133d8",
+   "bytes": 113
+  },
+  {
+   "sha256_prefix": "8551df69c843d1b7",
+   "bytes": 67
+  },
+  {
+   "sha256_prefix": "89ea6db126d6ed42",
+   "bytes": 95
+  },
+  {
+   "sha256_prefix": "8a21bc207d9dd8be",
+   "bytes": 107
+  },
+  {
+   "sha256_prefix": "8e232b44be7243ea",
+   "bytes": 117
+  },
+  {
+   "sha256_prefix": "9da7730d63896837",
+   "bytes": 52
+  },
+  {
+   "sha256_prefix": "aa9af719f0a17c8f",
+   "bytes": 89
+  },
+  {
+   "sha256_prefix": "b0c8755e79999914",
+   "bytes": 42
+  },
+  {
+   "sha256_prefix": "b7b42c594ae1ad7f",
+   "bytes": 105
+  },
+  {
+   "sha256_prefix": "b9aaaf38441c3c4a",
+   "bytes": 53
+  },
+  {
+   "sha256_prefix": "be250a1557caec89",
+   "bytes": 75
+  },
+  {
+   "sha256_prefix": "bf7d17a2e085e1b8",
+   "bytes": 91
+  },
+  {
+   "sha256_prefix": "ccbca91fa376083a",
+   "bytes": 77
+  },
+  {
+   "sha256_prefix": "cd14381175c7c3ca",
+   "bytes": 87
+  },
+  {
+   "sha256_prefix": "d277515bc052183f",
+   "bytes": 46
+  },
+  {
+   "sha256_prefix": "d48881ad1e104009",
+   "bytes": 68
+  },
+  {
+   "sha256_prefix": "d9f98d45933bf4da",
+   "bytes": 75
+  },
+  {
+   "sha256_prefix": "daed21b0c790bb2c",
+   "bytes": 83
+  },
+  {
+   "sha256_prefix": "dc084a8a1707847b",
+   "bytes": 31
+  },
+  {
+   "sha256_prefix": "de5ab84c02673267",
+   "bytes": 90
+  },
+  {
+   "sha256_prefix": "e7b0cb12a8e3598d",
+   "bytes": 30
+  },
+  {
+   "sha256_prefix": "f10e25b577ba0d47",
+   "bytes": 120
+  },
+  {
+   "sha256_prefix": "f689833eb749e750",
+   "bytes": 94
+  },
+  {
+   "sha256_prefix": "fef931c350359875",
+   "bytes": 103
+  },
+  {
+   "sha256_prefix": "ff5b2dabd7309b6a",
+   "bytes": 103
+  }
+ ],
+ "opcodes": {
+  "STOP": {
+   "byte": "0x0",
+   "runtimes": 11
+  },
+  "ADD": {
+   "byte": "0x1",
+   "runtimes": 18
+  },
+  "MUL": {
+   "byte": "0x2",
+   "runtimes": 1
+  },
+  "SUB": {
+   "byte": "0x3",
+   "runtimes": 36
+  },
+  "LT": {
+   "byte": "0x10",
+   "runtimes": 26
+  },
+  "GT": {
+   "byte": "0x11",
+   "runtimes": 6
+  },
+  "EQ": {
+   "byte": "0x14",
+   "runtimes": 26
+  },
+  "ISZERO": {
+   "byte": "0x15",
+   "runtimes": 10
+  },
+  "AND": {
+   "byte": "0x16",
+   "runtimes": 2
+  },
+  "OR": {
+   "byte": "0x17",
+   "runtimes": 9
+  },
+  "XOR": {
+   "byte": "0x18",
+   "runtimes": 1
+  },
+  "NOT": {
+   "byte": "0x19",
+   "runtimes": 2
+  },
+  "BYTE": {
+   "byte": "0x1a",
+   "runtimes": 1
+  },
+  "SHL": {
+   "byte": "0x1b",
+   "runtimes": 2
+  },
+  "SHR": {
+   "byte": "0x1c",
+   "runtimes": 44
+  },
+  "KECCAK256": {
+   "byte": "0x20",
+   "runtimes": 4
+  },
+  "CALLER": {
+   "byte": "0x33",
+   "runtimes": 3
+  },
+  "CALLVALUE": {
+   "byte": "0x34",
+   "runtimes": 44
+  },
+  "CALLDATALOAD": {
+   "byte": "0x35",
+   "runtimes": 44
+  },
+  "CALLDATASIZE": {
+   "byte": "0x36",
+   "runtimes": 24
+  },
+  "RETURNDATASIZE": {
+   "byte": "0x3d",
+   "runtimes": 1
+  },
+  "RETURNDATACOPY": {
+   "byte": "0x3e",
+   "runtimes": 1
+  },
+  "POP": {
+   "byte": "0x50",
+   "runtimes": 4
+  },
+  "MLOAD": {
+   "byte": "0x51",
+   "runtimes": 4
+  },
+  "MSTORE": {
+   "byte": "0x52",
+   "runtimes": 42
+  },
+  "SLOAD": {
+   "byte": "0x54",
+   "runtimes": 17
+  },
+  "SSTORE": {
+   "byte": "0x55",
+   "runtimes": 18
+  },
+  "JUMP": {
+   "byte": "0x56",
+   "runtimes": 8
+  },
+  "JUMPI": {
+   "byte": "0x57",
+   "runtimes": 44
+  },
+  "GAS": {
+   "byte": "0x5a",
+   "runtimes": 1
+  },
+  "JUMPDEST": {
+   "byte": "0x5b",
+   "runtimes": 44
+  },
+  "PUSH0": {
+   "byte": "0x5f",
+   "runtimes": 44
+  },
+  "PUSH1": {
+   "byte": "0x60",
+   "runtimes": 44
+  },
+  "PUSH2": {
+   "byte": "0x61",
+   "runtimes": 2
+  },
+  "PUSH3": {
+   "byte": "0x62",
+   "runtimes": 1
+  },
+  "PUSH4": {
+   "byte": "0x63",
+   "runtimes": 44
+  },
+  "PUSH8": {
+   "byte": "0x67",
+   "runtimes": 1
+  },
+  "PUSH32": {
+   "byte": "0x7f",
+   "runtimes": 2
+  },
+  "DUP1": {
+   "byte": "0x80",
+   "runtimes": 44
+  },
+  "DUP2": {
+   "byte": "0x81",
+   "runtimes": 16
+  },
+  "DUP3": {
+   "byte": "0x82",
+   "runtimes": 7
+  },
+  "DUP4": {
+   "byte": "0x83",
+   "runtimes": 2
+  },
+  "DUP5": {
+   "byte": "0x84",
+   "runtimes": 1
+  },
+  "SWAP1": {
+   "byte": "0x90",
+   "runtimes": 12
+  },
+  "SWAP2": {
+   "byte": "0x91",
+   "runtimes": 2
+  },
+  "SWAP3": {
+   "byte": "0x92",
+   "runtimes": 1
+  },
+  "LOG3": {
+   "byte": "0xa3",
+   "runtimes": 2
+  },
+  "RETURN": {
+   "byte": "0xf3",
+   "runtimes": 38
+  },
+  "STATICCALL": {
+   "byte": "0xfa",
+   "runtimes": 1
+  },
+  "REVERT": {
+   "byte": "0xfd",
+   "runtimes": 44
+  }
+ }
+}
