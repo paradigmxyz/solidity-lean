@@ -42,7 +42,18 @@ jobs:
     timeout-minutes: 240
     env:
       ETHLIB_ARCHIVES: ${{ github.workspace }}/.archives
+      # Every heavy step runs in a systemd scope with this memory cap and no swap (capped.sh),
+      # and records its cap, peak and OOM counters in out/admission (checked at the end).
+      CONFORMANCE_MEMORY_MAX: 6G
+      CONFORMANCE_JOBS: "3"
+      ADMISSION: ${{ github.workspace }}/out/admission
     steps:
+      # Swap goes off before anything runs.
+      - name: Turn swap off
+        run: |
+          sudo swapoff -a
+          free -b
+
       # GitHub's runner has about 14 GB free; the Mathlib cache, EthLib's build and the fixtures
       # need more. Remove preinstalled toolchains the job never uses.
       - name: Free disk space
@@ -98,9 +109,8 @@ jobs:
         env:
           UV_PYTHON_PREFERENCE: only-managed
         run: |
-          lake exe cache get
-          lake build --wfail EthLib Exports
-          uv sync --frozen --extra test --python 3.12
+          "$GITHUB_WORKSPACE/conformance/evm/capped.sh" ethlib-build "$ADMISSION" bash -c \
+            'lake exe cache get && lake build --wfail EthLib Exports && uv sync --frozen --extra test --python 3.12'
 
       - name: Save the EthLib build
         if: always()
@@ -109,14 +119,6 @@ jobs:
           path: .ethlib/.lake
           key: evm-conformance-ethlib-${{ steps.pins.outputs.ethlib }}-${{ hashFiles('lean-toolchain') }}
 
-      # Every run records its resource admission: no swap, and the job cgroup's memory limit and
-      # peak, written into the uploaded reports.
-      - name: Turn swap off and record the admission
-        run: |
-          sudo swapoff -a
-          mkdir -p out
-          conformance/evm/record_admission.sh start out/admission.json
-
       - name: Restore the fixtures archive
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -124,21 +126,21 @@ jobs:
           key: evm-conformance-fixtures-${{ hashFiles('conformance/evm/pins.toml') }}
 
       - name: State tests of the certified opcodes
-        run: conformance/evm/run.sh .ethlib out certified Osaka,Cancun state_test
+        run: conformance/evm/capped.sh certified "$ADMISSION" conformance/evm/run.sh .ethlib out certified Osaka,Cancun state_test
 
       - name: Refusing controls of the runner
-        run: conformance/evm/check_refusals.sh .ethlib out/certified-state_test.jsonl
+        run: conformance/evm/capped.sh refusals "$ADMISSION" conformance/evm/check_refusals.sh .ethlib out/certified-state_test.jsonl
 
       - name: Every state test, at every fork
         if: ${{ !cancelled() }}
         run: |
-          conformance/evm/run.sh .ethlib out all \
+          conformance/evm/capped.sh all-state "$ADMISSION" conformance/evm/run.sh .ethlib out all \
             Frontier,Homestead,TangerineWhistle,SpuriousDragon,Byzantium,ConstantinopleFix,Istanbul,Berlin,London,Paris,Shanghai,Cancun,Prague,Osaka,Amsterdam \
             state_test
 
       - name: Every blockchain test
         if: ${{ !cancelled() }}
-        run: conformance/evm/run.sh .ethlib out all Osaka,Cancun blockchain_test
+        run: conformance/evm/capped.sh blockchain "$ADMISSION" conformance/evm/run.sh .ethlib out all Osaka,Cancun blockchain_test
 
       # The control: with ADD wrong on overflow, the certified tier must fail.
       - name: Control (a wrong ADD fails the certified tier)
@@ -147,19 +149,25 @@ jobs:
           UV_PYTHON_PREFERENCE: only-managed
         run: |
           git -C .ethlib apply "$PWD/conformance/evm/controls/add-overflow.patch"
-          (cd .ethlib && lake build --wfail EthLib Exports && \
-            uv sync --frozen --extra test --python 3.12 --reinstall-package ethlib --no-cache)
-          if conformance/evm/run.sh .ethlib control certified Osaka,Cancun state_test; then
+          conformance/evm/capped.sh control-build "$ADMISSION" bash -c \
+            'cd .ethlib && lake build --wfail EthLib Exports && uv sync --frozen --extra test --python 3.12 --reinstall-package ethlib --no-cache'
+          # The control's run must fail; capped.sh records the step and passes its exit through.
+          if conformance/evm/capped.sh control "$ADMISSION" bash -c \
+              '! conformance/evm/run.sh .ethlib control certified Osaka,Cancun state_test'; then
+            python3 conformance/evm/check_control.py control/certified-state_test.json \
+              conformance/evm/controls/add-overflow.expect
+          else
             echo "::error::EthLib with a wrong ADD passed the certified tier"
             exit 1
           fi
-          python3 conformance/evm/check_control.py control/certified-state_test.json \
-            conformance/evm/controls/add-overflow.expect
           git -C .ethlib apply -R "$PWD/conformance/evm/controls/add-overflow.patch"
 
-      - name: Record the peak memory
+      # Every heavy step must have run under the cap with no swap and no OOM kill.
+      - name: Check the resource admission
         if: always()
-        run: conformance/evm/record_admission.sh end out/admission.json
+        run: |
+          python3 conformance/evm/admission.py check "$ADMISSION" \
+            --expect ethlib-build,certified,refusals,all-state,blockchain,control-build,control
 
       - name: Upload the reports
         if: always()

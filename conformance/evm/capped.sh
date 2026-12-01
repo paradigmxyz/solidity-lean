@@ -1,0 +1,16 @@
+#!/usr/bin/env bash
+# Run one step of the job in a transient systemd scope with a finite memory cap and no swap, and
+# record its admission and peak with admission.py.
+#
+#   CONFORMANCE_MEMORY_MAX=6G conformance/evm/capped.sh NAME OUTDIR CMD...
+#
+# The scope's memory.max is CONFORMANCE_MEMORY_MAX and its memory.swap.max 0; admission.py
+# refuses to start unless it reads both back (and SwapTotal 0), and writes OUTDIR/NAME.json.
+set -euo pipefail
+name=$1; out=$2; shift 2
+cap=${CONFORMANCE_MEMORY_MAX:?set CONFORMANCE_MEMORY_MAX to the step's memory cap}
+here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+mkdir -p "$out"; out=$(cd "$out" && pwd)
+exec sudo -E systemd-run --scope --quiet --unit="conformance-$name-$$" \
+  -p MemoryMax="$cap" -p MemorySwapMax=0 --uid="$(id -u)" --gid="$(id -g)" -- \
+  env PATH="$PATH" HOME="$HOME" python3 "$here/admission.py" run "$name" "$out" -- "$@"

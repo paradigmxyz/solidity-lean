@@ -29,6 +29,7 @@ from conformance_schema import (  # noqa: E402
     SchemaError,
     Summary,
     dump_json,
+    load_json,
     load_jsonl,
     load_toml,
     parse,
@@ -126,54 +127,116 @@ class CheckPins(Tmp):
         self.refuses("fixtures sha256", self.repo(rev=head, lake_rev=head), e)
 
 
-class RecordAdmission(Tmp):
-    """record_admission.sh refuses swap, refuses an end without a start, and records the peak."""
+class Admission(Tmp):
+    """admission.py runs a step only under a finite cap with no swap, and its gate refuses the rest."""
 
-    def run_it(self, mode, swap_kb, out):
-        cg = sed_cgroup()
-        root = self.tmp / "cg"
-        (root / cg.lstrip("/")).mkdir(parents=True, exist_ok=True)
-        for name, value in (("memory.max", "17179869184"), ("memory.swap.max", "0"),
-                            ("memory.peak", "123456")):
-            (root / cg.lstrip("/") / name).write_text(value + "\n")
-        (self.tmp / "meminfo").write_text(f"MemTotal: 16000000 kB\nSwapTotal: {swap_kb} kB\n")
-        env = {**os.environ, "RECORD_ADMISSION_MEMINFO": str(self.tmp / "meminfo"),
-               "RECORD_ADMISSION_CGROUP_ROOT": str(root)}
-        return subprocess.run(["bash", str(HERE / "record_admission.sh"), mode, str(out)],
+    def fixture(self, cap="6442450944", swap_max="0", swap_kb=0, peak="1000", oom=0, oom_kill=0):
+        cg = self.tmp / "cg" / "scope"
+        cg.mkdir(parents=True, exist_ok=True)
+        for name, value in (("memory.max", cap), ("memory.swap.max", swap_max),
+                            ("memory.peak", peak),
+                            ("memory.events", f"low 0\nhigh 0\nmax 0\noom {oom}\noom_kill {oom_kill}")):
+            if value is None:
+                (cg / name).unlink(missing_ok=True)
+            else:
+                (cg / name).write_text(value + "\n")
+        (self.tmp / "self").write_text("0::/scope\n")
+        (self.tmp / "meminfo").write_text(f"MemTotal: 8122092 kB\nSwapTotal: {swap_kb} kB\n")
+        return {**os.environ, "ADMISSION_CGROUP_ROOT": str(self.tmp / "cg"),
+                "ADMISSION_MEMINFO": str(self.tmp / "meminfo"),
+                "ADMISSION_SELF_CGROUP": str(self.tmp / "self")}
+
+    def run_step(self, env, command=("true",), name="build"):
+        return subprocess.run([sys.executable, str(HERE / "admission.py"), "run", name,
+                               str(self.tmp / "out"), "--", *command],
                               capture_output=True, text=True, env=env, check=False)
 
+    def gate(self, expect="build"):
+        return subprocess.run([sys.executable, str(HERE / "admission.py"), "check",
+                               str(self.tmp / "out"), "--expect", expect],
+                              capture_output=True, text=True, check=False)
+
+    def test_records_a_bounded_step(self):
+        r = self.run_step(self.fixture())
+        self.assertEqual(r.returncode, 0, r.stderr)
+        from admission import Record
+        rec = load_json(Record, self.tmp / "out" / "build.json")
+        self.assertEqual((rec.memory_max, rec.memory_swap_max, rec.memory_peak, rec.oom_kill,
+                          rec.swap_total, rec.exit), (6442450944, 0, 1000, 0, 0, 0))
+        self.assertEqual(self.gate().returncode, 0)
+
+    def refused(self, env, needle):
+        r = self.run_step(env)
+        self.assertEqual(r.returncode, 97, r.stderr)
+        self.assertIn(needle, r.stderr)
+        self.assertFalse((self.tmp / "out" / "build.json").exists())
+
+    def test_refuses_an_unbounded_cap(self):
+        self.refused(self.fixture(cap="max"), "not a finite byte count")
+
+    def test_refuses_an_unreadable_cap(self):
+        self.refused(self.fixture(cap=None), "cannot read")
+
+    def test_refuses_a_cap_above_memtotal(self):
+        self.refused(self.fixture(cap=str(10**12)), "above MemTotal")
+
+    def test_refuses_swap_allowed(self):
+        self.refused(self.fixture(swap_max="max"), "not a finite byte count")
+        self.refused(self.fixture(swap_max="1024"), "not 0")
+
     def test_refuses_swap_on(self):
-        r = self.run_it("start", 8388604, self.tmp / "a.json")
+        self.refused(self.fixture(swap_kb=1024), "swap is on")
+
+    def test_fails_on_an_oom_kill(self):
+        r = self.run_step(self.fixture(oom=1, oom_kill=1))
         self.assertEqual(r.returncode, 1)
-        self.assertIn("swap is on", r.stderr)
+        self.assertIn("OOM events", r.stderr)
+        self.assertEqual(self.gate().returncode, 1)
 
-    def test_refuses_an_end_without_a_start(self):
-        r = self.run_it("end", 0, self.tmp / "none.json")
+    def test_fails_on_a_failed_command(self):
+        r = self.run_step(self.fixture(), command=("false",))
         self.assertEqual(r.returncode, 1)
-        self.assertIn("no start record", r.stderr)
+        g = self.gate()
+        self.assertEqual(g.returncode, 1)
+        self.assertIn("the step exited 1", g.stderr)
 
-    def test_records_limit_and_peak(self):
-        out = self.tmp / "a.json"
-        self.assertEqual(self.run_it("start", 0, out).returncode, 0)
-        self.assertEqual(self.run_it("end", 0, out).returncode, 0)
-        record = json.loads(out.read_text())
-        self.assertEqual((record["swap_total"], record["memory_max"], record["memory_swap_max"],
-                          record["memory_peak"], record["swap_total_end"]),
-                         (0, "17179869184", "0", "123456", 0))
+    def test_fails_without_oom_counters(self):
+        env = self.fixture()
+        (self.tmp / "cg" / "scope" / "memory.events").write_text("low 0\n")
+        r = self.run_step(env)
+        self.assertEqual(r.returncode, 97)
+        self.assertIn("lacks oom or oom_kill", r.stderr)
 
-    def test_refuses_swap_back_on_at_the_end(self):
-        out = self.tmp / "a.json"
-        self.assertEqual(self.run_it("start", 0, out).returncode, 0)
-        r = self.run_it("end", 1024, out)
-        self.assertEqual(r.returncode, 1)
-        self.assertIn("swap came back on", r.stderr)
+    def test_gate_refuses_an_empty_set(self):
+        g = self.gate()
+        self.assertEqual(g.returncode, 1)
+        self.assertIn("holds no admission record", g.stderr)
 
+    def test_gate_refuses_a_missing_or_unexpected_step(self):
+        self.assertEqual(self.run_step(self.fixture()).returncode, 0)
+        g = self.gate("build,certified")
+        self.assertEqual(g.returncode, 1)
+        self.assertIn("steps without a record: ['certified']", g.stderr)
+        g = self.gate("certified")
+        self.assertIn("records of no expected step: ['build']", g.stderr)
 
-def sed_cgroup():
-    for line in Path("/proc/self/cgroup").read_text().splitlines():
-        if line.startswith("0::"):
-            return line[3:] or "/"
-    return "/"
+    def test_gate_refuses_a_forged_record(self):
+        from admission import Record
+        out = self.tmp / "out"
+        out.mkdir()
+        base = {"name": "build", "cgroup": "/s", "mem_total": 8 * 2**30, "swap_total": 0,
+                "memory_max": 6 * 2**30, "memory_swap_max": 0, "memory_peak": 1, "oom": 0,
+                "oom_kill": 0, "exit": 0, "started": "t", "ended": "t"}
+        for change, needle in (({"memory_peak": 7 * 2**30}, "above cap"),
+                               ({"memory_max": 9 * 2**30}, "not a cap within MemTotal"),
+                               ({"swap_total": 1}, "swap allowed"),
+                               ({"oom_kill": 1}, "OOM events")):
+            (out / "build.json").write_text(dump_json(Record(**{**base, **change})))
+            g = self.gate()
+            self.assertEqual(g.returncode, 1, change)
+            self.assertIn(needle, g.stderr, change)
+        (out / "build.json").write_text(json.dumps({**base, "memory_max": "max"}))
+        self.assertIn("expected int", self.gate().stderr)
 
 
 def push(n):

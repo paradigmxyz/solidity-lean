@@ -159,11 +159,15 @@ type and, in the job's own files, an unknown key. No script reads raw JSON, TOML
 
 ## Resource admission
 
-CI turns swap off and records the run's admission in `out/admission.json` (in the uploaded
-reports) with [record_admission.sh](record_admission.sh): MemTotal and SwapTotal of the machine,
-and the job cgroup's `memory.max`, `memory.swap.max` and, at the end, `memory.peak`. It fails
-when swap is on at the start or comes back on, and when the end has no start record. On a
-GitHub-hosted runner the cgroup's `memory.max` can read `max`; the bound is then MemTotal.
+CI turns swap off before anything runs, and every heavy step (the EthLib build, each tier, the
+runner refusals, the control's rebuild and run) runs through [capped.sh](capped.sh): a transient
+systemd scope with `MemoryMax` of `CONFORMANCE_MEMORY_MAX` (6G in CI, under the 8 GB runner) and
+`MemorySwapMax=0`. Inside it [admission.py](admission.py) refuses to start unless it reads back a
+finite `memory.max` within MemTotal, a `memory.swap.max` of 0 and SwapTotal 0; any value it cannot
+read is a refusal. It records the step's `memory.peak` and the scope's OOM counters
+(`memory.events` oom and oom_kill) in `out/admission/<step>.json`, and fails the step on an OOM
+kill or a peak above the cap. The last step, `admission.py check`, fails unless every expected step
+has exactly one such record and every record is bounded, swapless, OOM-free and successful.
 
 ## Running it
 
