@@ -963,39 +963,67 @@ def checkFinalTests (c : Ctx) : T Unit := do
   guarded "unsafe" "unsafe def n_unsafe : Nat := 0\n" "is unsafe"
   nonVacuityTests c
 
-/-- Storage invariants (Verify/ShapeCleanHigh.lean): proved by the statement's claim, and refused
-for bytes with DELEGATECALL, CALLCODE or SELFDESTRUCT; PUSH data holding those bytes is not code. -/
+/-- Storage invariants (Verify/ShapeCleanHigh.lean): an assumed CleanHigh in a certified shape's
+valid calls, proved by the claim of StorageInvariant of that shape's semantics, program, valid calls
+and constructor storage, and only for the run's own bytes (HEX), which the shape runs, with no
+DELEGATECALL, CALLCODE or SELFDESTRUCT outside PUSH data. -/
 def invariantTests (c : Ctx) : T Unit := do
   let verdict (r : Result) : Certify.Audit.Premises.Verdict :=
     (fromJson? r.json).toOption.getD { ok := false, error := some s!"undecodable check-final result: {r.out}" }
   let why (r : Result) : String := (verdict r).error.getD ""
   let rows (r : Result) : Array Certify.Audit.Premises.Row := (verdict r).premises.getD #[]
   let invStub := "namespace SolidCore.Refinement.Shapes\ndef CleanHigh (lone : List (Nat × Nat)) (st : Nat → Nat) : Prop := ∀ p ∈ lone, st p.1 < 2 ^ p.2\n" ++
-    "structure StorageInvariant (S : Type) (p : S) (V : (Nat → Nat) → Prop) (Inv : (Nat → Nat) → Prop) (init : Nat → Nat) : Prop where\n  init : Inv init\n  step : ∀ st, V st → Inv st\nend SolidCore.Refinement.Shapes\n"
-  let invClaim := "SolidCore.Refinement.Shapes.StorageInvariant Nat 0 (SolidCore.Refinement.Shapes.CleanHigh [(0, 160)]) (SolidCore.Refinement.Shapes.CleanHigh [(0, 160)]) (fun _ => 0) ∧ (∀ st : Nat → Nat, SolidCore.Refinement.Shapes.CleanHigh [(0, 160)] st → st 0 < 2 ^ 160) ∧ ∀ p : Prop, p ∨ ¬p"
-  let invProof := "⟨by intro q hq; simp at hq; subst hq; exact Nat.two_pow_pos _, fun _ h => h⟩, fun _ h => h (0, 160) (List.Mem.head _), fun p => Classical.em p"
-  -- The non-vacuity instance (Certify/Audit/NonVacuity.lean) of the statement below: one storage
-  -- for StorageInvariant's step, one for the assumed CleanHigh, and the claim's proposition.
+    "def genericValid (fns : Nat) (s st : Nat → Nat) : Prop := st 1 ≤ s 1 + fns\n" ++
+    "structure StorageInvariant (S p : Nat) (V : (Nat → Nat) → Prop) (Inv : (Nat → Nat) → Prop) (init : Nat → Nat) : Prop where\n  init : Inv init\n  step : ∀ st, V st → Inv st\n" ++
+    "structure Compiled (S p : Nat) (code : ByteArray) (Valid : (Nat → Nat) → Prop) (G : Nat) : Prop where\n" ++
+    "  inhabited : ∃ st, Valid st\n  all : ∀ st, Valid st → st 0 < 2 ^ 160\nend SolidCore.Refinement.Shapes\n" ++
+    "namespace SolidCore.Verify.Generic\nstructure TranslationAt (S p ctx : Nat) (code : ByteArray) (Valid : (Nat → Nat) → Prop) (G : Nat) : Prop where\n" ++
+    "  inhabited : ∃ st, Valid st\n  all : ∀ st, Valid st → st 0 < 2 ^ 160\nend SolidCore.Verify.Generic\n"
   let clean := "SolidCore.Refinement.Shapes.CleanHigh [(0, 160)]"
-  let invSat := s!"(∃ st, {clean} st) ∧ (∃ st, {clean} st) ∧ ∃ p : Prop, True"
-  let zero := "⟨fun _ => 0, by intro q hq; simp at hq; subst hq; exact Nat.two_pow_pos _⟩"
-  let invSatProof := s!"⟨{zero}, {zero}, True, trivial⟩"
-  let invPkg (name bytes : String) : IO FilePath :=
+  let cz := "(by intro q hq; simp at hq; subst hq; exact Nat.two_pow_pos _)"
+  -- The statement: the shape over the valid calls from the constructor storage `fun _ => 0` with
+  -- clean high bits, and the claim of the invariant for program PROG; with OTHER, a second shape
+  -- (one the fresh-byte gate does not read) over the same valid calls runs OTHER's code.
+  let shapePf := s!"⟨⟨fun _ => 0, Nat.zero_le _, {cz}⟩, fun _ h => h.2 (0, 160) (List.Mem.head _)⟩"
+  let invPkg (name bytes : String) (other : Option String := none) (prog := "2") : IO FilePath :=
     fixture c name [("ShapesStub", shapesStub ++ invStub), ("n.Helper", "import ShapesStub\n" ++ helperClean),
       ("n.Statement", "import ShapesStub\nnamespace Certified.n.Final\ndef runtimeBytes : List Nat := " ++ bytes ++ "\n" ++
         "def code : ByteArray := ⟨(runtimeBytes.map UInt8.ofNat).toArray⟩\n" ++
-        "def Statement : Prop := " ++ bytes ++ " = runtimeBytes ∧ (SolidCore.Refinement.Shapes.Certified 0 0 code ∧ " ++ invClaim ++ ")\n" ++
-        "def Satisfiable : Prop := " ++ invSat ++ "\nend Certified.n.Final\n"),
-      ("n.Final", finalSrc s!"theorem satisfiable : Satisfiable := {invSatProof}\ntheorem final : Statement := ⟨rfl, trivial, {invProof}⟩")]
-  let r ← certify c (← invPkg "cf-inv-clean" "[96, 128, 96]") ["check-final", "n", "n.Helper"]
-  check "check-final accepts a storage invariant the statement claims, for bytes without foreign writers"
+        "def otherOf (_ : ByteArray) : ByteArray := ⟨#[96, 128, 97]⟩\n" ++
+        s!"def valid : (Nat → Nat) → Prop := fun st => SolidCore.Refinement.Shapes.genericValid 0 (fun _ => 0) st ∧ {clean} st\n" ++
+        "def Statement : Prop := " ++ bytes ++ s!" = runtimeBytes ∧ (SolidCore.Refinement.Shapes.Compiled 1 2 code valid 0 ∧ " ++
+        (other.map (s!"SolidCore.Verify.Generic.TranslationAt 1 2 0 ({·}) valid 0 ∧ ")).getD "" ++
+        s!"SolidCore.Refinement.Shapes.StorageInvariant 1 {prog} valid ({clean}) (fun _ => 0) ∧ ∀ p : Prop, p ∨ ¬p)\n" ++
+        -- The non-vacuity instance (Certify/Audit/NonVacuity.lean): a storage for the invariant's
+        -- step, and the claim's proposition; the shape is an atom.
+        "def Satisfiable : Prop := (∃ st, valid st) ∧ ∃ p : Prop, True\nend Certified.n.Final\n"),
+      ("n.Final", finalSrc (s!"theorem satisfiable : Satisfiable := ⟨⟨fun _ => 0, Nat.zero_le _, {cz}⟩, True, trivial⟩\n" ++
+        s!"theorem final : Statement := ⟨rfl, {shapePf}, " ++ (other.map (fun _ => s!"{shapePf}, ")).getD "" ++ s!"⟨{cz}, fun _ h => h.2⟩, fun p => Classical.em p⟩"))]
+  let r ← certify c (← invPkg "cf-inv-clean" "[96, 128, 96]") ["check-final", "n", "n.Helper", "608060"]
+  check "check-final accepts a storage invariant the statement claims beside its shape, for the run's bytes without foreign writers"
     ((verdict r).ok && (rows r).any (·.witness == some "SolidCore.Refinement.Shapes.StorageInvariant")) s!"{r.out}{r.err}"
-  let r ← certify c (← invPkg "cf-inv-pushdata" "[96, 244, 96]") ["check-final", "n", "n.Helper"]
+  let r ← certify c (← invPkg "cf-inv-pushdata" "[96, 244, 96]") ["check-final", "n", "n.Helper", "60f460"]
   check "it reads 0xf4 inside PUSH1 data as data" (verdict r).ok s!"{r.out}{r.err}"
-  for (b, op) in [("[96, 128, 244]", "DELEGATECALL"), ("[96, 128, 242]", "CALLCODE"), ("[96, 128, 255]", "SELFDESTRUCT")] do
-    let r ← certify c (← invPkg s!"cf-inv-{op}" b) ["check-final", "n", "n.Helper"]
+  for (b, h, op) in [("[96, 128, 244]", "6080f4", "DELEGATECALL"), ("[96, 128, 242]", "6080f2", "CALLCODE"),
+      ("[96, 128, 255]", "6080ff", "SELFDESTRUCT")] do
+    let r ← certify c (← invPkg s!"cf-inv-{op}" b) ["check-final", "n", "n.Helper", h]
     refused s!"a storage invariant over bytes with {op}" r
     check "it is named" (contains (why r) s!"contain {op} at 2") (why r)
+  -- Bound to the certified runtime: refused without the run's bytes, for a literal that is not the
+  -- run's bytes, and for a shape that runs other code than the literal's.
+  let r ← certify c (← invPkg "cf-inv-nohex" "[96, 128, 96]") ["check-final", "n", "n.Helper"]
+  refused "a storage invariant without the run's bytes" r
+  check "it is named" (contains (why r) "needs the run's bytes (HEX)") (why r)
+  let r ← certify c (← invPkg "cf-inv-otherhex" "[96, 128, 96]") ["check-final", "n", "n.Helper", "6080f4"]
+  refused "a storage invariant over a literal that is not the run's bytes" r
+  check "it is named" (contains (why r) "fresh-byte gate") (why r)
+  let r ← certify c (← invPkg "cf-inv-othercode" "[96, 128, 96]" (other := some "otherOf code")) ["check-final", "n", "n.Helper", "608060"]
+  refused "a storage invariant whose shape runs other code than the scanned literal" r
+  check "it is named" (contains (why r) "not the code of Certified.n.Final.runtimeBytes") (why r)
+  -- Bound to the certified program: an invariant proved for another program does not count.
+  let r ← certify c (← invPkg "cf-inv-otherprog" "[96, 128, 96]" (prog := "3")) ["check-final", "n", "n.Helper", "608060"]
+  refused "a storage invariant proved for another program" r
+  check "it is named" (contains (why r) "not proved invariant") (why r)
 
 /-! ## The replay's memory admission and strict command lines -/
 
