@@ -55,6 +55,8 @@ inductive CycA : Prop
 inductive CycB : Prop
   | mk : CycA → CycB
 end
+/-- A wide witness premise, satisfiable on 0..9. -/
+def WideSeparated (k : Nat) : Prop := k < 10
 end Stub
 
 open Stub
@@ -139,10 +141,10 @@ def S : Prop := ∀ k, k > 5 → FootSeparated k → k < 3
 theorem weaker : ∃ k, FootSeparated k := ⟨0, (by decide : 0 < 3)⟩
 end w3
 #eval expect ``w3.S true "∃ (k : Nat), k > 5 ∧ FootSeparated k"
--- A hypothesis on another binder does not constrain it.
+-- The obligation is the statement's whole instance: every hypothesis, on every binder.
 namespace w4
 def S : Prop := ∀ j, j > 5 → ∀ k, FootSeparated k → k < 3
-theorem inst : ∃ k, FootSeparated k := ⟨0, (by decide : 0 < 3)⟩
+theorem inst : ∃ j, j > 5 ∧ ∃ k, FootSeparated k := ⟨6, by decide, 0, (by decide : 0 < 3)⟩
 end w4
 #eval expect ``w4.S false "proved by Certify.Tests.Premises.w4.inst"
 -- An unsatisfiable premise (no witness can be proved) is refused.
@@ -204,7 +206,7 @@ namespace w17
 def S : Prop := ∃ x, x > 5 ∧ (FootSeparated x → x < 3)
 theorem weaker : ∃ x, FootSeparated x := ⟨0, (by decide : 0 < 3)⟩
 end w17
-#eval expect ``w17.S true "w > 5 ∧ FootSeparated w"
+#eval expect ``w17.S true "> 5 ∧ FootSeparated"
 -- Its twin: a satisfiable sibling constraint with its joint witness.
 namespace w18
 def S : Prop := ∃ x, x < 2 ∧ (FootSeparated x → x < 3)
@@ -252,5 +254,40 @@ def f2 : Prop := (fun Q : Prop => Q) (∀ k : Nat, k < 0 → True)
 def Pin (c : Nat) : Prop := c = 5 ∧ ∀ x : Nat, x < c → True
 def f3 : Prop := ∃ c : Nat, Pin c
 #eval expectSat ``f3 "∃ c, c = 5 ∧ ∃ x, x < c"
+
+-- One witness for every guard together: two guarded siblings, each satisfiable alone (x = 6,
+-- x = 1), never together. Separate theorems for each do not count.
+namespace j1
+def S : Prop := ∃ x, (x > 5 → WideSeparated x → True) ∧ (x < 2 → WideSeparated x → True)
+theorem a : ∃ w, (w < 2 → WideSeparated w → True) ∧ w > 5 ∧ WideSeparated w :=
+  ⟨6, fun _ _ => trivial, by decide, (by decide : 6 < 10)⟩
+theorem b : ∃ w, (w > 5 → WideSeparated w → True) ∧ w < 2 ∧ WideSeparated w :=
+  ⟨1, fun _ _ => trivial, by decide, (by decide : 1 < 10)⟩
+end j1
+#eval expect ``j1.S true "no theorem of the run proves"
+-- Its twin: guards that hold together, with their joint witness.
+namespace j2
+def S : Prop := ∃ x, (x > 5 → WideSeparated x → True) ∧ (x < 8 → WideSeparated x → True)
+theorem inst : ∃ x, (x > 5 ∧ WideSeparated x) ∧ (x < 8 ∧ WideSeparated x) :=
+  ⟨6, ⟨by decide, (by decide : 6 < 10)⟩, by decide, (by decide : 6 < 10)⟩
+end j2
+#eval expect ``j2.S false "proved by Certify.Tests.Premises.j2.inst"
+-- A dependent data binder constrains the witness: Fin 0 is empty, so x = 0 does not count.
+namespace dd1
+def S : Prop := ∃ x, ∃ (_ : Fin x), (FootSeparated x → True)
+theorem weaker : ∃ x, FootSeparated x := ⟨0, (by decide : 0 < 3)⟩
+end dd1
+#eval expect ``dd1.S true "no theorem of the run proves"
+namespace dd2
+def S : Prop := ∃ x, ∃ (_ : Fin x), (FootSeparated x → True)
+theorem inst : ∃ x, ∃ (_ : Fin x), FootSeparated x := ⟨1, 0, (by decide : 1 < 3)⟩
+end dd2
+#eval expect ``dd2.S false "proved by Certify.Tests.Premises.dd2.inst"
+-- A constraint inside a proposition-valued structure stays in the instance.
+structure PS (x : Nat) : Prop where
+  a : x = 5
+  b : x < 3 → True
+def ps : Prop := ∃ x, PS x
+#eval expectSat ``ps "∃ x, x = 5 ∧ x < 3"
 
 end Certify.Tests.Premises

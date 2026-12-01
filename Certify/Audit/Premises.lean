@@ -14,14 +14,14 @@ registered premise:
   statement claims it. Where the statement assumes it (a hypothesis, at any depth), it is refused:
   the premise must be proved, not assumed.
 * a **witness premise** (storage-hash separation, `HashScope*`, an environment or world premise
-  such as `CallEnvOk`) may be assumed only with a kernel-checked satisfiable instance: a theorem,
-  among the candidates the caller passes (check-final: the theorems of the run's own modules in
-  final's constant closure, which the kernel replay checks), whose type is the instance the
-  audit builds, `∃ x₁ … xₙ, H₁ ∧ … ∧ Hₖ ∧ H`, where `H` is the hypothesis the premise occurs in,
-  `x₁ … xₙ` are the binders of the statement `H` depends on and `H₁ … Hₖ` the statement's
-  hypotheses, before and after `H` on its spine, that constrain them; or a claim the statement itself entails outright (outside every
-  binder and hypothesis, and never one branch of a disjunction) that is that instance. Without one it is refused, and the refusal prints
-  the instance to prove.
+  such as `CallEnvOk`) may be assumed only when the statement's instance covers it and is
+  witnessed. The instance (`sat`, also the non-vacuity obligation of Certify/Audit/NonVacuity.lean)
+  is one assignment satisfying every hypothesis of the statement together, with the constraints
+  beside them. It covers the premise when the hypothesis the premise sits in is one of its
+  conjuncts, or is the valid calls of a certified shape, whose own `inhabited` field proves them
+  satisfiable. It is witnessed by a theorem among the candidates the caller passes (the run's own
+  modules), by a claim the statement entails outright, or by the checked non-vacuity companion.
+  Otherwise the statement is refused, and the refusal prints the instance to prove.
 * a premise in any other position (inside data, a decision, an indexed or recursive inductive, past
   the unfolding budget) is refused: its polarity is unknown.
 
@@ -109,21 +109,29 @@ structure Finding where
   witness? : Option Name := none
   /-- The instance itself, closed, until the witnesses are looked up. -/
   inst? : Option Expr := none
+  /-- For an assumed witness premise: why the statement's instance covers it (its hypothesis is a
+  conjunct of the instance, or the valid calls of a shape that proves its own `inhabited`), or
+  none when it does not. -/
+  covered? : Option String := none
   deriving Inhabited
 
-/-- Refused: assumed runner premises, unwitnessed witness premises, unknown positions. -/
+/-- Refused: assumed runner premises, witness premises the statement's instance does not cover or
+that no theorem witnesses, unknown positions. -/
 def Finding.refused (f : Finding) : Bool :=
   f.position == "unknown" || (f.position == "hypothesis" &&
-    (f.kind == .runner || f.witness?.isNone))
+    (f.kind == .runner || f.covered?.isNone || f.witness?.isNone))
 
 def Finding.describe (f : Finding) : String :=
   let where_ := " ".intercalate (f.path.map (s!"[{·}]"))
   let base := s!"{f.kind.toString} premise {f.premise} is a {f.position} at {where_}"
   match f.position, f.kind, f.instance?, f.witness? with
-  | "hypothesis", .witness, some i, some w => base ++ s!"; satisfiable instance {i} proved by {w}"
-  | "hypothesis", .witness, some i, none =>
-    base ++ s!"; no theorem of the run proves its satisfiable instance {i}"
-  | "hypothesis", .witness, none, _ => base ++ "; its satisfiable instance could not be built"
+  | "hypothesis", .witness, _, _ =>
+    if f.covered?.isNone then
+      base ++ "; the statement's instance does not cover it (its hypothesis is no conjunct of the instance and no shape's valid calls)"
+    else match f.instance?, f.witness? with
+      | some i, some w => base ++ s!"; satisfiable instance {i} proved by {w}"
+      | some i, none => base ++ s!"; no theorem of the run proves its satisfiable instance {i}"
+      | none, _ => base ++ "; its satisfiable instance could not be built"
   | "hypothesis", .runner, _, _ => base ++ "; a runner premise must be proved, not assumed"
   | "unknown", _, _, _ => base ++ "; its polarity is unknown (inside data, a decision or an inductive family, or past the unfolding budget)"
   | _, _, _, _ => base
@@ -169,7 +177,11 @@ locals at it. -/
 structure Pos where
   pol : Bool := true
   locals : Array Expr := #[]
-  root? : Option (Option Expr) := none
+  /-- The hypothesis of the spine the walk is inside (its free variables are `locals`). -/
+  root? : Option Expr := none
+  /-- The valid calls of the innermost certified shape the walk is inside, which carries its own
+  `inhabited` field. -/
+  shapeValid? : Option Expr := none
   path : List String := []
   fuel : Nat := 400
   /-- The statement entails what is walked: false below a disjunct (a constructor of an inductive
@@ -324,48 +336,6 @@ def fvarsOf (e : Expr) : MetaM (Std.HashSet FVarId) := do
   e.forEach fun x => if x.isFVar then r.modify (·.insert x.fvarId!) else pure ()
   r.get
 
-/-- The satisfiable instance a hypothesis needs: `∃ x₁ … xₙ, H₁ ∧ … ∧ Hₖ ∧ H` over the spine's
-binders `H` depends on, with the spine's hypotheses that constrain them (`H` alone when it is
-closed). -/
-def instanceOf (locals : Array Expr) (h : Expr) (self? : Option Expr := none) : MetaM Expr := do
-  let mut keep : Std.HashSet FVarId ← fvarsOf h
-  let types ← locals.mapM fun x => do return (x, ← inferType x)
-  let mut changed := true
-  while changed do
-    changed := false
-    for (x, t) in types.reverse do
-      let id := x.fvarId!
-      let tfv ← fvarsOf t
-      let constrains := (← isProp t) && tfv.toList.any keep.contains
-      if keep.contains id || constrains then
-        let before := keep.size
-        keep := tfv.fold (init := keep.insert id) fun s y => s.insert y
-        if keep.size != before then changed := true
-  let used := locals.filter fun x => keep.contains x.fvarId!
-  let mut hyps := #[]
-  let mut binders := #[]
-  for x in used do
-    let t ← inferType x
-    if ← isProp t then hyps := hyps.push t else binders := binders.push x
-  let body := hyps.foldr (fun a b => mkApp2 (mkConst ``And) a b) h
-  -- A hypothesis that a later binder or hypothesis depends on as a proof cannot be conjoined.
-  for x in used do
-    if (← isProp (← inferType x)) && body.containsFVar x.fvarId! then
-      throwError "a hypothesis is used as a proof"
-  if let some me := self? then
-    if body.containsFVar me.fvarId! then throwError "a later hypothesis uses the premise's proof"
-  let mut out := body
-  for x in binders.reverse do
-    let t ← inferType x
-    let u ← getLevel t
-    let l ← mkLambdaFVars #[x] out
-    let l := match l with
-      | .lam n ty b bi => .lam n.eraseMacroScopes ty b bi
-      | l => l
-    out := mkApp2 (mkConst ``Exists [u]) t l
-  if out.hasFVar then throwError "the instance depends on a variable outside the statement's spine"
-  return out
-
 /-- The candidate witnesses: the theorems (name and type) of `closure` (final's constant closure,
 which the kernel replay checks) declared by a module `sel` picks. A theorem outside the closure is
 never replayed, so it is never a witness. -/
@@ -397,13 +367,54 @@ def witnessFor (inst : Expr) (candidates : Array (Name × Expr)) (facts : Array 
       if ok then return some c
   return none
 
-def record (p : Pos) (c : Name) (k : Kind) : AuditM Unit := do
+/-- Opens an instance into its existential binders and its conjuncts: `∃` and `∧` are read
+through (an existential over a proof is both a binder and a conjunct), `True` is dropped. `k`
+runs with them in scope. -/
+partial def openPrenex (e : Expr) (bs cs : Array Expr) (k : Array Expr → Array Expr → MetaM Bool) :
+    MetaM Bool := do
+  let e := e.consumeMData
+  if e.isAppOfArity ``Exists 2 then
+    let ty := e.getArg! 0
+    let p := e.getArg! 1
+    let prop ← isProp ty
+    withLocalDecl `x .default ty fun x =>
+      openPrenex (mkApp p x).headBeta (bs.push x) (if prop then cs.push ty else cs) k
+  else if e.isAppOfArity ``And 2 then
+    openPrenex (e.getArg! 0) bs cs fun bs cs => openPrenex (e.getArg! 1) bs cs k
+  else if e.isConstOf ``True then k bs cs
+  else k bs (cs.push e)
+
+/-- Whether hypothesis `h` (free in `locals`) is, for some values of `locals`, one of the
+conjuncts of the closed instance `full`. -/
+def coveredBy (full h : Expr) (locals : Array Expr) : MetaM Bool :=
+  openPrenex full #[] #[] fun _ cs => do
+    for c in cs do
+      let ok ← withNewMCtxDepth do
+        let mut ms : Array Expr := #[]
+        for x in locals do
+          ms := ms.push (← mkFreshExprMVar ((← inferType x).replaceFVars (locals.extract 0 ms.size) ms))
+        try withTransparency .default (isDefEq (h.replaceFVars locals ms) c) catch _ => pure false
+      if ok then return true
+    return false
+
+def record (full? : Option Expr) (p : Pos) (c : Name) (k : Kind) : AuditM Unit := do
   let position := if p.pol then "claim" else "hypothesis"
   let mut f : Finding := { premise := c, kind := k, position, path := p.path.reverse }
   if !p.pol && k == .witness then
-    if let some (some inst) := p.root? then
-      let txt ← withOptions (fun o => o.setBool `pp.funBinderTypes true) (ppExpr inst)
-      f := { f with instance? := some (toString txt), inst? := some inst }
+    if let some full := full? then
+      let txt ← withOptions (fun o => o.setBool `pp.funBinderTypes true) (ppExpr full)
+      f := { f with instance? := some (toString txt), inst? := some full }
+    if let some h := p.root? then
+      -- The valid calls of a shape that proves its own `inhabited` field.
+      if let some v := p.shapeValid? then
+        let ok ← withNewMCtxDepth do
+          let m ← mkFreshExprMVar none
+          try withTransparency .default (isDefEq (mkApp v m) h) catch _ => pure false
+        if ok then f := { f with covered? := some "the shape's inhabited field" }
+      if f.covered?.isNone then
+        if let some full := full? then
+          if ← (try coveredBy full h p.locals catch _ => pure false) then
+            f := { f with covered? := some "a conjunct of the statement's instance" }
   push f
 
 def unknown (p : Pos) (e : Expr) : AuditM Unit := do
@@ -430,6 +441,11 @@ def step (e : Expr) : MetaM (Option Expr) := do
 def atomShapes : List Name :=
   [`SolidCore.Refinement.Shapes.Certified, `SolidCore.Refinement.Shapes.Compiled,
    `SolidCore.Verify.Generic.CertifiedAt, `SolidCore.Verify.Generic.TranslationAt]
+
+/-- The index of each atom shape's valid calls among its arguments. -/
+def shapeValidArg : List (Name × Nat) :=
+  [(`SolidCore.Refinement.Shapes.Certified, 3), (`SolidCore.Refinement.Shapes.Compiled, 3),
+   (`SolidCore.Verify.Generic.CertifiedAt, 4), (`SolidCore.Verify.Generic.TranslationAt, 4)]
 
 /-- Logical constants that are claims, never unfolded into hypotheses. -/
 def atomLogic : List Name := [``Not, ``Iff, ``Ne, ``True, ``False, ``Eq, ``HEq]
@@ -463,26 +479,6 @@ partial def desugarFields (ty : Expr) : MetaM Expr := do
       else mkExistsFVar x rest
   | _ => return mkConst ``True
 
-/-- The conjuncts of `e` read through definitions, projections and applied lambdas (one step at a
-time, as the walk reads them), stopping at a premise, a shape, a logical atom or an inductive. -/
-partial def normConjuncts (e : Expr) (fuel : Nat := 1024) : MetaM (List Expr) := do
-  if fuel == 0 then return [e]
-  let e := e.consumeMData
-  if e.isAppOfArity ``And 2 then
-    return (← normConjuncts (e.getArg! 0) (fuel - 1)) ++ (← normConjuncts (e.getArg! 1) (fuel - 1))
-  match e.getAppFn with
-  | .const c _ =>
-    if atomLogic.contains c || atomShapes.contains c || (← isPremise c) then return [e]
-    if let some (.inductInfo _) := (← getEnv).find? c then return [e]
-    match ← step e with
-    | some e' => normConjuncts e' (fuel - 1)
-    | none => return [e]
-  | .fvar _ => return [e]
-  | _ =>
-    match ← step e with
-    | some e' => normConjuncts e' (fuel - 1)
-    | none => return [e]
-
 mutual
 
 /-- The instance of `e`'s hypotheses, or none when it has none. Throws where the walk cannot tell
@@ -513,10 +509,15 @@ partial def sat (e : Expr) (fuel : Nat := 1024) : MetaM (Option Expr) := do
       | some e' => return ← sat e' (fuel - 1)
       | none => throwError "cannot read {e}: the walk cannot establish its hypotheses"
     if c == ``And && e.getAppNumArgs == 2 then
-      match ← sat (e.getArg! 0) (fuel - 1), ← sat (e.getArg! 1) (fuel - 1) with
+      -- A side with no hypothesis is kept beside the other when it names a variable: it
+      -- constrains the values the instance picks (`x = 5 ∧ (Sep x → …)`), wherever the conjunction
+      -- sits (under an existential, a structure, a definition).
+      let l := e.getArg! 0
+      let r := e.getArg! 1
+      match ← sat l (fuel - 1), ← sat r (fuel - 1) with
       | none, none => return none
-      | some a, none => return some a
-      | none, some b => return some b
+      | some a, none => return some (if r.hasFVar then mkAnd' a r else a)
+      | none, some b => return some (if l.hasFVar then mkAnd' l b else b)
       | some a, some b => return some (mkAnd' a b)
     if c == ``Exists && e.getAppNumArgs == 2 then
       return ← satExists (e.getArg! 0) (e.getArg! 1) (fuel - 1)
@@ -552,10 +553,8 @@ partial def satExists (ty p : Expr) (fuel : Nat) : MetaM (Option Expr) := do
   withLocalDecl `x .default ty fun x => do
     let body := (mkApp p x).headBeta
     let some r ← sat body fuel | return none
-    let mut pins : Array Expr := #[]
-    for k in ← normConjuncts body fuel do
-      if k.containsFVar x.fvarId! && (← sat k fuel).isNone then pins := pins.push k
-    let inner := pins.foldr mkAnd' r
+    -- The constraints on `x` beside its hypotheses are kept by the conjunction rule of `sat`.
+    let inner := r
     let n := match p.consumeMData with | .lam n .. => n | _ => `x
     let ex ← mkExistsFVar x inner
     -- Keep the statement's binder name.
@@ -569,21 +568,10 @@ end
 def instanceOfStatement (stmt : Expr) : MetaM Expr := do
   return (← instantiateMVars ((← sat stmt).getD (mkConst ``True)))
 
-/-- The satisfiable instance a hypothesis of the spine needs, `e` being the forall it is the
-binder of: every hypothesis the walk meets from there on (`sat`, through conjunctions,
-structures and definitions, the same positions the main walk reads), closed over the binders
-before it and the hypotheses that constrain them. None when it cannot be built (the refusal says
-so). -/
-def spineInst (locals : Array Expr) (e : Expr) : AuditM (Option Expr) := do
-  try
-    let some body ← sat e | return none
-    some <$> instantiateMVars (← instanceOf locals body)
-  catch _ => pure none
-
 mutual
 
 /-- Walk a proposition with polarity `p.pol`. -/
-partial def walk (candidates : Array (Name × Expr)) (p : Pos) (e : Expr) : AuditM Unit := do
+partial def walk (full? : Option Expr) (p : Pos) (e : Expr) : AuditM Unit := do
   let e := e.consumeMData
   unless ← mentionsE e do return
   if p.fuel == 0 then return ← unknown p e
@@ -594,37 +582,35 @@ partial def walk (candidates : Array (Name × Expr)) (p : Pos) (e : Expr) : Audi
   | .forallE n t b bi =>
     if ← isProp t then
       -- An implication (or a binder over proofs): `t` is a hypothesis.
-      let root? ← match p.root? with
-        | some r => pure (some r)
-        | none => if p.pol then pure (some (← spineInst p.locals e)) else pure none
-      walk candidates { p with pol := !p.pol, root?, path := s!"hypothesis {n}" :: p.path } t
+      let root? := p.root? <|> (if p.pol then some t else none)
+      walk full? { p with pol := !p.pol, root?, path := s!"hypothesis {n}" :: p.path } t
       withLocalDecl n bi t fun h => do
         let locals := if p.root?.isNone && p.pol then p.locals.push h else p.locals
-        walk candidates { p with locals, bound := true } (b.instantiate1 h)
+        walk full? { p with locals, bound := true } (b.instantiate1 h)
     else
       if ← dataMentions t then unknown { p with path := s!"type of {n}" :: p.path } t
       withLocalDecl n bi t fun x => do
         let locals := if p.root?.isNone then p.locals.push x else p.locals
-        walk candidates { p with locals, bound := true, path := s!"∀ {n}" :: p.path } (b.instantiate1 x)
-  | .letE n _ v b _ => walk candidates { p with path := s!"let {n}" :: p.path } (b.instantiate1 v)
+        walk full? { p with locals, bound := true, path := s!"∀ {n}" :: p.path } (b.instantiate1 x)
+  | .letE n _ v b _ => walk full? { p with path := s!"let {n}" :: p.path } (b.instantiate1 v)
   | _ =>
     match e.getAppFn with
     | .const c _ =>
       if let some k ← kindOf c then
-        record p c k
+        record full? p c k
         -- Its arguments are data: a premise inside one has no known polarity.
         for a in e.getAppArgs do
           if ← dataMentions a then unknown { p with path := s!"argument of {c}" :: p.path } a
         return
       match (← getEnv).find? c with
-      | some (.inductInfo iv) => walkInductive candidates p e iv
+      | some (.inductInfo iv) => walkInductive full? p e iv
       | _ =>
         match ← step e with
-        | some e' => walk candidates { p with path := s!"unfold {c}" :: p.path } e'
+        | some e' => walk full? { p with path := s!"unfold {c}" :: p.path } e'
         | none => unknown p e
     | .proj .. | .lam .. =>
       match ← step e with
-      | some e' => walk candidates p e'
+      | some e' => walk full? p e'
       | none => unknown p e
     | _ =>
       -- A local predicate applied to arguments: only its arguments can carry a premise.
@@ -634,7 +620,7 @@ partial def walk (candidates : Array (Name × Expr)) (p : Pos) (e : Expr) : Audi
 /-- The fields of a Prop inductive's constructors, with the inductive's polarity: a structure is
 a conjunction of its fields, several constructors a disjunction. Indexed or recursive families
 are not looked into, so one whose constructors reach a premise is refused as unknown. -/
-partial def walkInductive (candidates : Array (Name × Expr)) (p : Pos) (e : Expr) (iv : InductiveVal) :
+partial def walkInductive (full? : Option Expr) (p : Pos) (e : Expr) (iv : InductiveVal) :
     AuditM Unit := do
   let args := e.getAppArgs
   if iv.isRec || iv.numIndices > 0 || args.size != iv.numParams then
@@ -647,12 +633,16 @@ partial def walkInductive (candidates : Array (Name × Expr)) (p : Pos) (e : Exp
   let lvls := e.getAppFn.constLevels!
   -- Several constructors are a disjunction: none of their fields is entailed.
   let p := if iv.ctors.length == 1 then p else { p with entailed := false }
+  -- A certified shape's valid calls: its `inhabited` field proves them satisfiable.
+  let p := match shapeValidArg.lookup iv.name with
+    | some i => if h : i < args.size then { p with shapeValid? := some args[i] } else p
+    | none => p
   for k in iv.ctors do
     let some (.ctorInfo cv) := (← getEnv).find? k | continue
     let ty ← instantiateForall (cv.type.instantiateLevelParams cv.levelParams lvls) args
-    walkFields candidates p k ty
+    walkFields full? p k ty
 
-partial def walkFields (candidates : Array (Name × Expr)) (p : Pos) (ctor : Name) (ty : Expr) :
+partial def walkFields (full? : Option Expr) (p : Pos) (ctor : Name) (ty : Expr) :
     AuditM Unit := do
   -- Every field is in scope while any one is walked: an obligation built inside one field then
   -- closes over the constraints its siblings put on the same binders (`∃ x, C x ∧ (Sep x → …)`).
@@ -673,19 +663,28 @@ partial def walkFields (candidates : Array (Name × Expr)) (p : Pos) (ctor : Nam
         if prop then
           -- Its own proof is no constraint on itself.
           let locals := p.locals.filter (· != x)
-          walk candidates { p with locals, path := s!"field {ctor}.{n}" :: p.path } (← inferType x)
+          walk full? { p with locals, path := s!"field {ctor}.{n}" :: p.path } (← inferType x)
   intro ty #[] p
 
 end
 
 /-- The audit of a statement: every premise occurrence, and why the statement is refused, if it
-is. `candidates` are the theorems a witness may be (the run's generated modules). -/
-def audit (stmt : Expr) (candidates : Array (Name × Expr)) : MetaM (Array Finding × Option String) := do
-  let ((_, _), out) ← ((walk candidates {} stmt).run {}).run {}
-  let fs ← out.findings.mapM fun f => do
-    match f.inst? with
-    | some i => return { f with witness? := ← witnessFor i candidates out.facts, inst? := none }
-    | none => return f
+is. An assumed witness premise is refused unless the statement's instance (`sat`, the one
+non-vacuity obligation of the whole statement) covers it and is witnessed: by a theorem among
+`candidates` (the run's generated modules), a claim the statement makes outright, or `covered?`,
+a checked non-vacuity companion of exactly that instance. -/
+def audit (stmt : Expr) (candidates : Array (Name × Expr)) (covered? : Option Name := none) :
+    MetaM (Array Finding × Option String) := do
+  let full? ← try some <$> instanceOfStatement stmt catch _ => pure none
+  let ((_, _), out) ← ((walk full? {} stmt).run {}).run {}
+  let fullWitness ← match full?, covered? with
+    | some _, some n => pure (some n)
+    | some full, none => witnessFor full candidates out.facts
+    | none, _ => pure none
+  let fs := out.findings.map fun f =>
+    if f.position == "hypothesis" && f.kind == .witness then
+      { f with witness? := if f.covered?.isSome then fullWitness else none, inst? := none }
+    else f
   let bad := fs.filter (·.refused)
   if bad.isEmpty then return (fs, none)
   return (fs, some ("the statement rests on a premise it does not prove: " ++
