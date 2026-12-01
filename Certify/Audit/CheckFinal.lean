@@ -7,6 +7,7 @@ import Certify.Audit.Premises
 import Certify.Audit.NonVacuity
 import Certify.Negative.Final
 import Certify.Statement.Refusal
+import Certify.Audit.LibraryTrust
 
 /-! # `certify check-final`: the checker of a published statement
 
@@ -565,8 +566,8 @@ def run (rt : Runtime := .production) (args : List String) : IO UInt32 := do
     if s.isEmpty then some [] else (s.splitOn ",").mapM (·.toNat?)
   let ctorArgs? ← match flagArgs?, reqArgs? with
     | some none, _ => return ← usage cmd "--ctor-args takes words separated by commas"
-    | some (some ws), some rs => if rs == ws.map Int.ofNat then pure (some ws) else
-        return ← usage cmd "--ctor-args differ from the request's constructor arguments"
+    | some (some _), some _ =>
+        return ← usage cmd "--ctor-args with a request: the request's constructor arguments are the run's; pass one or the other"
     | some (some ws), none => pure (some ws)
     | none, some rs => pure (if rs.all (0 ≤ ·) then some (rs.map Int.toNat) else none)
     | none, none => pure none

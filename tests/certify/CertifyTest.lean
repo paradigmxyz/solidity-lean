@@ -995,9 +995,11 @@ def invariantTests (c : Ctx) : T Unit := do
   -- OTHER's code, which the lifecycle installs. Without CANONICAL the lifecycle statement is
   -- declared outside the library's module.
   let invPkg (name bytes : String) (other : Option String := none) (prog := "2") (init := "initcode")
-      (ws := "[]") (canonical := true) : IO FilePath :=
-    fixture c name ([("Verify.ShapeCleanHigh", cleanMod), ("Verify.ShapeGeneric", genericMod),
-        ("Verify.Generic.Expected", expectedMod)] ++ (if canonical then [("Verify.Lifecycle.Route", lifeMod)] else []) ++
+      (ws := "[]") (canonical := true) (shadow := false) : IO FilePath :=
+    fixture c name ((if shadow then [("SolidCore.Refinement.Deploy", "def shadowed : Nat := 0\n")] else []) ++
+      [("Verify.ShapeCleanHigh", cleanMod), ("Verify.ShapeGeneric", genericMod),
+        ("Verify.Generic.Expected", expectedMod)] ++
+      (if canonical then [("Verify.Lifecycle.Route", (if shadow then "import SolidCore.Refinement.Deploy\n" else "") ++ lifeMod)] else []) ++
       [("ShapesStub", "import Verify.ShapeCleanHigh\nimport Verify.ShapeGeneric\nimport Verify.Generic.Expected\n" ++
           (if canonical then "import Verify.Lifecycle.Route\n" else "") ++ shapesStub ++ (if canonical then "" else lifeMod)),
       ("n.Helper", "import ShapesStub\n" ++ helperClean),
@@ -1018,12 +1020,20 @@ def invariantTests (c : Ctx) : T Unit := do
       ("n.Final", finalSrc (s!"theorem satisfiable : Satisfiable := ⟨⟨fun _ => 0, Nat.zero_le _, {cz}⟩, True, trivial⟩\n" ++
         s!"theorem final : Statement := ⟨rfl, {if other.isSome then plainPf else cleanPf}, " ++ (other.map (fun _ => s!"{cleanPf}, ")).getD "" ++
         s!"⟨{cz}, fun _ h => And.right h⟩, ⟨rfl⟩, fun p => Classical.em p⟩"))])
-  -- The run's creation inputs: the creation bytes 0x0102 and no argument words.
-  let run (d : FilePath) (hex : String) (flags := ["--init", "0102", "--ctor-args", ""]) : IO Result :=
-    certify c d (["check-final", "n", "n.Helper", hex] ++ flags)
+  -- The run's creation inputs: the creation bytes 0x0102 and no argument words. The fixture's
+  -- `Verify` modules stand for the pinned library (CERTIFY_TRUSTED_ROOTS), unless UNTRUSTED.
+  let run (d : FilePath) (hex : String) (flags := ["--init", "0102", "--ctor-args", ""]) (untrusted := false) :
+      IO Result := do
+    let rd ← IO.FS.realPath d
+    let roots := if untrusted then [] else [("CERTIFY_TRUSTED_ROOTS", some s!"{rd}=Verify")]
+    certify c d (["check-final", "n", "n.Helper", hex] ++ flags) (env := roots.toArray)
   let r ← run (← invPkg "cf-inv-clean" "[96, 128, 96]") "608060"
   check "check-final accepts a storage invariant the statement claims beside its shape and the run's deployment, for the run's bytes without foreign writers"
     ((verdict r).ok && (rows r).any (·.witness == some "SolidCore.Refinement.Shapes.StorageInvariant")) s!"{r.out}{r.err}"
+  let dep := (r.json.getObjValAs? Certify.Audit.CheckFinal.InvariantDeployment "invariant_deployment").toOption
+  check "it reports the deployment it bound: the creation bytes' digest, the argument words and the library's oleans"
+    (dep.any fun x => x.init_sha256 == Certify.Sha256.hexDigest ⟨#[1, 2]⟩ && x.init_bytes == 2 && x.ctor_args.isEmpty &&
+      x.library.size == 5 && x.library.all (·.olean.endsWith ".olean")) (toString (r.json.getObjValD "invariant_deployment"))
   let r ← run (← invPkg "cf-inv-pushdata" "[96, 244, 96]") "60f460"
   check "it reads 0xf4 inside PUSH1 data as data" (verdict r).ok s!"{r.out}{r.err}"
   for (b, h, op) in [("[96, 128, 244]", "6080f4", "DELEGATECALL"), ("[96, 128, 242]", "6080f2", "CALLCODE"),
@@ -1068,6 +1078,14 @@ def invariantTests (c : Ctx) : T Unit := do
   let r ← run (← invPkg "cf-inv-noncanonical" "[96, 128, 96]" (canonical := false)) "608060"
   refused "a lifecycle statement declared outside the library's module" r
   check "it is named" (contains (why r) "not the library's Verify.Lifecycle.Route") (why r)
+  -- Bound to the pinned library's oleans: the same modules, not the pinned library's, are refused;
+  -- so is a library module whose import a run's module of the same name shadows.
+  let r ← run (← invPkg "cf-inv-untrusted" "[96, 128, 96]") "608060" (untrusted := true)
+  refused "a storage invariant whose library declarations are not the pinned library's oleans" r
+  check "it is named" (contains (why r) "is not an olean of the pinned library") (why r)
+  let r ← run (← invPkg "cf-inv-shadow" "[96, 128, 96]" (shadow := true)) "608060"
+  refused "a library module that imports a module the run shadows" r
+  check "it is named" (contains (why r) "imports SolidCore.Refinement.Deploy, which is not an olean of the pinned library") (why r)
 
 /-! ## The replay's memory admission and strict command lines -/
 
