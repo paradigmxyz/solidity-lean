@@ -8,6 +8,10 @@ The report of a run with a refutation (the false-ensures `Events` bundle of
 Certify/Tests/SpecConnectRefute.lean) names the refutation's declaration, which exists, with its
 statement and axioms. Then `importedMismatch?`: an imported bundle with its constants beside it
 agrees with a document only when the document states exactly those constants, with their values.
+Then the one rule that binds a bundle on both paths (`bindContractExport`): a bundle not defined is
+defined from the document with exactly the constants it states, and then binds as imported; beside
+any of the five constants already defined, whether the document states it or says it is absent, it
+is refused and nothing is defined.
 -/
 
 open Lean Elab Command Certify.Schema Certify.SpecConnect
@@ -64,3 +68,26 @@ open Certify.Tests.Imported in
   for (what, c, want) in cases do
     let got ← importedMismatch? B c
     unless got == want do throwError "{what}: expected {want}, got {got}"
+
+open Certify.Tests.Imported in
+#eval show MetaM Unit from do
+  let B := `Certify.Tests.Imported.Fresh
+  let all : ContractExport := { exportOf (some 1) (ctorSets := some []) with ghostSets := some [] }
+  let cases : List (String × ContractExport) := [("all but the refusal", all),
+    ("a refusal only", exportOf none (refused := some "no")), ("none", exportOf none)]
+  for (what, c) in cases do
+    withoutModifyingEnv do
+      let .ok false ← bindContractExport B c | throwError "{what}: the bundle is not defined from the document"
+      for (n, v) in companionsOf B c do
+        unless (← getEnv).contains n == v.isSome do
+          throwError "{what}: {n} is {if v.isSome then "not defined" else "defined"}"
+      let .ok true ← bindContractExport B c | throwError "{what}: the defined bundle does not bind as imported"
+    for (n, v) in companionsOf B c do
+      withoutModifyingEnv do
+        let (ty, val) := v.getD (mkConst ``Nat, toExpr (0 : Nat))
+        addDef n ty val
+        let want := s!"{n} is already defined, but the bundle {B} is not, so the spec_export document cannot define them"
+        match ← bindContractExport B c with
+        | .error why => unless why == want do throwError "{what}, {n}: {why}"
+        | .ok _ => throwError "{what}, {n} ({if v.isSome then "stated" else "absent"}): bound beside it"
+        if (← getEnv).contains B then throwError "{what}, {n}: {B} was defined"

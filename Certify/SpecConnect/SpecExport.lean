@@ -408,8 +408,28 @@ def importedMismatch? (B : Name) (c : ContractExport) : MetaM (Option String) :=
         return some s!"the imported {n} is not the spec_export document's"
   return none
 
-/-- `certify_spec_bundle B from "path"`: define `B : Bundle` from the `spec_export` document at `path`
-(its keys checked for duplicates, its envelope opened, its body read strictly). -/
+/-- Bind the export `c` of the bundle `B`, by one rule whether `B` is imported or defined here,
+before anything is proved of it. When `B` is not defined, none of the constants beside it
+(`companionsOf`: those the export states and those it says are absent) may be defined either, and
+they are all defined from the document (`addContractExport`). Then, either way, the environment
+must state exactly the export (`importedMismatch?`): `B` the document's bundle, and beside it
+exactly the constants the document states, each with its type and value, and none it says is absent.
+`true` when `B` was imported, or why the environment and the document disagree. -/
+def bindContractExport (B : Name) (c : ContractExport) : MetaM (Except String Bool) := do
+  let imported := (← getEnv).contains B
+  unless imported do
+    for (n, _) in companionsOf B c do
+      if (← getEnv).contains n then
+        return .error s!"{n} is already defined, but the bundle {B} is not, so the spec_export document cannot define them"
+    addContractExport B c
+  match ← importedMismatch? B c with
+  | some why => return .error why
+  | none => return .ok imported
+
+/-- `certify_spec_bundle B from "path"`: define `B : Bundle` and the constants beside it from the
+`spec_export` document at `path` (its keys checked for duplicates, its envelope opened, its body
+read strictly), by the rule the spec connection binds a bundle with (`bindContractExport`): `B` and
+every one of those constants, stated or absent, must not be defined yet. -/
 syntax (name := certifySpecBundle) "certify_spec_bundle " ident " from " str : command
 
 @[command_elab certifySpecBundle, inherit_doc certifySpecBundle]
@@ -420,6 +440,9 @@ def elabCertifySpecBundle : CommandElab := fun stx => do
   let ce ← match Schema.parseDocument text >>= Schema.openEnvelope "spec_export" >>= (contractOfJson · "") with
     | .ok b => pure b
     | .error e => throwError "certify_spec_bundle: {path}: {e}"
-  liftCoreM <| addContractExport name ce
+  if (← getEnv).contains name then throwError "certify_spec_bundle: {name} is already defined"
+  match ← liftTermElabM (bindContractExport name ce) with
+  | .ok _ => pure ()
+  | .error why => throwError "certify_spec_bundle: {path}: {why}"
 
 end Certify.SpecConnect

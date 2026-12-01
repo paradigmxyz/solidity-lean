@@ -10,12 +10,14 @@ The spec connection as a part of `#certify` (Certify/Command.lean): the configur
 
 * The core module's namespace is `<request.module>.Lowering`, the connection's `<request.name>.SpecConnect`.
 * The bundle is the `spec_export` document's contract `request.contract` (a document with several
-  contracts never yields one by default). When the run's exported spec module
-  (`<module>.gen.<C>.Spec.<C>`) is imported, the document's bundle must be it, and the constants beside
-  it (`<C>_ghostSets`, `<C>_ghostRefused`, `<C>_ctor`, `<C>_ctorRefused`, `<C>_ctorGhostSets`) must be
-  exactly those the document states, each with its value, and none it says is absent
-  (`importedMismatch?`: the elaborator's definitional equality, the kernel's when the module checks);
-  otherwise this part defines them all from the document.
+  contracts never yields one by default). One rule binds it before anything is proved
+  (`bindContractExport`), whether the run's exported spec module (`<module>.gen.<C>.Spec.<C>`) is
+  imported or not. When the bundle is not defined, none of the constants beside it (`<C>_ghostSets`,
+  `<C>_ghostRefused`, `<C>_ctor`, `<C>_ctorRefused`, `<C>_ctorGhostSets`) may be defined either,
+  and this part defines them all from the document. Then, either way, the bundle must be the
+  document's, and the constants beside it exactly those the document states, each with its value,
+  and none it says is absent (`importedMismatch?`: the elaborator's definitional equality, the
+  kernel's when the module checks).
 * `any_caller` and the routes come from the request (`configOfRequest`: a `loopErasure` or `while` route
   selects `--loops` and the core module `<module>.LoopCore`, a `while` route its obligation module
   `<name>.Loops.<F>.Obl`, an `unrolled` one the unrolled stage); the constructor's arguments from the
@@ -105,12 +107,14 @@ elab_rules : command
       | .error e => throwError "spec_connect: {e}"
     let C := req.contract.toName
     let bundle := req.module.toName ++ `gen ++ C ++ `Spec ++ C
-    if (← getEnv).contains bundle then
-      if let some why ← liftTermElabM (importedMismatch? bundle ce) then throwError "spec_connect: {why}"
-      PartM.probe "bundle" (Json.mkObj [("constant", toJson bundle.toString), ("from", "imported module")])
-    else
-      liftCoreM <| addContractExport bundle ce
-      PartM.probe "bundle" (Json.mkObj [("constant", toJson bundle.toString), ("from", "spec_export")])
+    -- One rule binds the bundle and the constants beside it, imported or defined here, before
+    -- anything is proved of it.
+    let bound ← liftTermElabM (bindContractExport bundle ce)
+    let imported ← match bound with
+      | .ok imported => pure imported
+      | .error why => throwError "spec_connect: {why}"
+    PartM.probe "bundle" (Json.mkObj [("constant", toJson bundle.toString),
+      ("from", if imported then "imported module" else "spec_export")])
     let cfg := configOfRequest (← getEnv) req bundle
     let mod := cfg.moduleName
     let (_, s) ← liftM (m := CommandElabM) ((runSpec mod cfg).run { log := false })
