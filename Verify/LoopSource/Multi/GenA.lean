@@ -207,6 +207,31 @@ def check (cfg : Config) (Is : List F) (μs : WExpr) : IO UInt32 := do
     IO.eprintln s!"abstract check: refused: {why}\n{shown}"
     return 2
 
+/-! ## From the emitted sequents to the obligations -/
+
+/-- The sequents the route computes for a run's configuration, proposed invariants and coupling. -/
+def allSeqsOf (cfg : Config) (Is : List F) (μs : WExpr) (θs : List WExpr) (X : List F) :
+    Option (List Seq) := do
+  let d ← (dataA cfg).toOption
+  let (le, li) ← cfg.cut.check .off cfg.stage0 cfg.sel cfg.nargs
+  let ss ← whileSeqsA d.E d.wd Is μs
+  some (coupledSeqs d.E d.wd cfg.nargs (fun j => θs.getD j (.lit 0)) Is X cfg.cut.cases d.T le li ++ ss)
+
+/-- **The emitted sequents, valid, give the source obligations and the coupled MIR sequents.** -/
+theorem allSeqsOf_sound {cfg : Config} {Is : List F} {μs : WExpr} {θs : List WExpr} {X : List F}
+    {all : List Seq} (h : allSeqsOf cfg Is μs θs X = some all) (hv : ∀ s ∈ all, s.Valid)
+    {d : DataA} (hd : dataA cfg = .ok d) {le li : List (Facts × Out)}
+    (hc : cfg.cut.check .off cfg.stage0 cfg.sel cfg.nargs = some (le, li)) :
+    OblA d.E d.wd (InvP Is) (measP μs) ∧
+      CoupledValid d.E d.wd cfg.nargs (fun j => θs.getD j (.lit 0)) Is X cfg.cut.cases d.T le li := by
+  simp only [allSeqsOf, hd, Except.toOption, hc, Option.bind_eq_bind, Option.bind_some,
+    Option.bind_eq_some_iff] at h
+  obtain ⟨ss, hss, h⟩ := h
+  simp only [Option.some.injEq] at h
+  subst h
+  exact ⟨oblA_of_whileSeqsA hss fun s hs => hv s (List.mem_append_right _ hs),
+    coupledValid_of_seqs fun s hs => hv s (List.mem_append_left _ hs)⟩
+
 /-! ## Emission of the sequent module -/
 
 /-- **Emit** the module stating every coupled and source sequent, each with its `wordnormW` proof, and the
@@ -244,15 +269,18 @@ def emit (cfg : Config) (Is : List F) (μs : WExpr) (cfgText path : String) : IO
     s!"def θs : List SolidCore.Refinement.Generic.WExpr := {one (reprStr θ)}\n\n" ++
     s!"def X : List Verify.LoopSource.Equiv.Inv.F := {one (reprStr X)}\n\n" ++
     "/-- The sequents the route computes from this run's source, cut and proposed invariants. -/\n" ++
-    "def allV : Option (List Verify.LoopSource.Equiv.Inv.Seq) := do\n" ++
-    "  let d ← (dataA cfg).toOption\n" ++
-    "  let (le, li) ← cfg.cut.check .off cfg.stage0 cfg.sel cfg.nargs\n" ++
-    "  let ss ← whileSeqsA d.E d.wd Is μs\n" ++
-    "  some (coupledSeqs d.E d.wd cfg.nargs (fun j => θs.getD j (.lit 0)) Is X cfg.cut.cases d.T le li ++ ss)\n\n" ++
+    "def allV : Option (List Verify.LoopSource.Equiv.Inv.Seq) := allSeqsOf cfg Is μs θs X\n\n" ++
     defs ++ "\n" ++
     s!"def all : List Verify.LoopSource.Equiv.Inv.Seq := {lit}\n\n" ++
     "kernel_rfl all_eq allV (some all)\n\n" ++
     s!"theorem valid : ∀ s ∈ all, Verify.LoopSource.Equiv.Inv.Seq.Valid s :=\n  show ∀ s ∈ {lit}, Verify.LoopSource.Equiv.Inv.Seq.Valid s from\n  {conj}\n\n" ++
+    "/-- **The obligations**: the source loop's and the coupled MIR leaves', from the checked sequents. -/\n" ++
+    "theorem obls {d : DataA} (hd : dataA cfg = .ok d) {le li : List (SolidCore.Refinement.Generic.Facts × Verify.LoopSource.Equiv.Out)}\n" ++
+    "    (hc : cfg.cut.check .off cfg.stage0 cfg.sel cfg.nargs = some (le, li)) :\n" ++
+    "    OblA d.E d.wd (Verify.LoopSource.Invariant.InvP Is) (Verify.LoopSource.Invariant.measP μs) ∧\n" ++
+    "      CoupledValid d.E d.wd cfg.nargs (fun j => θs.getD j (.lit 0)) Is X cfg.cut.cases d.T le li :=\n" ++
+    "  allSeqsOf_sound all_eq valid hd hc\n\n" ++
+    "#print axioms obls\n\n" ++
     s!"end {cfg.ns}.Abs\n"
   IO.FS.writeFile path text
   IO.println s!"\{\"format\":\"abstract emit 1\",\"path\":{qs path},\"coupled\":{cs.length},\"source\":{ss.length},\"X\":{X.length}}"
