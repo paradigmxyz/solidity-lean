@@ -440,9 +440,10 @@ end Verify.Gas.Loop.Test.Bump
 theorem Verify.Gas.Loop.Test.BumpFinal.certified_congr_nonvacuous :
     ∃ (S : SolarTV.Sem) (p : S.Prog) (code : ByteArray) (V V' : Call → Prop)
       (A P : Call → Observable → Prop) (G : Call → Nat),
-      (∀ call, V' call → V call) ∧ (∀ call, V call → V' call) ∧ Shapes.Certified S p code V A P G := by
+      (∀ call, V' call → V call) ∧ (∀ call, V call → V' call) ∧ Shapes.Certified S p code V A P G ∧
+      ∃ call, V' call := by
   obtain ⟨c, -, h⟩ := Test.Bump.bump_per_call
-  exact ⟨stmtSem, c, SolarTV.Milestone.X.code, _, _, _, _, _, fun _ h => h, fun _ h => h, h⟩
+  exact ⟨stmtSem, c, SolarTV.Milestone.X.code, _, _, _, _, _, fun _ h => h, fun _ h => h, h, h.inhabited⟩
 
 theorem Verify.Gas.Loop.Test.BumpGen.covers_nonvacuous :
     ∃ (σ : List (Nat × Nat)) (a : Nat), a < 2 ^ 256 ∧ Verify.Gas.Loop.callGas 1414400 3536012 a < 2 ^ 64 :=
@@ -752,78 +753,78 @@ end Verify.Gas.Loop.Test.Mutant
 #print axioms Verify.Gas.Loop.Test.Mutant.not_resources_past_unbound
 
 /-- info: Verify.Gas.Loop.LTree.gas_eq | no hypotheses | -
-Verify.Gas.Loop.LTree.gas_mono | 1 hypotheses | Verify.Gas.Loop.LTree.gas_mono_nonvacuous: matched
-Verify.Gas.Loop.Leads.mono | 2 hypotheses | Verify.Gas.Loop.Leads.mono_nonvacuous: matched
-Verify.Gas.Loop.Leads.seq | 2 hypotheses | Verify.Gas.Loop.Leads.seq_nonvacuous: matched
-Verify.Gas.Loop.Test.Bump.bump_not_certified_past | 1 hypotheses | Verify.Gas.Loop.Test.Bump.bump_not_certified_past_nonvacuous: matched
-Verify.Gas.Loop.Test.Bump.bump_past | 1 hypotheses | Verify.Gas.Loop.Test.Bump.bump_past_nonvacuous: matched
-Verify.Gas.Loop.Test.Bump.bump_per_call | no hypotheses | -
-Verify.Gas.Loop.Test.Bump.bump_per_call_exit_unsat | no hypotheses | -
+Verify.Gas.Loop.LTree.gas_mono | 1 explicit, 0 hidden | Verify.Gas.Loop.LTree.gas_mono_nonvacuous: matched
+Verify.Gas.Loop.Leads.mono | 2 explicit, 0 hidden | Verify.Gas.Loop.Leads.mono_nonvacuous: matched
+Verify.Gas.Loop.Leads.seq | 2 explicit, 0 hidden | Verify.Gas.Loop.Leads.seq_nonvacuous: matched
+Verify.Gas.Loop.Test.Bump.bump_not_certified_past | 1 explicit, 0 hidden | Verify.Gas.Loop.Test.Bump.bump_not_certified_past_nonvacuous: matched
+Verify.Gas.Loop.Test.Bump.bump_past | 1 explicit, 1 hidden | Verify.Gas.Loop.Test.Bump.bump_past_nonvacuous: matched
+Verify.Gas.Loop.Test.Bump.bump_per_call | 0 explicit, 1 hidden | Verify.Gas.Loop.Test.Bump.bump_per_call_nonvacuous: matched
+Verify.Gas.Loop.Test.Bump.bump_per_call_exit_unsat | no hypotheses (a refutation) | -
 Verify.Gas.Loop.Test.Bump.exit_eq | no hypotheses | -
-Verify.Gas.Loop.Test.Bump.fits_call | 2 hypotheses | Verify.Gas.Loop.Test.Bump.fits_call_nonvacuous: matched
+Verify.Gas.Loop.Test.Bump.fits_call | 2 explicit, 0 hidden | Verify.Gas.Loop.Test.Bump.fits_call_nonvacuous: matched
 Verify.Gas.Loop.Test.Bump.fits_kmax | no hypotheses | -
 Verify.Gas.Loop.Test.Bump.fits_max | no hypotheses | -
 Verify.Gas.Loop.Test.Bump.fits_zero | no hypotheses | -
 Verify.Gas.Loop.Test.Bump.gas_kmax | no hypotheses | -
 Verify.Gas.Loop.Test.Bump.gas_kmax_lit | no hypotheses | -
 Verify.Gas.Loop.Test.Bump.gas_zero_lit | no hypotheses | -
-Verify.Gas.Loop.Test.Bump.iters_bumpCall | 1 hypotheses | Verify.Gas.Loop.Test.Bump.iters_bumpCall_nonvacuous: matched
-Verify.Gas.Loop.Test.Bump.le | 1 hypotheses | Verify.Gas.Loop.Test.Bump.le_nonvacuous: matched
-Verify.Gas.Loop.Test.Bump.not_fits_succ | no hypotheses | -
-Verify.Gas.Loop.Test.Bump.own | 1 hypotheses | Verify.Gas.Loop.Test.Bump.own_nonvacuous: matched
+Verify.Gas.Loop.Test.Bump.iters_bumpCall | 1 explicit, 0 hidden | Verify.Gas.Loop.Test.Bump.iters_bumpCall_nonvacuous: matched
+Verify.Gas.Loop.Test.Bump.le | 1 explicit, 0 hidden | Verify.Gas.Loop.Test.Bump.le_nonvacuous: matched
+Verify.Gas.Loop.Test.Bump.not_fits_succ | no hypotheses (a refutation) | -
+Verify.Gas.Loop.Test.Bump.own | 1 explicit, 0 hidden | Verify.Gas.Loop.Test.Bump.own_nonvacuous: matched
 Verify.Gas.Loop.Test.Bump.past_max | no hypotheses | -
 Verify.Gas.Loop.Test.Bump.per_iter | no hypotheses | -
-Verify.Gas.Loop.Test.Bump.resources_evmir_per_call | no hypotheses | -
-Verify.Gas.Loop.Test.Bump.tier_le | 1 hypotheses | Verify.Gas.Loop.Test.Bump.tier_le_nonvacuous: matched
+Verify.Gas.Loop.Test.Bump.resources_evmir_per_call | 0 explicit, 1 hidden | Verify.Gas.Loop.Test.Bump.resources_evmir_per_call_nonvacuous: matched
+Verify.Gas.Loop.Test.Bump.tier_le | 1 explicit, 0 hidden | Verify.Gas.Loop.Test.Bump.tier_le_nonvacuous: matched
 Verify.Gas.Loop.Test.Bump.valid_kmax | no hypotheses | -
-Verify.Gas.Loop.Test.BumpFinal.certified_congr | 3 hypotheses | Verify.Gas.Loop.Test.BumpFinal.certified_congr_nonvacuous: matched
-Verify.Gas.Loop.Test.BumpFinal.expected_certified | no hypotheses | -
-Verify.Gas.Loop.Test.BumpFinal.expected_part | no hypotheses | -
+Verify.Gas.Loop.Test.BumpFinal.certified_congr | 3 explicit, 1 hidden | Verify.Gas.Loop.Test.BumpFinal.certified_congr_nonvacuous: matched
+Verify.Gas.Loop.Test.BumpFinal.expected_certified | 0 explicit, 1 hidden | Verify.Gas.Loop.Test.BumpFinal.expected_certified_nonvacuous: matched
+Verify.Gas.Loop.Test.BumpFinal.expected_part | 0 explicit, 1 hidden | Verify.Gas.Loop.Test.BumpFinal.expected_part_nonvacuous: matched
 Verify.Gas.Loop.Test.BumpFinal.expected_witness | no hypotheses | -
-Verify.Gas.Loop.Test.BumpFinal.single | no hypotheses | -
-Verify.Gas.Loop.Test.BumpGen.covers | 2 hypotheses | Verify.Gas.Loop.Test.BumpGen.covers_nonvacuous: matched
+Verify.Gas.Loop.Test.BumpFinal.single | 0 explicit, 1 hidden | Verify.Gas.Loop.Test.BumpFinal.single_nonvacuous: matched
+Verify.Gas.Loop.Test.BumpGen.covers | 2 explicit, 0 hidden | Verify.Gas.Loop.Test.BumpGen.covers_nonvacuous: matched
 Verify.Gas.Loop.Test.BumpGen.exit_eq | no hypotheses | -
-Verify.Gas.Loop.Test.BumpGen.iters_eq | 1 hypotheses | Verify.Gas.Loop.Test.BumpGen.iters_eq_nonvacuous: matched
+Verify.Gas.Loop.Test.BumpGen.iters_eq | 1 explicit, 0 hidden | Verify.Gas.Loop.Test.BumpGen.iters_eq_nonvacuous: matched
 Verify.Gas.Loop.Test.BumpGen.per_iter | no hypotheses | -
-Verify.Gas.Loop.Test.BumpGen.resources | no hypotheses | -
+Verify.Gas.Loop.Test.BumpGen.resources | 0 explicit, 1 hidden | Verify.Gas.Loop.Test.BumpGen.resources_nonvacuous: matched
 Verify.Gas.Loop.Test.Mutant.fits_iff_dropped | no hypotheses | -
 Verify.Gas.Loop.Test.Mutant.fits_iff_swapped | no hypotheses | -
 Verify.Gas.Loop.Test.Mutant.not_resources_past_unbound | no hypotheses | -
-Verify.Gas.Loop.Test.Tree.fit_nested | 3 hypotheses | Verify.Gas.Loop.Test.Tree.fit_nested_nonvacuous: matched
+Verify.Gas.Loop.Test.Tree.fit_nested | 3 explicit, 0 hidden | Verify.Gas.Loop.Test.Tree.fit_nested_nonvacuous: matched
 Verify.Gas.Loop.Test.Tree.gas_nested | no hypotheses | -
 Verify.Gas.Loop.Test.Tree.gas_seq | no hypotheses | -
-Verify.Gas.Loop.Test.Tree.resources_tree | no hypotheses | -
+Verify.Gas.Loop.Test.Tree.resources_tree | 0 explicit, 1 hidden | Verify.Gas.Loop.Test.Tree.resources_tree_nonvacuous: matched
 Verify.Gas.Loop.Test.Tree.tree_gas | no hypotheses | -
-Verify.Gas.Loop.TreeRuns.ends | 1 hypotheses | Verify.Gas.Loop.TreeRuns.ends_nonvacuous: matched
-Verify.Gas.Loop.TreeRuns.leads | 1 hypotheses | Verify.Gas.Loop.TreeRuns.leads_nonvacuous: matched
-Verify.Gas.Loop.callGas_mono | 1 hypotheses | Verify.Gas.Loop.callGas_mono_nonvacuous: matched
+Verify.Gas.Loop.TreeRuns.ends | 1 explicit, 0 hidden | Verify.Gas.Loop.TreeRuns.ends_nonvacuous: matched
+Verify.Gas.Loop.TreeRuns.leads | 1 explicit, 0 hidden | Verify.Gas.Loop.TreeRuns.leads_nonvacuous: matched
+Verify.Gas.Loop.callGas_mono | 1 explicit, 0 hidden | Verify.Gas.Loop.callGas_mono_nonvacuous: matched
 Verify.Gas.Loop.callGas_succ | no hypotheses | -
-Verify.Gas.Loop.certified_per_call | 4 hypotheses | Verify.Gas.Loop.certified_per_call_nonvacuous: matched
-Verify.Gas.Loop.equiv_past | 2 hypotheses | Verify.Gas.Loop.equiv_past_nonvacuous: matched
-Verify.Gas.Loop.exists_per_call_of_join | 6 hypotheses | Verify.Gas.Loop.exists_per_call_of_join_nonvacuous: matched
-Verify.Gas.Loop.fit_of_le | 2 hypotheses | Verify.Gas.Loop.fit_of_le_nonvacuous: matched
-Verify.Gas.Loop.fits_iff | 2 hypotheses | Verify.Gas.Loop.fits_iff_nonvacuous: matched
+Verify.Gas.Loop.certified_per_call | 4 explicit, 1 hidden | Verify.Gas.Loop.certified_per_call_nonvacuous: matched
+Verify.Gas.Loop.equiv_past | 2 explicit, 1 hidden | Verify.Gas.Loop.equiv_past_nonvacuous: matched
+Verify.Gas.Loop.exists_per_call_of_join | 6 explicit, 1 hidden | Verify.Gas.Loop.exists_per_call_of_join_nonvacuous: matched
+Verify.Gas.Loop.fit_of_le | 2 explicit, 0 hidden | Verify.Gas.Loop.fit_of_le_nonvacuous: matched
+Verify.Gas.Loop.fits_iff | 2 explicit, 0 hidden | Verify.Gas.Loop.fits_iff_nonvacuous: matched
 Verify.Gas.Loop.fuel_single | no hypotheses | -
 Verify.Gas.Loop.gasBoundL_iters | no hypotheses | -
 Verify.Gas.Loop.gasBoundL_single | no hypotheses | -
 Verify.Gas.Loop.gasBoundL_tree | no hypotheses | -
-Verify.Gas.Loop.iters1_call | 2 hypotheses | Verify.Gas.Loop.iters1_call_nonvacuous: matched
+Verify.Gas.Loop.iters1_call | 2 explicit, 0 hidden | Verify.Gas.Loop.iters1_call_nonvacuous: matched
 Verify.Gas.Loop.kloops | no hypotheses | -
 Verify.Gas.Loop.kwithin | no hypotheses | -
-Verify.Gas.Loop.le1 | 2 hypotheses | Verify.Gas.Loop.le1_nonvacuous: matched
-Verify.Gas.Loop.le_kmax | 4 hypotheses | Verify.Gas.Loop.le_kmax_nonvacuous: matched
-Verify.Gas.Loop.nonvac_per_call_of_join | 4 hypotheses | Verify.Gas.Loop.nonvac_per_call_of_join_nonvacuous: matched
-Verify.Gas.Loop.not_certified_past | 2 hypotheses | Verify.Gas.Loop.not_certified_past_nonvacuous: matched
-Verify.Gas.Loop.not_fits_of_exit | 1 hypotheses | Verify.Gas.Loop.not_fits_of_exit_nonvacuous: matched
-Verify.Gas.Loop.not_resources_past | 2 hypotheses | Verify.Gas.Loop.not_resources_past_nonvacuous: matched
-Verify.Gas.Loop.own1 | 2 hypotheses | Verify.Gas.Loop.own1_nonvacuous: matched
-Verify.Gas.Loop.reach_trans | 2 hypotheses | Verify.Gas.Loop.reach_trans_nonvacuous: matched
-Verify.Gas.Loop.resources_of_tree | 7 hypotheses | Verify.Gas.Loop.resources_of_tree_nonvacuous: matched
-Verify.Gas.Loop.resources_per_call | 7 hypotheses | Verify.Gas.Loop.resources_per_call_nonvacuous: matched
-Verify.Gas.Loop.tier1_fits | 3 hypotheses | Verify.Gas.Loop.tier1_fits_nonvacuous: matched
-Verify.Gas.Loop.total_of_tree | 2 hypotheses | Verify.Gas.Loop.total_of_tree_nonvacuous: matched
-Verify.Gas.Loop.total_per_call | 2 hypotheses | Verify.Gas.Loop.total_per_call_nonvacuous: matched
-Verify.Gas.Loop.treeRuns_of_loops | 1 hypotheses | Verify.Gas.Loop.treeRuns_of_loops_nonvacuous: matched
-Verify.Gas.Loop.within_trans | 2 hypotheses | Verify.Gas.Loop.within_trans_nonvacuous: matched -/
+Verify.Gas.Loop.le1 | 2 explicit, 0 hidden | Verify.Gas.Loop.le1_nonvacuous: matched
+Verify.Gas.Loop.le_kmax | 4 explicit, 0 hidden | Verify.Gas.Loop.le_kmax_nonvacuous: matched
+Verify.Gas.Loop.nonvac_per_call_of_join | 4 explicit, 0 hidden | Verify.Gas.Loop.nonvac_per_call_of_join_nonvacuous: matched
+Verify.Gas.Loop.not_certified_past | 2 explicit, 0 hidden | Verify.Gas.Loop.not_certified_past_nonvacuous: matched
+Verify.Gas.Loop.not_fits_of_exit | 1 explicit, 0 hidden | Verify.Gas.Loop.not_fits_of_exit_nonvacuous: matched
+Verify.Gas.Loop.not_resources_past | 2 explicit, 0 hidden | Verify.Gas.Loop.not_resources_past_nonvacuous: matched
+Verify.Gas.Loop.own1 | 2 explicit, 0 hidden | Verify.Gas.Loop.own1_nonvacuous: matched
+Verify.Gas.Loop.reach_trans | 2 explicit, 0 hidden | Verify.Gas.Loop.reach_trans_nonvacuous: matched
+Verify.Gas.Loop.resources_of_tree | 7 explicit, 1 hidden | Verify.Gas.Loop.resources_of_tree_nonvacuous: matched
+Verify.Gas.Loop.resources_per_call | 7 explicit, 1 hidden | Verify.Gas.Loop.resources_per_call_nonvacuous: matched
+Verify.Gas.Loop.tier1_fits | 3 explicit, 0 hidden | Verify.Gas.Loop.tier1_fits_nonvacuous: matched
+Verify.Gas.Loop.total_of_tree | 2 explicit, 0 hidden | Verify.Gas.Loop.total_of_tree_nonvacuous: matched
+Verify.Gas.Loop.total_per_call | 2 explicit, 0 hidden | Verify.Gas.Loop.total_per_call_nonvacuous: matched
+Verify.Gas.Loop.treeRuns_of_loops | 1 explicit, 0 hidden | Verify.Gas.Loop.treeRuns_of_loops_nonvacuous: matched
+Verify.Gas.Loop.within_trans | 2 explicit, 0 hidden | Verify.Gas.Loop.within_trans_nonvacuous: matched -/
 #guard_msgs (whitespace := lax) in
 #audit_nonvacuous
