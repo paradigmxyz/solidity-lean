@@ -165,4 +165,22 @@ theorem runtime_run_cleanN {c : TypeCheck.CheckedContract} {σ : List (Nat × Na
 #guard_msgs in
 #print axioms runtime_run_cleanN
 
+/-! ## Prefixes that are single normal leaves -/
+
+/-- Prefixes that are single normal leaves always reach the loop. -/
+theorem bothGo_leaves {S0 S1 : SymState} (ρ : Val) :
+    bothGo (.leaf (.normal S0)) (.leaf (.normal S1)) ρ :=
+  ⟨⟨S0, rfl⟩, ⟨S1, rfl⟩⟩
+
+/-- With such prefixes the source's end valuation is the loop's own exit. -/
+theorem srcVal_leaves {E : EraseEnv} {wd : WhileData} {S0 S1 : SymState} (ρ : Val) :
+    srcVal E wd (bothGo (.leaf (.normal S0)) (.leaf (.normal S1))) ρ = srcExit E wd ρ :=
+  srcVal_pos (bothGo_leaves ρ)
+
+/-- The source's end valuation for prefixes that always reach the loop is the one for `fun _ => True`. -/
+theorem srcVal_leaves_true {E : EraseEnv} {wd : WhileData} {S0 S1 : SymState} :
+    srcVal E wd (bothGo (.leaf (.normal S0)) (.leaf (.normal S1))) = srcVal E wd (fun _ => True) := by
+  funext ρ
+  rw [srcVal_leaves, srcVal_pos trivial]
+
 end Verify.LoopSource.Multi
