@@ -329,4 +329,23 @@ opaque OL : List Nat
 def bo : Prop := ∀ x ∈ OL, x > 0 → True
 #eval expectSatThrows ``bo "does not reduce to a list literal"
 
+-- A premise nested under an implication inside a hypothesis: a witness of the hypothesis (with P
+-- false) does not establish it, so the instance is refused.
+namespace ne1
+def S : Prop := ∀ x : Nat, (x > 5 → FootSeparated x) → True
+theorem inst : ∃ x : Nat, x > 5 → FootSeparated x := ⟨0, fun h => absurd h (by decide)⟩
+end ne1
+#eval expect ``ne1.S true "the statement's instance does not cover it"
+-- Its twin: the premise opened through a conjunction and an existential inside the hypothesis.
+namespace ne2
+def S : Prop := ∀ x : Nat, (x < 2 ∧ ∃ y : Nat, y = x ∧ FootSeparated y) → True
+theorem inst : ∃ x : Nat, x < 2 ∧ ∃ y : Nat, y = x ∧ FootSeparated y :=
+  ⟨0, by decide, 0, rfl, (by decide : 0 < 3)⟩
+end ne2
+#eval expect ``ne2.S false "proved by Certify.Tests.Premises.ne2.inst"
+-- A bounded quantifier whose membership is not List's own is not expanded as a list literal.
+def OddMem : Membership Nat (List Nat) := ⟨fun _ _ => False⟩
+def bm : Prop := ∀ x, @Membership.mem Nat (List Nat) OddMem [1] x → x > 0 → True
+#eval expectSat ``bm "∃ x, x ∈ [1] ∧ x > 0"
+
 end Certify.Tests.Premises

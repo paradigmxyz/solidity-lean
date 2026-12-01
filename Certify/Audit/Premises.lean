@@ -368,26 +368,6 @@ def witnessFor (inst : Expr) (candidates : Array (Name × Expr)) (facts : Array 
       if ok then return some c
   return none
 
-def record (full? : Option Expr) (p : Pos) (c : Name) (k : Kind) : AuditM Unit := do
-  let position := if p.pol then "claim" else "hypothesis"
-  let mut f : Finding := { premise := c, kind := k, position, path := p.path.reverse }
-  if !p.pol && k == .witness then
-    if let some full := full? then
-      let txt ← withOptions (fun o => o.setBool `pp.funBinderTypes true) (ppExpr full)
-      f := { f with instance? := some (toString txt), inst? := some full }
-    if let some h := p.root? then
-      -- The valid calls of a shape that proves its own `inhabited` field.
-      if let some v := p.shapeValid? then
-        let ok ← withNewMCtxDepth do
-          let m ← mkFreshExprMVar none
-          try withTransparency .default (isDefEq (mkApp v m) h) catch _ => pure false
-        if ok then f := { f with covered? := some "the shape's inhabited field" }
-      -- Elsewhere the instance covers it by construction: `sat` includes every hypothesis it
-      -- meets and refuses to build across an atom that reaches a premise.
-      if f.covered?.isNone && full?.isSome then
-        f := { f with covered? := some "the statement's instance, which holds every hypothesis it reaches" }
-  push f
-
 def unknown (p : Pos) (e : Expr) : AuditM Unit := do
   for c in ← premisesIn e do
     let k := ((← kindOf c).getD .runner)
@@ -469,10 +449,14 @@ partial def sat (e : Expr) (fuel : Nat := 1024) : AuditM (Option Expr) := do
   | .forallE n t b bi =>
     let t := t.headBeta
     if ← isProp t then
+      -- The hypothesis, opened so that every premise in it is a conjunct the instance establishes.
+      let opened ← satHyp t (fuel - 1)
       withLocalDecl n bi t fun h => do
         let body := (← sat (b.instantiate1 h) (fuel - 1)).getD (mkConst ``True)
-        if body.containsFVar h.fvarId! then return some (← mkExistsFVar h body)
-        return some (mkAnd' t body)
+        if body.containsFVar h.fvarId! then
+          let inner := if opened == t then body else mkAnd' opened body
+          return some (← mkExistsFVar h inner)
+        return some (mkAnd' opened body)
     else
       -- `∀ x ∈ l, B x` over a closed list literal is the finite conjunction of its members'
       -- `B a`: evaluated, not instantiated (`∀ kv ∈ [], …` holds, and asks for no member).
@@ -558,6 +542,43 @@ partial def sat (e : Expr) (fuel : Nat := 1024) : AuditM (Option Expr) := do
         opaqueAtom s!"{c}, which does not unfold" #[e]
         return none
 
+/-- A hypothesis `t` as the instance holds it, opened through conjunctions, existentials,
+single-constructor Prop structures and definitions down to every premise it reaches, so that the
+instance states each premise itself, not only a proposition implying it (`P → Sep x` holds when
+`P` fails). A hypothesis that reaches no premise is kept whole; one that reaches a premise
+anywhere else (under an implication, a disjunction, a negation, an atom) is refused. -/
+partial def satHyp (t : Expr) (fuel : Nat) : AuditM Expr := do
+  if fuel == 0 then throwError "the unfolding budget ran out"
+  let t := t.consumeMData.headBeta
+  unless ← mentionsE t do return t
+  if t.isAppOfArity ``And 2 then
+    return mkAnd' (← satHyp (t.getArg! 0) (fuel - 1)) (← satHyp (t.getArg! 1) (fuel - 1))
+  if t.isAppOfArity ``Exists 2 then
+    let ty := t.getArg! 0
+    let p := t.getArg! 1
+    let n := match p.consumeMData with | .lam n .. => n | _ => `x
+    return ← withLocalDecl n .default ty fun x => do
+      mkExistsFVar x (← satHyp (mkApp p x).headBeta (fuel - 1))
+  match t.getAppFn with
+  | .const c _ =>
+    if (← kindOf c).isSome then
+      opaqueAtom s!"the arguments of the premise {c}" t.getAppArgs
+      return t
+    if !atomLogic.contains c && !atomShapes.contains c then
+      if let some (.inductInfo iv) := (← getEnv).find? c then
+        let args := t.getAppArgs
+        if !iv.isRec && iv.numIndices == 0 && args.size == iv.numParams && iv.ctors.length == 1 then
+          let some (.ctorInfo cv) := (← getEnv).find? iv.ctors.head! | pure ()
+          let ty ← instantiateForall (cv.type.instantiateLevelParams cv.levelParams
+            t.getAppFn.constLevels!) args
+          return ← satHyp (← desugarFields ty) (fuel - 1)
+      else if let some t' ← step t then
+        return ← satHyp t' (fuel - 1)
+  | .proj .. | .lam .. =>
+    if let some t' ← step t then return ← satHyp t' (fuel - 1)
+  | _ => pure ()
+  throwError "a premise inside the hypothesis {t}, where the instance cannot state it: holding the hypothesis would not establish the premise"
+
 /-- `b` is the body of `∀ x, b`. When it is `x ∈ l → B x` (`Membership.mem` or `List.Mem`), with
 `l` closed and reducing to a list literal and `B` not using the membership proof: the instance of
 the conjunction of `B a` over `l`'s members (`some none` when none has a hypothesis, as for the
@@ -574,6 +595,17 @@ partial def satBounded (b : Expr) (fuel : Nat) : AuditM (Option (Option Expr)) :
   let some l := l? | return none
   -- Over a list an outer binder fixes, the bound reads as an existential, as every binder does.
   if l.hasLooseBVars || l.hasFVar || b2.hasLooseBVar 0 then return none
+  -- The membership is List's own (`List.Mem`), checked on the term, not assumed from its notation:
+  -- another `Membership` instance on a list may mean something else.
+  let lty ← whnf (← inferType l)
+  unless lty.isAppOfArity ``List 1 do return none
+  let α := lty.getArg! 0
+  let u ← getLevel α
+  let memStd : MetaM Bool := withLocalDecl `x .default α fun x => do
+    let want := mkApp3 (mkConst ``List.Mem [u.dec.getD u]) α x l
+    try withTransparency .default (isDefEq (t2.instantiate1 x) want) catch _ => pure false
+  let std ← memStd
+  unless std do return none
   -- The members of the literal, read by whnf, at most 4096.
   let mut xs : Array Expr := #[]
   let mut cur := l
@@ -620,6 +652,28 @@ end
 def instanceOfStatement (stmt : Expr) : MetaM Expr := do
   let ((r, _), _) ← ((sat stmt).run {}).run {}
   return (← instantiateMVars (r.getD (mkConst ``True)))
+
+def record (full? : Option Expr) (p : Pos) (c : Name) (k : Kind) : AuditM Unit := do
+  let position := if p.pol then "claim" else "hypothesis"
+  let mut f : Finding := { premise := c, kind := k, position, path := p.path.reverse }
+  if !p.pol && k == .witness then
+    if let some full := full? then
+      let txt ← withOptions (fun o => o.setBool `pp.funBinderTypes true) (ppExpr full)
+      f := { f with instance? := some (toString txt), inst? := some full }
+    if let some h := p.root? then
+      -- The valid calls of a shape that proves its own `inhabited` field.
+      if let some v := p.shapeValid? then
+        let ok ← withNewMCtxDepth do
+          let m ← mkFreshExprMVar none
+          try withTransparency .default (isDefEq (mkApp v m) h) catch _ => pure false
+        -- Its inhabited field establishes the premise only where opening the valid calls states it.
+        let opens ← try (do let _ ← satHyp h 1024; pure true) catch _ => pure false
+        if ok && opens then f := { f with covered? := some "the shape's inhabited field" }
+      -- Elsewhere the instance covers it by construction: `sat` includes every hypothesis it
+      -- meets and refuses to build across an atom that reaches a premise.
+      if f.covered?.isNone && full?.isSome then
+        f := { f with covered? := some "the statement's instance, which holds every hypothesis it reaches" }
+  push f
 
 mutual
 
