@@ -205,6 +205,15 @@ class Admission(Tmp):
         self.assertIn("OOM events", r.stderr)
         self.assertEqual(self.gate().returncode, 1)
 
+    def test_fails_on_an_oom_without_a_kill(self):
+        # The cap was hit (oom 1) but nothing was killed (oom_kill 0): still a failure.
+        r = self.run_step(self.fixture(oom=1, oom_kill=0))
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("OOM events: oom 1, oom_kill 0", r.stderr)
+        g = self.gate()
+        self.assertEqual(g.returncode, 1)
+        self.assertIn("OOM events", g.stderr)
+
     def test_fails_on_a_failed_command(self):
         r = self.run_step(self.fixture(), command=("false",))
         self.assertEqual(r.returncode, 1)
