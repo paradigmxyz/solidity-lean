@@ -9,8 +9,8 @@ Words that may exceed 64 bits (balances, values, storage) are 0x-prefixed hex st
 gas are ints.
 """
 
+import re
 import sys
-from dataclasses import field
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
@@ -48,6 +48,9 @@ class RuntimeCode:
     sha256: str
     bytes: int
     hex: str
+    # Where the runtime comes from: repository paths that bind it (inventory.py), and "corpus"
+    # when it is a runtime of the certified corpus.
+    sources: list[str]
 
 
 @schema(closed=True)
@@ -92,7 +95,7 @@ class Case:
     index: int
     # What the call tries, such as sel:0c55699c/w2 or lowgas+100.
     label: str
-    # random (the runtime's seeded slots), empty, or high (slots 0 to 7 near 2^256).
+    # random (the runtime's seeded slots), empty, high (slots 0 to 7 near 2^256) or owned.
     storage: str
     pre: list[PreAccount]
     block: Block
@@ -115,25 +118,70 @@ class PostAccount:
     storage: list[Slot]
 
 
+WORD = re.compile(r"0x[0-9a-f]{64}")
+STATUSES = ("ran", "rejected", "skipped")
+
+
+@schema(closed=True)
+class Observation:
+    """What one side saw a call leave. Every field is required and none has a default, so a
+    missing, null, blank or mistyped field is refused when the result is decoded."""
+
+    state_root: str
+    logs_hash: str
+    gas_used: int
+    succeeded: bool
+    accounts: list[PostAccount]
+
+    def __post_init__(self) -> None:
+        for name in ("state_root", "logs_hash"):
+            if not WORD.fullmatch(getattr(self, name)):
+                raise SchemaError(f"{name} {getattr(self, name)!r} is not a 32-byte hex word")
+        if self.gas_used <= 0:
+            raise SchemaError(f"gas_used {self.gas_used} is not positive")
+        if not self.accounts:
+            raise SchemaError("an observation with no account (the sender always has one)")
+
+
 @schema(closed=True)
 class Result:
+    """One side's result of one call. A call that ran carries its observation and no reason; a
+    call that did not run (rejected: the transaction was refused; skipped: the runner could not
+    run it) carries a reason, an observation of null and no instructions. Anything else is
+    refused, so a call that did not run has no fields that could compare equal."""
+
     id: str
     runtime: str
     fork: str
     # model or reference.
     side: str
-    # ran; rejected (the transaction was refused, with its reason); skipped (the runner could
-    # not run the case, with its reason).
+    # ran, rejected or skipped.
     status: str
-    reason: str = ""
-    state_root: str = ""
-    logs_hash: str = ""
-    gas_used: int = 0
-    succeeded: bool = False
-    accounts: list[PostAccount] = field(default_factory=list)
+    reason: str
+    observation: Observation | None
     # The offsets of the runtime's instructions the call executed, in order of first execution:
     # the reference records them for coverage; they are not compared.
-    pcs: list[int] = field(default_factory=list)
+    pcs: list[int]
+
+    def __post_init__(self) -> None:
+        if self.status not in STATUSES:
+            raise SchemaError(f"{self.id}: status {self.status!r} is not one of {STATUSES}")
+        if self.status == "ran":
+            if self.observation is None:
+                raise SchemaError(f"{self.id}: a call that ran carries no observation")
+            if self.reason:
+                raise SchemaError(f"{self.id}: a call that ran carries a reason")
+        else:
+            if self.observation is not None:
+                raise SchemaError(f"{self.id}: a call that {self.status} carries an observation")
+            if not self.reason.strip():
+                raise SchemaError(f"{self.id}: a call that {self.status} carries no reason")
+            if self.pcs:
+                raise SchemaError(f"{self.id}: a call that {self.status} executed instructions")
+
+    @property
+    def ran(self) -> bool:
+        return self.status == "ran"
 
 
 # summary.json, written by compare.py.

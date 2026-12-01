@@ -41,35 +41,35 @@ from diff_schema import (  # noqa: E402
 
 OPCODES = load_json(OpcodeTable, HERE.parent / "opcodes.json")
 NAMES = {int(op.byte, 16): name for name, op in OPCODES.opcodes.items()}
-STATUSES = {"ran", "rejected", "skipped"}
 VERDICTS = {"pass", "fail"}
 
 
 def differences(m: Result, r: Result) -> list[str]:
-    """The fields on which two results of one call differ."""
-    if (m.status == "rejected") != (r.status == "rejected"):
-        return ["rejected"]
-    if m.status == "rejected":
-        return []
+    """The fields on which two results of one call that both ran differ. Only two observations
+    can agree: a pair with a result that did not run is refused."""
+    if not (m.ran and r.ran) or m.observation is None or r.observation is None:
+        raise ValueError(f"{m.id}: only two results that ran can be compared")
+    a, b = m.observation, r.observation
     found = []
-    if m.state_root != r.state_root:
+    if a.state_root != b.state_root:
         found.append("state_root")
-    if m.logs_hash != r.logs_hash:
+    if a.logs_hash != b.logs_hash:
         found.append("logs_hash")
-    if m.gas_used != r.gas_used:
+    if a.gas_used != b.gas_used:
         found.append("gas_used")
-    if m.succeeded != r.succeeded:
+    if a.succeeded != b.succeeded:
         found.append("status")
-    if m.accounts != r.accounts:
+    if a.accounts != b.accounts:
         found.append("accounts")
     return found
 
 
 def describe(r: Result) -> str:
-    if r.status != "ran":
+    if r.observation is None:
         return f"{r.status}: {r.reason}"
-    return (f"gas_used={r.gas_used} succeeded={r.succeeded} state_root={r.state_root} "
-            f"logs_hash={r.logs_hash}")
+    o = r.observation
+    return (f"gas_used={o.gas_used} succeeded={o.succeeded} state_root={o.state_root} "
+            f"logs_hash={o.logs_hash}")
 
 
 def compare(cases: list[Case], model: list[Result], reference: list[Result],
@@ -90,8 +90,6 @@ def compare(cases: list[Case], model: list[Result], reference: list[Result],
         for r in results:
             if r.side != name:
                 problems.append(f"{name} results hold {r.id} of side {r.side!r}")
-            if r.status not in STATUSES:
-                problems.append(f"{name} result {r.id} has status {r.status!r}")
             if r.id in index:
                 problems.append(f"{name} result {r.id} given twice")
             index[r.id] = r
@@ -120,16 +118,23 @@ def compare(cases: list[Case], model: list[Result], reference: list[Result],
         if "skipped" in (m.status, r.status):
             c["skipped"] += 1
             continue
+        if not (m.ran and r.ran):
+            # A rejection never agrees: both rejected fails the row, one rejected disagrees.
+            if m.ran or r.ran:
+                c["disagreed"] += 1
+                disagreements.append(Disagreement(case.id, case.runtime, case.fork, case.label,
+                                                  ["rejected"], describe(m), describe(r)))
+            else:
+                c["rejected"] += 1
+            continue
         fields = differences(m, r)
         if fields:
             c["disagreed"] += 1
             disagreements.append(Disagreement(case.id, case.runtime, case.fork, case.label, fields,
                                               describe(m), describe(r)))
-        elif m.status == "rejected":
-            c["rejected"] += 1
         else:
             c["agreed"] += 1
-            c["succeeded"] += r.succeeded
+            c["succeeded"] += r.observation.succeeded
     rows = []
     for (runtime, fork), c in counts.items():
         ok = c["calls"] >= minimum and c["agreed"] == c["calls"]

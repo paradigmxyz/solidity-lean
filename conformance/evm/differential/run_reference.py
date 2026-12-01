@@ -42,7 +42,7 @@ from ethereum_rlp import rlp  # noqa: E402
 from ethereum_types.bytes import Bytes, Bytes20, Bytes32  # noqa: E402
 from ethereum_types.numeric import U64, U256, Uint  # noqa: E402
 
-from diff_schema import Case, PostAccount, Result, Slot, load_cases  # noqa: E402
+from diff_schema import Case, Observation, PostAccount, Result, Slot, load_cases  # noqa: E402
 
 PACKAGE = {"Osaka": "ethereum.forks.osaka", "Cancun": "ethereum.forks.cancun"}
 
@@ -120,7 +120,8 @@ def run(case: Case) -> Result:
     try:
         fork.process_transaction(env, output, tx, Uint(0))
     except (InvalidTransaction, InvalidBlock) as e:
-        return Result(**head, status="rejected", reason=f"{type(e).__name__}: {e}")
+        return Result(**head, status="rejected", reason=f"{type(e).__name__}: {e}",
+                      observation=None, pcs=[])
     diff = tracker.extract_block_diff(block_state)
     state_root = state.compute_state_root(diff)
     apply_changes_to_state(state, diff)
@@ -128,10 +129,11 @@ def run(case: Case) -> Result:
     receipt = trie_get(output.receipts_trie, rlp.encode(Uint(0)))
     if not isinstance(receipt, fork.Receipt):
         raise TypeError(f"the receipt of a legacy transaction is {type(receipt).__name__}")
-    return Result(**head, status="ran", state_root="0x" + bytes(state_root).hex(),
-                  logs_hash="0x" + bytes(keccak256(rlp.encode(output.block_logs))).hex(),
-                  gas_used=int(output.block_gas_used), succeeded=bool(receipt.succeeded),
-                  accounts=accounts_of(state), pcs=list(TRACE.pcs))
+    seen = Observation(state_root="0x" + bytes(state_root).hex(),
+                       logs_hash="0x" + bytes(keccak256(rlp.encode(output.block_logs))).hex(),
+                       gas_used=int(output.block_gas_used), succeeded=bool(receipt.succeeded),
+                       accounts=accounts_of(state))
+    return Result(**head, status="ran", reason="", observation=seen, pcs=list(TRACE.pcs))
 
 
 def main() -> int:
@@ -148,7 +150,7 @@ def main() -> int:
         except Exception as e:  # noqa: BLE001 - recorded, and compare.py fails the row.
             results.append(Result(id=case.id, runtime=case.runtime, fork=case.fork,
                                   side="reference", status="skipped",
-                                  reason=f"{type(e).__name__}: {e}"))
+                                  reason=f"{type(e).__name__}: {e}", observation=None, pcs=[]))
     Path(sys.argv[2]).write_text(dump_jsonl(results))
     counts = {s: sum(r.status == s for r in results) for s in ("ran", "rejected", "skipped")}
     print(f"run_reference: {len(results)} cases: {counts}")
