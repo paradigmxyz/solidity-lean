@@ -132,6 +132,29 @@ def precheck (d : DataA) (nargs : Nat) (θs : List WExpr) (Is X : List F) (μ : 
     throw s!"source sequent {i} has a concrete counterexample"
   pure (cs, ss)
 
+/-! ## The probe -/
+
+/-- A JSON string. -/
+def qs (s : String) : String := "\"" ++ (s.replace "\\" "\\\\").replace "\"" "\\\"" ++ "\""
+
+/-- **Probe**: the source data, the cut's leaves, the traced pairs and the fitted coupling, as one JSON line;
+exit 2 with the reason on stderr when any of them is missing. -/
+def probe (cfg : Config) : IO UInt32 := do
+  let d ← match dataA cfg with
+    | .ok d => pure d
+    | .error why => return ← Verify.LoopSource.Equiv.GenObl.refuse why
+  let some (le, li) := cfg.cut.check .off cfg.stage0 cfg.sel cfg.nargs
+    | Verify.LoopSource.Equiv.GenObl.refuse "cut.check is none: the certificate does not match the MIR"
+  let calls := callsOf cfg.nargs Verify.LoopSource.Equiv.GenObl.slots
+  let ps := pairs d cfg.nargs le li calls 20
+  let θ ← match proposeθ d cfg.nargs cfg.cut.nhw ps with
+    | .ok θ => pure θ
+    | .error why => return ← Verify.LoopSource.Equiv.GenObl.refuse why
+  let theta := "[" ++ String.intercalate "," (θ.map fun w => qs ((reprStr w).replace "\n" " ")) ++ "]"
+  let names := "[" ++ String.intercalate "," ((GenWhile.namesOf d.wd.S1).map qs) ++ "]"
+  IO.println s!"\{\"format\":\"abstract probe 1\",\"route\":\"while-abstract\",\"base\":{d.wd.base d.E},\"len\":{d.wd.len},\"k\":{d.wd.k},\"theta\":{theta},\"names\":{names},\"pairs\":{ps.length},\"leaves\":[{le.length},{li.length}]}"
+  return 0
+
 /-! ## Smoke test: `WhileSum`'s loop body erases with a compound step -/
 
 namespace Smoke
