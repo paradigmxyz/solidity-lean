@@ -105,7 +105,8 @@ def main() -> int:
                 # A case skipped before its body ran records none of its properties; its name
                 # still says which case it is, and the cases file gives its fork and format.
                 # Only what the report left out is filled in: a tier, fork or format it did
-                # record is kept, so a wrong-tier skip still counts as wrong-tier.
+                # record is kept, so a wrong-tier skip still counts as wrong-tier. read_junit
+                # refuses a blank one, so an empty field here is a missing property.
                 case = replace(case, case_id=row.id, fork=case.fork or row.fork,
                                format=case.format or row.format,
                                tier=case.tier or selection.tier)

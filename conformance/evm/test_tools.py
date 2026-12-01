@@ -752,6 +752,20 @@ class Summarize(Tmp):
         self.assertIn("missing ['a']", r.stdout)
         self.assertIn(("a", "wrong_tier"), [(f.id, f.kind) for f in s.failures])
 
+    def test_refuses_a_blank_property(self):
+        # The reviewer's case: an explicitly blank tier (or fork, or format) is not absent.
+        self.summarize([("a", "Osaka", "skipped")])
+        for name in ("tier", "fork", "format", "case_id", "verdict", "raised", "out_of_scope"):
+            (self.tmp / "j2.xml").write_text(
+                '<testsuites><testsuite><testcase classname="m" name="test_case[a]"><properties>'
+                f'<property name="{name}" value=" "/></properties>'
+                "<skipped type='pytest.skip' message='x'/></testcase></testsuite></testsuites>")
+            r = run("summarize.py", self.tmp / "s.json", self.tmp / "j2.xml",
+                    "--cases", self.tmp / "c.jsonl", "--stats", self.tmp / "c.stats.json",
+                    "--out-of-scope", self.tmp / "oos.toml", "--minimums", self.tmp / "min.toml")
+            self.assertEqual(r.returncode, 1, name)
+            self.assertIn(f"blank property {name!r}", r.stderr, name)
+
     def test_skips_never_count_as_run(self):
         # Three selected, minimum 3, one skipped: two ran, below the minimum.
         r = self.summarize([("a", "Osaka", "passed"), ("b2", "Osaka", "passed"),

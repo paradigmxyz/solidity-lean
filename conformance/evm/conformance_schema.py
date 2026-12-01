@@ -361,6 +361,8 @@ class ReportCase:
 
 REPORT_PROPERTIES = {"case_id", "fork", "format", "tier", "out_of_scope", "verdict", "mismatch",
                      "raised"}
+# Properties that, when present, must hold a value (mismatch alone may be empty, for a match).
+NON_BLANK = REPORT_PROPERTIES - {"mismatch"}
 # What EthLib's runner raises when the fixture's comparison fails: an assertion, or pytest's
 # Failed when an expected error did not happen.
 FIXTURE_FAILURES = {"AssertionError", "Failed"}
@@ -388,6 +390,9 @@ def read_junit(path) -> list[ReportCase]:
             name, value = p.get("name"), p.get("value")
             if name not in REPORT_PROPERTIES or value is None or name in props:
                 raise SchemaError(f"{path}: {case.get('name')}: unexpected property {name!r}")
+            if name in NON_BLANK and not value.strip():
+                # A blank value is never absent: only a missing property may be inferred.
+                raise SchemaError(f"{path}: {case.get('name')}: blank property {name!r}")
             props[name] = value
         result, message = "passed", ""
         outcomes = [child for child in case if child.tag in ("failure", "error", "skipped")]
