@@ -127,6 +127,18 @@ class CheckPins(Tmp):
         self.refuses("fixtures sha256", self.repo(rev=head, lake_rev=head), e)
 
 
+class ShellScripts(unittest.TestCase):
+    """Every shell script of the job parses (a quote in a message once broke one)."""
+
+    def test_every_script_parses(self):
+        scripts = sorted(HERE.glob("*.sh"))
+        self.assertGreaterEqual(len(scripts), 3)
+        for script in scripts:
+            r = subprocess.run(["bash", "-n", str(script)], capture_output=True, text=True,
+                               check=False)
+            self.assertEqual(r.returncode, 0, f"{script.name}: {r.stderr}")
+
+
 class Admission(Tmp):
     """admission.py runs a step only under a finite cap with no swap, and its gate refuses the rest."""
 
