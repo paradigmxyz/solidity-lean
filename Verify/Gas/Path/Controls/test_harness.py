@@ -24,6 +24,7 @@ theorem later : True := trivial
 DIAG = r"Tactic .decide. proved that the proposition\s+2 \^ 256 ≤ 22177\s+is false"
 FALSE = "Tactic `decide` proved that the proposition\n  2 ^ 256 ≤ 22177\nis false"
 SYNTAX = "unexpected token '∧'; expected term"
+EXTRA = "Application type mismatch: The argument\n  h\nhas type\n  True\nbut is expected to have type\n  False"
 CONTROL = h.Control("c", "M.lean", "x", "y", "refused", "test", "claim_nonvacuous", DIAG)
 META = h.Control("m", "M.lean", "x", "y", "not-credited", "test", "claim_nonvacuous", DIAG,
                  reason=r"unexpected token '∧'; expected term", reason_decl="claim_nonvacuous")
@@ -32,8 +33,8 @@ MUTANT = "/work/out/M.lean"
 SIB = "/work/out/m.sibling.lean"
 
 
-def log(line, msg, file=MUTANT):
-    return f"{file}:{line}:4: error: {msg}\n'later' depends on axioms: []\n"
+def log(line, msg, file=MUTANT, kind="error"):
+    return f"{file}:{line}:4: {kind}: {msg}\n'later' depends on axioms: []\n"
 
 
 def judge(control, exit_code, text_log, sibling=None):
@@ -45,95 +46,130 @@ class Refused(unittest.TestCase):
         r = judge(CONTROL, 1, log(5, FALSE))
         self.assertEqual((r.outcome, r.passed, r.credited), ("refused", True, True))
 
-    def test_a_syntax_error_is_not_credited(self):
-        r = judge(CONTROL, 1, log(4, SYNTAX))
-        self.assertEqual((r.outcome, r.passed, r.credited), ("unexplained", False, False))
-
-    def test_an_unknown_identifier_is_not_credited(self):
-        r = judge(CONTROL, 1, log(5, "Unknown identifier `noSuchGas`"))
+    def test_a_second_unrelated_error_fails(self):
+        r = judge(CONTROL, 1, log(5, FALSE) + log(7, EXTRA))
         self.assertEqual((r.outcome, r.passed), ("unexplained", False))
+        self.assertEqual(len(r.unexplained), 1)
+
+    def test_the_second_error_allowed_passes(self):
+        c = h.Control("c", "M.lean", "x", "y", "refused", "test", "claim_nonvacuous", DIAG,
+                      allowed=(h.Diagnostic("mutant", "later", r"Application type mismatch", "downstream"),))
+        self.assertEqual(judge(c, 1, log(5, FALSE) + log(7, EXTRA)).outcome, "refused")
+        # Allowed in another declaration, or another file, it is still unexplained.
+        self.assertEqual(judge(c, 1, log(5, FALSE) + log(2, EXTRA)).outcome, "unexplained")
+        self.assertEqual(judge(c, 1, log(5, FALSE) + log(7, EXTRA, SIB)).outcome, "unexplained")
+
+    def test_warnings_and_info_do_not_count(self):
+        r = judge(CONTROL, 1, log(5, FALSE) + log(7, "unused variable", kind="warning")
+                  + log(7, "depends on axioms", kind="info"))
+        self.assertEqual((r.outcome, r.errors), ("refused", 1))
+
+    def test_an_error_with_a_code_counts(self):
+        r = judge(CONTROL, 1, log(5, FALSE) + log(7, "Unknown identifier `x`", kind="error(lean.unknownIdentifier)"))
+        self.assertEqual(r.outcome, "unexplained")
+
+    def test_a_syntax_error_or_unknown_identifier_is_not_credited(self):
+        self.assertEqual(judge(CONTROL, 1, log(4, SYNTAX)).outcome, "unexplained")
+        self.assertEqual(judge(CONTROL, 1, log(5, "Unknown identifier `noSuchGas`")).outcome, "unexplained")
 
     def test_the_diagnostic_in_another_declaration_is_not_credited(self):
         self.assertEqual(judge(CONTROL, 1, log(7, FALSE)).outcome, "unexplained")
         self.assertEqual(judge(CONTROL, 1, log(2, FALSE)).outcome, "unexplained")
 
     def test_an_error_in_another_file_is_not_credited(self):
-        r = judge(CONTROL, 1, log(5, FALSE, SIB) + log(2, "unknown module prefix"))
-        self.assertEqual((r.outcome, r.passed, r.credited), ("unexplained", False, False))
+        r = judge(CONTROL, 1, log(5, FALSE, SIB))
+        self.assertEqual((r.outcome, r.credited), ("unexplained", False))
         self.assertFalse(judge(CONTROL, 1, log(5, FALSE, "/elsewhere/M.lean")).credited)
         self.assertFalse(judge(CONTROL, 1, log(5, FALSE, "M.lean")).credited)
 
     def test_the_mutant_by_a_relative_path_is_credited(self):
         r = judge(CONTROL, 1, log(5, FALSE, "../out/M.lean"))
-        self.assertEqual((r.outcome, r.credited, r.matched_file), ("refused", True, "../out/M.lean"))
+        self.assertEqual((r.outcome, r.credited), ("refused", True))
 
     def test_the_right_diagnostic_with_another_exit_fails(self):
-        # A crash (a signal) or any exit but the expected 1, with the refusal in the log: failed.
-        r = judge(CONTROL, -11, log(5, FALSE))
-        self.assertEqual((r.outcome, r.passed), ("exit--11", False))
-        r = judge(CONTROL, 0, log(5, FALSE))
-        self.assertEqual((r.outcome, r.passed), ("exit-0", False))
+        self.assertEqual(judge(CONTROL, -11, log(5, FALSE)).outcome, "exit--11")
+        self.assertEqual(judge(CONTROL, 0, log(5, FALSE)).outcome, "exit-0")
 
-    def test_a_clean_compile_is_not_refused(self):
-        r = judge(CONTROL, 0, "")
-        self.assertEqual((r.outcome, r.passed), ("exit-0", False))
+
+class Accepted(unittest.TestCase):
+    POS = h.Control("p", "M.lean", None, None, "accepted", "test")
+
+    def test_a_clean_compile_passes(self):
+        self.assertEqual(judge(self.POS, 0, log(7, "unused", kind="warning")).outcome, "accepted")
+
+    def test_an_error_with_exit_0_fails(self):
+        self.assertEqual(judge(self.POS, 0, log(7, EXTRA)).outcome, "unexplained")
 
 
 class NotCredited(unittest.TestCase):
     def test_the_named_reason_with_the_expected_exit_passes(self):
         r = judge(META, 1, log(5, SYNTAX))
         self.assertEqual((r.outcome, r.passed), ("not-credited", True))
-        self.assertIn(SYNTAX, r.reason_error)
+
+    def test_the_reason_with_an_extra_error_fails(self):
+        r = judge(META, 1, log(5, SYNTAX) + log(7, EXTRA))
+        self.assertEqual((r.outcome, r.passed), ("unexplained", False))
+
+    def test_the_reason_with_the_extra_error_allowed_passes(self):
+        m = h.Control("m", "M.lean", "x", "y", "not-credited", "test", "claim_nonvacuous", DIAG,
+                      reason=r"unexpected token '∧'; expected term", reason_decl="claim_nonvacuous",
+                      allowed=(h.Diagnostic("mutant", "later", r"Application type mismatch", "downstream"),))
+        r = judge(m, 1, log(5, SYNTAX) + log(7, EXTRA))
+        self.assertEqual((r.outcome, r.passed), ("not-credited", True))
 
     def test_a_nonzero_exit_with_the_wrong_diagnostic_fails(self):
-        # An unknown identifier where a syntax error was expected: not the control's reason.
-        r = judge(META, 1, log(5, "Unknown identifier `noSuchGas`"))
-        self.assertEqual((r.outcome, r.passed), ("unexplained", False))
-        # A nonzero exit with no diagnostic at all.
-        r = judge(META, 1, "")
-        self.assertEqual((r.outcome, r.passed), ("unexplained", False))
+        self.assertEqual(judge(META, 1, log(5, "Unknown identifier `noSuchGas`")).outcome, "unexplained")
+        self.assertEqual(judge(META, 1, "").outcome, "unexplained")
 
     def test_the_reason_outside_its_declaration_or_file_fails(self):
         self.assertEqual(judge(META, 1, log(7, SYNTAX)).outcome, "unexplained")
         self.assertEqual(judge(META, 1, log(5, SYNTAX, SIB)).outcome, "unexplained")
 
-    def test_the_reason_with_another_exit_fails(self):
-        r = judge(META, 134, log(5, SYNTAX))
-        self.assertEqual((r.outcome, r.passed), ("exit-134", False))
-
-    def test_a_timeout_fails(self):
-        r = judge(META, None, log(5, SYNTAX))
-        self.assertEqual((r.outcome, r.passed), ("timeout", False))
+    def test_another_exit_or_a_timeout_fails(self):
+        self.assertEqual(judge(META, 134, log(5, SYNTAX)).outcome, "exit-134")
+        self.assertEqual(judge(META, None, log(5, SYNTAX)).outcome, "timeout")
 
     def test_the_refusal_credited_fails(self):
-        r = judge(META, 1, log(5, SYNTAX) + log(5, FALSE))
-        self.assertEqual((r.outcome, r.passed), ("refused", False))
+        self.assertEqual(judge(META, 1, log(5, SYNTAX) + log(5, FALSE)).outcome, "refused")
 
 
 class Sibling(unittest.TestCase):
     SIBM = h.Control("s", "M.lean", "x", "y", "not-credited", "test", "claim_nonvacuous", DIAG,
                      sibling=("x", "z"), reason=r"unknown module prefix")
+    OWN = log(2, "unknown module prefix")
 
     def test_the_sibling_failing_with_the_refusal_passes(self):
-        sib = h.Compile(1, log(5, FALSE, SIB))
-        r = judge(self.SIBM, 1, log(5, FALSE, SIB) + log(2, "unknown module prefix"), sib)
+        r = judge(self.SIBM, 1, self.OWN, h.Compile(1, log(5, FALSE, SIB)))
         self.assertEqual((r.outcome, r.passed, r.credited), ("not-credited", True, False))
-        self.assertIn("2 ^ 256 ≤ 22177", r.sibling_error)
+
+    def test_the_sibling_log_with_an_extra_error_fails(self):
+        r = judge(self.SIBM, 1, self.OWN, h.Compile(1, log(5, FALSE, SIB) + log(7, EXTRA, SIB)))
+        self.assertEqual((r.outcome, r.passed), ("sibling-unexplained", False))
+        self.assertEqual(len(r.sibling_unexplained), 1)
+
+    def test_the_sibling_extra_error_allowed_passes(self):
+        s = h.Control("s", "M.lean", "x", "y", "not-credited", "test", "claim_nonvacuous", DIAG,
+                      sibling=("x", "z"), reason=r"unknown module prefix",
+                      sibling_allowed=(h.Diagnostic("sibling", "later", r"Application type mismatch", "downstream"),))
+        r = judge(s, 1, self.OWN, h.Compile(1, log(5, FALSE, SIB) + log(7, EXTRA, SIB)))
+        self.assertEqual(r.outcome, "not-credited")
+
+    def test_the_logs_are_checked_apart(self):
+        # The sibling's refusal in the mutant's log is not the mutant's to explain.
+        r = judge(self.SIBM, 1, self.OWN + log(5, FALSE, SIB), h.Compile(1, log(5, FALSE, SIB)))
+        self.assertEqual((r.outcome, r.passed), ("unexplained", False))
 
     def test_the_sibling_failing_for_another_reason_fails(self):
-        sib = h.Compile(1, log(5, SYNTAX, SIB))
-        r = judge(self.SIBM, 1, log(5, SYNTAX, SIB) + log(2, "unknown module prefix"), sib)
-        self.assertEqual((r.outcome, r.passed), ("sibling-did-not-fail", False))
+        r = judge(self.SIBM, 1, self.OWN, h.Compile(1, log(5, SYNTAX, SIB)))
+        self.assertEqual(r.outcome, "sibling-unexplained")
 
     def test_the_sibling_with_another_exit_fails(self):
         for code in (0, None, -9):
-            sib = h.Compile(code, log(5, FALSE, SIB))
-            r = judge(self.SIBM, 1, log(5, FALSE, SIB) + log(2, "unknown module prefix"), sib)
-            self.assertEqual((r.outcome, r.passed), ("sibling-did-not-fail", False), code)
+            r = judge(self.SIBM, 1, self.OWN, h.Compile(code, log(5, FALSE, SIB)))
+            self.assertEqual(r.outcome, "sibling-unexplained", code)
 
     def test_the_sibling_absent_fails(self):
-        r = judge(self.SIBM, 1, log(2, "unknown module prefix"), None)
-        self.assertEqual((r.outcome, r.passed), ("sibling-did-not-fail", False))
+        self.assertEqual(judge(self.SIBM, 1, self.OWN, None).outcome, "sibling-unexplained")
 
 
 FAKE = """import sys, time
@@ -147,6 +183,8 @@ elif mode == 'wrong':
     print(f + ':5:4: error: Unknown identifier `noSuchGas`')
 else:
     print(f + ':5:4: error: ' + %r)
+    if mode == 'extra':
+        print(f + ':7:4: error: Application type mismatch')
 sys.exit(1)
 """ % SYNTAX
 
@@ -171,46 +209,52 @@ class Run(unittest.TestCase):
         return rc, json.loads((self.d / "out" / "summary.json").read_text())["results"]
 
     def test_a_meta_control_with_its_reason_passes(self):
-        rc, rs = self.go("syntax", [self.meta])
-        self.assertEqual((rc, rs[0]["outcome"]), (0, "not-credited"))
+        self.assertEqual(self.go("syntax", [self.meta])[1][0]["outcome"], "not-credited")
+
+    def test_a_meta_control_with_an_extra_error_fails(self):
+        rc, rs = self.go("extra", [self.meta])
+        self.assertEqual((rc, rs[0]["outcome"]), (1, "unexplained"))
 
     def test_a_meta_control_with_the_wrong_diagnostic_fails(self):
         rc, rs = self.go("wrong", [self.meta])
-        self.assertEqual((rc, rs[0]["outcome"], rs[0]["passed"]), (1, "unexplained", False))
+        self.assertEqual((rc, rs[0]["outcome"]), (1, "unexplained"))
 
     def test_a_meta_control_that_times_out_fails(self):
         rc, rs = self.go("sleep", [self.meta], timeout=1)
-        self.assertEqual((rc, rs[0]["outcome"], rs[0]["exit"], rs[0]["passed"]), (1, "timeout", None, False))
+        self.assertEqual((rc, rs[0]["outcome"], rs[0]["exit"]), (1, "timeout", None))
 
     def test_a_sibling_run(self):
         sib = h.Control("s", "M.lean", "theorem a_theorem", "theorem a_theorem ", "not-credited", "t",
                         "claim_nonvacuous", DIAG, sibling=("⟨22177", "⟨22177 "),
                         reason=r"unexpected token '∧'; expected term")
         rc, rs = self.go("syntax", [sib])
-        self.assertEqual((rc, rs[0]["outcome"], rs[0]["credited"], rs[0]["sibling_exit"]), (0, "not-credited", False, 1))
-        self.assertIn("2 ^ 256 ≤ 22177", rs[0]["sibling_error"])
+        self.assertEqual((rc, rs[0]["outcome"], rs[0]["sibling_exit"]), (0, "not-credited", 1))
 
     def test_an_empty_set_fails(self):
         self.assertEqual(h.run([], self.d, self.d / "out0"), 1)
-        s = json.loads((self.d / "out0" / "summary.json").read_text())
-        self.assertEqual((s["controls"], s["passed"]), (0, 0))
 
     def test_a_missing_site_fails(self):
         c = h.Control("c", "M.lean", "absent text", "y", "refused", "t", "claim_nonvacuous", DIAG)
-        rc, rs = self.go("syntax", [c])
-        self.assertEqual((rc, rs[0]["outcome"]), (1, "not-run"))
+        self.assertEqual(self.go("syntax", [c])[1][0]["outcome"], "not-run")
 
 
 class WellFormed(unittest.TestCase):
     def test_controls_are_well_formed(self):
+        bad = [
+            dict(name="c", file="M.lean", old=None, new=None, expect="refused", why="t"),
+            dict(name="c", file="M.lean", old="x", new="y", expect="rejected", why="t", decl="d", diagnostic="p"),
+            dict(name="m", file="M.lean", old="x", new="y", expect="not-credited", why="t", decl="d", diagnostic="p"),
+            dict(name="c", file="M.lean", old="x", new="y", expect="refused", why="t", decl="d", diagnostic="p", reason="r"),
+            dict(name="c", file="M.lean", old="x", new="y", expect="refused", why="t", decl="d", diagnostic="p",
+                 allowed=(h.Diagnostic("mutant", "d", "m", ""),)),
+            dict(name="c", file="M.lean", old="x", new="y", expect="refused", why="t", decl="d", diagnostic="p",
+                 allowed=(h.Diagnostic("sibling", "d", "m", "w"),)),
+        ]
+        for kw in bad:
+            with self.assertRaises(ValueError, msg=kw):
+                h.Control(**kw)
         with self.assertRaises(ValueError):
-            h.Control("c", "M.lean", None, None, "refused", "t")
-        with self.assertRaises(ValueError):
-            h.Control("c", "M.lean", "x", "y", "rejected", "t", "d", "p")
-        with self.assertRaises(ValueError):  # a meta-control without its reason
-            h.Control("m", "M.lean", "x", "y", "not-credited", "t", "d", "p")
-        with self.assertRaises(ValueError):  # a reason on a refusal
-            h.Control("c", "M.lean", "x", "y", "refused", "t", "d", "p", reason="r")
+            h.Diagnostic("elsewhere", None, "m", "w")
 
     def test_decl_span(self):
         self.assertEqual(h.decl_span(TEXT, "claim_nonvacuous"), (4, 6))

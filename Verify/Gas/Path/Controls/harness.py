@@ -3,26 +3,32 @@
 none, for a positive control), compiled alone with "lake env lean" against the unmutated
 dependencies, each compile bounded by a timeout.
 
-Every control names the exit code its compile must end with (exit_code: 0 for accepted, 1 for
-refused and not-credited unless it says otherwise). A compile that times out, crashes, or ends
-with any other code fails the control, whatever its log shows. Beyond its exit code:
+Severities. Only errors count: a message lean prints as "error" (with or without a code, such as
+"error(lean.unknownIdentifier)"). Warnings and info messages ("warning", "info", the #print axioms
+lines among them) are neither expected nor unexplained.
 
-* accepted: no error.
-* refused: some error is in the mutant's own file (the error's path, resolved against the
-  directory lean ran in, is the mutant's resolved path: a basename is not enough), lies inside
-  the declaration the control names (decl, its lines in the mutated file) and matches the
-  control's diagnostic (a regular expression, matched against that error's whole message).
-* not-credited: a control of the harness itself. The mutant fails for the unrelated reason the
-  control names, and only so: some error in the mutant's own file (inside reason_decl, when it
-  names one) matches reason, and no error is credited as the refusal decl and diagnostic name.
-  A mutant that fails for another reason (an unknown identifier where a syntax error was
-  expected, say) fails the control.
+Every log is explained, error by error. A control names the diagnostics its log must show
+(expected) and the others it tolerates (allowed). Each names its file (the mutant's own file or the
+sibling's, compared by resolved path: a basename is not enough), its declaration (or None: anywhere
+in that file) and its message (a regular expression matched against the error's whole message).
+An error is explained when some expected or allowed diagnostic of its log matches it; any other
+error, in any file, is unexplained and fails the control. Every expected diagnostic must match at
+least one error.
+
+Every control also names the exit code its compile must end with (exit_code: 0 for accepted, 1
+otherwise unless it says so). A timeout, a crash or any other code fails the control.
+
+* accepted: no error, unless allowed.
+* refused: the refusal (decl and diagnostic, in the mutant's own file) is expected.
+* not-credited: a control of the harness itself. The unrelated reason the mutant fails for
+  (reason, in the mutant's own file and reason_decl) is expected, and the refusal decl and
+  diagnostic name must not be credited, in the mutant's log or the sibling's (which is how an
+  imported module's failure would reach a build's output).
 
 A control may name a sibling: a second mutation of its file, written next to the mutant and
-compiled first, as a module the mutant imports would be; the sibling's log comes ahead of the
-mutant's, its errors under the sibling's own path. The control has its expected outcome only when
-the sibling's compile ends with sibling_exit and shows the refusal decl and diagnostic name in the
-sibling's own file, so the error that must not be credited is really in the log.
+compiled first, as a module the mutant imports would be. Its log is checked apart from the
+mutant's: it must end with sibling_exit, show the refusal decl and diagnostic name in the
+sibling's own file, and nothing unexplained (sibling_allowed lists what it tolerates).
 
 A run of no controls fails: it would show nothing. summary.json holds one Result per control; the
 run exits 1 unless every control has its expected outcome.
@@ -36,20 +42,38 @@ import subprocess
 import sys
 
 OUTCOMES = ("accepted", "refused", "not-credited")
+SEVERITIES = ("error",)  # the severities that count; warning and info do not
+WHERE = ("mutant", "sibling")
 TIMEOUT = 1800  # seconds per compile
-_HEAD = re.compile(r"^(?P<file>[^\s:][^:\n]*\.lean):(?P<line>\d+):(?P<col>\d+): (?P<kind>error|warning|info)", re.M)
+_HEAD = re.compile(r"^(?P<file>[^\s:][^:\n]*\.lean):(?P<line>\d+):(?P<col>\d+): "
+                   r"(?P<kind>error|warning|info)(?:\([^)\n]*\))?:", re.M)
 _DECL = re.compile(r"^\s*(?:@\[[^\]]*\]\s*)?(?:private\s+|protected\s+|noncomputable\s+)*"
                    r"(?:theorem|lemma|def|abbrev|instance|example|inductive|structure)\s+([^\s:(]+)")
+
+
+@dataclasses.dataclass(frozen=True)
+class Diagnostic:
+    """An error a control expects or allows: its file (the mutant's own or the sibling's), its
+    declaration (None: anywhere in that file), its message (a regular expression) and why."""
+
+    where: str
+    decl: str | None
+    message: str
+    why: str = ""
+
+    def __post_init__(self):
+        if self.where not in WHERE:
+            raise ValueError(f"diagnostic file {self.where!r} is not one of {WHERE}")
+        re.compile(self.message)
 
 
 @dataclasses.dataclass(frozen=True)
 class Control:
     """One control: its name, the module it changes, the text it replaces and the replacement
     (both None for a positive control), its expected outcome, why it exists, the declaration and
-    diagnostic a refusal is judged by, for a not-credited control the unrelated reason its mutant
-    must fail for (reason, and reason_decl when the reason lies in a declaration), the exit code
-    its compile must end with (None: 0 for accepted, 1 otherwise), and an optional sibling with
-    the exit code the sibling's compile must end with."""
+    diagnostic of the refusal, for a not-credited control its reason (and reason_decl), the
+    errors it allows, the exit code its compile must end with (None: 0 for accepted, 1
+    otherwise), and an optional sibling with its exit code and allowed errors."""
 
     name: str
     file: str
@@ -64,6 +88,8 @@ class Control:
     reason_decl: str | None = None
     exit_code: int | None = None
     sibling_exit: int = 1
+    allowed: tuple[Diagnostic, ...] = ()
+    sibling_allowed: tuple[Diagnostic, ...] = ()
 
     def __post_init__(self):
         if self.expect not in OUTCOMES:
@@ -78,6 +104,14 @@ class Control:
             raise ValueError(f"{self.name}: a not-credited control, and only one, names its reason")
         if self.reason_decl is not None and self.reason is None:
             raise ValueError(f"{self.name}: reason_decl without a reason")
+        if any(d.where != "mutant" for d in self.allowed):
+            raise ValueError(f"{self.name}: allowed names the mutant's own file")
+        if any(d.where != "sibling" for d in self.sibling_allowed):
+            raise ValueError(f"{self.name}: sibling_allowed names the sibling's file")
+        if self.sibling_allowed and self.sibling is None:
+            raise ValueError(f"{self.name}: sibling_allowed without a sibling")
+        if any(not d.why for d in self.allowed + self.sibling_allowed):
+            raise ValueError(f"{self.name}: every allowed error says why")
 
     @property
     def expected_exit(self):
@@ -85,11 +119,27 @@ class Control:
             return self.exit_code
         return 0 if self.expect == "accepted" else 1
 
+    @property
+    def refusal(self):
+        return Diagnostic("mutant", self.decl, self.diagnostic, "the refusal")
+
+    def expected(self):
+        """The diagnostics the mutant's log must show."""
+        if self.expect == "refused":
+            return (self.refusal,)
+        if self.expect == "not-credited":
+            return (Diagnostic("mutant", self.reason_decl, self.reason, "the reason"),)
+        return ()
+
+    def sibling_expected(self):
+        return (Diagnostic("sibling", self.decl, self.diagnostic, "the refusal, in the sibling"),)
+
 
 @dataclasses.dataclass(frozen=True)
 class ErrorBlock:
     file: str
     line: int
+    kind: str
     message: str
 
 
@@ -99,6 +149,21 @@ class Compile:
 
     exit: int | None
     log: str
+
+
+@dataclasses.dataclass(frozen=True)
+class Explained:
+    """How one log is explained: errors, those no diagnostic explains, and expected diagnostics no
+    error matched."""
+
+    errors: int
+    unexplained: tuple[str, ...]
+    missing: tuple[str, ...]
+    matched: tuple[str, ...]
+
+    @property
+    def ok(self):
+        return not self.unexplained and not self.missing
 
 
 @dataclasses.dataclass(frozen=True)
@@ -114,27 +179,29 @@ class Result:
     exit: int | None
     errors: int
     credited: bool
-    reason_error: str | None
+    unexplained: list
+    missing: list
+    matched: list
     sibling_exit: int | None
-    sibling_error: str | None
+    sibling_unexplained: list
+    sibling_missing: list
+    sibling_matched: list
     mutant: str | None
-    matched_file: str | None
-    matched_error: str | None
     first_error: str | None
     outcome: str
     passed: bool
 
 
 def error_blocks(log):
-    """Each error of a lean log: its file as lean printed it, its line and its whole message (to
-    the next message header)."""
+    """Each message of a counting severity in a lean log: its file as lean printed it, its line,
+    its severity and its whole message (to the next message header)."""
     heads = list(_HEAD.finditer(log))
     out = []
     for i, m in enumerate(heads):
-        if m.group("kind") != "error":
+        if m.group("kind") not in SEVERITIES:
             continue
         end = heads[i + 1].start() if i + 1 < len(heads) else len(log)
-        out.append(ErrorBlock(m.group("file"), int(m.group("line")), log[m.start():end]))
+        out.append(ErrorBlock(m.group("file"), int(m.group("line")), m.group("kind"), log[m.start():end]))
     return out
 
 
@@ -155,68 +222,81 @@ def resolved(file, cwd):
     return (f if f.is_absolute() else pathlib.Path(cwd) / f).resolve()
 
 
-def find_error(text, log, decl, pattern, mutant, cwd):
-    """The first error in the file MUTANT (by resolved path), inside decl's lines when decl is
-    given, whose message matches pattern; None when there is none (or decl is not in text)."""
-    span = None
-    if decl is not None:
-        span = decl_span(text, decl)
-        if span is None:
-            return None
-    own = pathlib.Path(mutant).resolve()
-    pat = re.compile(pattern, re.S)
-    for b in error_blocks(log):
-        if resolved(b.file, cwd) != own:
-            continue
-        if span is not None and not span[0] <= b.line <= span[1]:
-            continue
-        if pat.search(b.message):
-            return b
-    return None
+def matches(d, b, files, texts, cwd):
+    """Whether diagnostic d explains error b: the same file (by resolved path), inside d's
+    declaration when it names one, and the message."""
+    if resolved(b.file, cwd) != files[d.where]:
+        return False
+    if d.decl is not None:
+        span = decl_span(texts[d.where], d.decl)
+        if span is None or not span[0] <= b.line <= span[1]:
+            return False
+    return re.search(d.message, b.message, re.S) is not None
 
 
-def credited(text, log, decl, diagnostic, mutant, cwd):
-    """The error that counts as the refusal decl and diagnostic name, or None."""
-    return find_error(text, log, decl, diagnostic, mutant, cwd)
+def explain(log, expected, allowed, files, texts, cwd):
+    """Explained of one log against its expected and allowed diagnostics."""
+    errs = error_blocks(log)
+    unexplained, hit = [], set()
+    for b in errs:
+        ok = False
+        for k, d in enumerate(expected):
+            if matches(d, b, files, texts, cwd):
+                hit.add(k)
+                ok = True
+        if not ok and any(matches(d, b, files, texts, cwd) for d in allowed):
+            ok = True
+        if not ok:
+            unexplained.append(f"{b.file}:{b.line}: {b.message[:300]}")
+    missing = [f"{d.where} {d.decl}: {d.message}" for k, d in enumerate(expected) if k not in hit]
+    matched = [f"{d.where} {d.decl}: {d.message}" for k, d in enumerate(expected) if k in hit]
+    return Explained(len(errs), tuple(unexplained), tuple(missing), tuple(matched))
+
+
+def credited_in(log, refusal, files, texts, cwd):
+    """Whether the refusal is credited in LOG: an error matching it in the mutant's own file."""
+    return any(matches(refusal, b, files, texts, cwd) for b in error_blocks(log))
 
 
 def judge(control, text, compiled, mutant, cwd, sibling=None, sibling_text=None, sibling_path=None):
     """The Result of one control from its mutated text, its Compile, the mutant's path and the
     directory lean ran in (and, for a control with a sibling, the sibling's Compile, text and
-    path)."""
-    errs = error_blocks(compiled.log)
-    hit = credited(text, compiled.log, control.decl, control.diagnostic, mutant, cwd) if control.decl else None
-    why = None
-    if control.reason is not None:
-        why = find_error(text, compiled.log, control.reason_decl, control.reason, mutant, cwd)
-    sib_hit = None
-    if control.sibling is not None and sibling is not None and sibling.exit == control.sibling_exit:
-        sib_hit = credited(sibling_text, sibling.log, control.decl, control.diagnostic, sibling_path, cwd)
+    path). The mutant's log and the sibling's are explained separately."""
+    files = {"mutant": pathlib.Path(mutant).resolve(),
+             "sibling": pathlib.Path(sibling_path).resolve() if sibling_path else None}
+    texts = {"mutant": text, "sibling": sibling_text}
+    own = explain(compiled.log, control.expected(), control.allowed, files, texts, cwd)
+    credited = credited_in(compiled.log, control.refusal, files, texts, cwd) if control.decl else False
+    if control.expect == "not-credited" and sibling is not None:
+        credited = credited or credited_in(sibling.log, control.refusal, files, texts, cwd)
+    sib = None
+    if control.sibling is not None and sibling is not None:
+        sib = explain(sibling.log, control.sibling_expected(), control.sibling_allowed, files, texts, cwd)
     if compiled.exit is None:
         outcome = "timeout"
     elif compiled.exit != control.expected_exit:
         outcome = f"exit-{compiled.exit}"
-    elif control.sibling is not None and sib_hit is None:
-        outcome = "sibling-did-not-fail"
-    elif control.expect == "accepted":
-        outcome = "accepted" if not errs else "accepted-with-errors"
-    elif control.expect == "refused":
-        outcome = "refused" if hit is not None else "unexplained"
-    elif hit is not None:
+    elif control.sibling is not None and (sibling is None or sibling.exit != control.sibling_exit
+                                          or sib is None or not sib.ok):
+        outcome = "sibling-unexplained"
+    elif control.expect == "not-credited" and credited:
         outcome = "refused"
+    elif not own.ok:
+        outcome = "unexplained"
     else:
-        outcome = "not-credited" if why is not None else "unexplained"
+        outcome = control.expect
+    errs = error_blocks(compiled.log)
     return Result(name=control.name, file=control.file, expect=control.expect, why=control.why,
                   decl=control.decl, diagnostic=control.diagnostic, reason=control.reason,
-                  expected_exit=control.expected_exit, exit=compiled.exit, errors=len(errs),
-                  credited=hit is not None, reason_error=why.message[:400] if why else None,
+                  expected_exit=control.expected_exit, exit=compiled.exit, errors=own.errors,
+                  credited=credited, unexplained=list(own.unexplained), missing=list(own.missing),
+                  matched=list(own.matched),
                   sibling_exit=sibling.exit if sibling else None,
-                  sibling_error=sib_hit.message[:400] if sib_hit else None,
-                  mutant=str(pathlib.Path(mutant).resolve()),
-                  matched_file=hit.file if hit else None,
-                  matched_error=hit.message[:400] if hit else None,
-                  first_error=errs[0].message[:400] if errs else None, outcome=outcome,
-                  passed=outcome == control.expect)
+                  sibling_unexplained=list(sib.unexplained) if sib else [],
+                  sibling_missing=list(sib.missing) if sib else [],
+                  sibling_matched=list(sib.matched) if sib else [],
+                  mutant=str(files["mutant"]), first_error=errs[0].message[:400] if errs else None,
+                  outcome=outcome, passed=outcome == control.expect)
 
 
 def compile_one(lean, path, cwd, timeout):
@@ -234,9 +314,9 @@ def compile_one(lean, path, cwd, timeout):
 def not_run(c, why):
     return Result(name=c.name, file=c.file, expect=c.expect, why=c.why, decl=c.decl,
                   diagnostic=c.diagnostic, reason=c.reason, expected_exit=c.expected_exit, exit=None,
-                  errors=0, credited=False, reason_error=None, sibling_exit=None, sibling_error=None,
-                  mutant=None, matched_file=None, matched_error=None, first_error=why,
-                  outcome="not-run", passed=False)
+                  errors=0, credited=False, unexplained=[], missing=[], matched=[], sibling_exit=None,
+                  sibling_unexplained=[], sibling_missing=[], sibling_matched=[], mutant=None,
+                  first_error=why, outcome="not-run", passed=False)
 
 
 def run(controls, root, out, lean=("lake", "env", "lean"), timeout=TIMEOUT):
@@ -276,15 +356,15 @@ def run(controls, root, out, lean=("lake", "env", "lean"), timeout=TIMEOUT):
         src = out / f"{c.name}.lean"
         src.write_text(text)
         own = compile_one(lean, src, root, timeout)
-        log = (sib.log if sib else "") + own.log
-        (out / f"{c.name}.log").write_text(log)
-        r = judge(c, text, Compile(own.exit, log), src, root, sib, sib_text, sib_path)
+        (out / f"{c.name}.log").write_text(own.log)
+        r = judge(c, text, own, src, root, sib, sib_text, sib_path)
         results.append(r)
-        shown = r.matched_error or r.reason_error or r.first_error or ""
+        extra = (r.unexplained + r.sibling_unexplained + r.missing + r.sibling_missing)
+        shown = extra[0] if extra and not r.passed else (r.matched[0] if r.matched else "")
         print(c.name, r.outcome, "PASS" if r.passed else "FAIL", shown.splitlines()[0][:160] if shown else "")
     passed = sum(r.passed for r in results)
     (out / "summary.json").write_text(json.dumps(
-        {"controls": len(results), "passed": passed,
+        {"controls": len(results), "passed": passed, "severities": list(SEVERITIES),
          "by_expect": {e: sum(r.expect == e for r in results) for e in OUTCOMES},
          "results": [dataclasses.asdict(r) for r in results]}, indent=1) + "\n")
     print(f"controls: {passed} of {len(results)} have their expected outcome")

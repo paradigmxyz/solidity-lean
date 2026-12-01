@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """The controls of the library modules of Verify/Gas/Path (Budget, W4, W4Value, Nonvacuous, W4Paths,
 PriceCheck): positive controls, mutations each refused with its expected diagnostic in the
-declaration it changes, and three controls of the harness itself (a syntax error, an unknown
+declaration it changes (every other error listed as allowed, with why), and three controls of the harness itself (a syntax error, an unknown
 identifier, and an error under an imported sibling's path, none counted as a refusal). See harness.py.
 
 controls.py ROOT OUT_DIR [--only NAME...]: ROOT is the solidity-lean checkout.
@@ -11,7 +11,7 @@ import pathlib
 import sys
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
-from harness import Control, main
+from harness import Control, Diagnostic, main
 
 W4 = "Verify/Gas/Path/W4.lean"
 BUDGET = "Verify/Gas/Path/Budget.lean"
@@ -20,6 +20,12 @@ NONVAC = "Verify/Gas/Path/Nonvacuous.lean"
 W4PATHS = "Verify/Gas/Path/W4Paths.lean"
 PRICES = "Verify/Gas/Path/PriceCheck.lean"
 DECIDE_FALSE = r"Tactic .decide. proved that the proposition\s+"
+DOWNSTREAM = "downstream: a later declaration uses the mutated statement, which no longer fits its use"
+
+
+def allow(decl, message, why=DOWNSTREAM):
+    """An error in the mutant's own file this control tolerates."""
+    return Diagnostic("mutant", decl, message, why)
 
 CONTROLS = [
     Control("positive-w4", W4, None, None, "accepted", "the module as committed"),
@@ -32,7 +38,10 @@ CONTROLS = [
             "(hreq : required (slot0 σ) v ≤ gas) :\n    Final.Target.runWith gas code (setCall v σ) = some (setObs v σ)",
             "(hreq : required (slot0 σ) v - 1 ≤ gas) :\n    Final.Target.runWith gas code (setCall v σ) = some (setObs v σ)",
             "refused", "success claimed from required - 1 on",
-            "runWith_high", r"omega could not prove the goal.*≤ 2377"),
+            "runWith_high", r"omega could not prove the goal.*0 ≤ a ≤ 2377",
+            allowed=(allow("runWith_high", r"omega could not prove the goal.*a ≥ 2302",
+                           "the same refusal in runWith_high's second omega (hC), from the weakened hreq"),
+                     allow("resources", r"has type\s+required \(slot0 σ\) v ≤ gas\s+but is expected to have type\s+required \(slot0 σ\) v - 1 ≤ gas"))),
     Control("charged-swapped-with-required", W4,
             "evm.1.gas = gas - charged (slot0 σ) v := by",
             "evm.1.gas = gas - required (slot0 σ) v := by",
@@ -42,12 +51,18 @@ CONTROLS = [
             "def required (o v : U256) : Nat := 77 + max 2301 (sstoreCost .fusaka o o v true)",
             "def required (o v : U256) : Nat := 77 + sstoreCost .fusaka o o v true",
             "refused", "SSTORE's admission taken as its price (2300 sentry ignored) in required",
-            "required_eq", r"77 \+ 2200\s+is not definitionally equal to the right-hand side\s+2378"),
+            "required_eq", r"77 \+ 2200\s+is not definitionally equal to the right-hand side\s+2378",
+            allowed=(allow("required_debits", r"omega could not prove the goal.*0 ≤ a ≤ 2300"),
+                     allow("runWith_high", r"omega could not prove the goal.*0 ≤ a ≤ 2377.*a - b ≥ 77"),
+                     allow("processMessage_exact", r"omega could not prove the goal.*0 ≤ a ≤ 2377.*a - b ≥ 77"))),
     Control("sstore-min-is-cost-spec", W4,
             "(g : Nat) (hB : 2378 ≤ g) (hC : 77 + price msg v st cold ≤ g) :\n    SpecG",
             "(g : Nat) (hB : 77 ≤ g) (hC : 77 + price msg v st cold ≤ g) :\n    SpecG",
             "refused", "the write path specified from 77 + price alone, without the sentry's 2301",
-            "set_spec", r"omega could not prove the goal.*≤ 2300.*price msg v st cold"),
+            "set_spec", r"omega could not prove the goal.*≤ 2300.*price msg v st cold",
+            allowed=(allow("frame_exact", r"Application type mismatch: The argument\s+hB\s+has type\s+2378 ≤ g\s+but is expected to have type\s+77 ≤ g"),
+                     allow("runWith_high", r"Application type mismatch: The argument\s+hB\s+has type\s+2378 ≤ gas\s+but is expected to have type\s+77 ≤ gas"),
+                     allow("processMessage_exact", r"Application type mismatch: The argument\s+hB\s+has type\s+2378 ≤ gas\s+but is expected to have type\s+77 ≤ gas"))),
     Control("sstore-min-is-cost-debit", W4,
             "⟨max 2301 (sstoreCost .fusaka o o v true), sstoreCost .fusaka o o v true⟩, ⟨0, 0⟩]",
             "⟨sstoreCost .fusaka o o v true, sstoreCost .fusaka o o v true⟩, ⟨0, 0⟩]",
@@ -67,7 +82,9 @@ CONTROLS = [
             "(Halted false .empty (g - (77 + price msg v st cold)) st' (written msg v st ss)) := by",
             "(Halted false .empty (g - (77 + price msg v st cold)) st (written msg v st ss)) := by",
             "refused", "the write path's halt claimed with the state before the write",
-            "set_spec", r"has type\s+e\.state = st'\s+but is expected to have type\s+e\.state = st\s"),
+            "set_spec", r"has type\s+e\.state = st'\s+but is expected to have type\s+e\.state = st\s",
+            allowed=(allow("frame_exact", r"has type\s+s\.state = st\s+but is expected to have type\s+s\.state = st'"),
+                     allow("runWith_high", r"Tactic .rewrite. failed: Did not find an occurrence of the pattern\s+\(writeOf"))),
     Control("required-eq-charged", W4,
             "theorem required_ne_charged (o : U256) : required o o ≠ charged o o := by",
             "theorem required_ne_charged (o : U256) : required o o = charged o o := by",
@@ -82,12 +99,15 @@ CONTROLS = [
             "theorem not_outOfGas_iff_below_required (frame : EthFrame) : ¬ OutOfGasIffBelowRequired := by",
             "theorem not_outOfGas_iff_below_required (frame : EthFrame) : OutOfGasIffBelowRequired := by",
             "refused", "the refuted claim, out of gas iff below required, in place of its negation: the refutation's proof does not prove it",
-            "not_outOfGas_iff_below_required", r"Function expected at\s+claim"),
+            "not_outOfGas_iff_below_required", r"Function expected at\s+claim",
+            allowed=(allow("not_outOfGas_iff_below_required", r"unsolved goals\s+frame claim : EthFrame",
+                           "the same refusal: the refutation's proof, now of the claim, leaves its goal open"),)),
     Control("halted-not-out-of-gas", BUDGET,
             "      (observe {halted with gas}).stop = .outOfGas := by",
             "      (observe {halted with gas}).stop ≠ .outOfGas := by",
             "refused", "the halted frame at or above required claimed not out of gas (the counterexample to the iff)",
-            "halted_path_outOfGas", r"Application type mismatch: The argument\s+rfl\s.*\.stop ≠\s+Stop\.outOfGas"),
+            "halted_path_outOfGas", r"Application type mismatch: The argument\s+rfl\s.*\.stop ≠\s+Stop\.outOfGas",
+            allowed=(allow("not_outOfGas_iff_below_required", r"Application type mismatch: The argument\s+stop\s"),)),
     Control("nonvac-runWith-high-2^256", NONVAC,
             "required (slot0 σ) v ≤ gas ∧ gas < 2 ^ 64 ∧ gas = 22177",
             "2 ^ 256 ≤ gas ∧ gas < 2 ^ 64 ∧ gas = 22177",
@@ -112,7 +132,10 @@ CONTROLS = [
             "∃ call, SetCalls call ∧ G0 call < 2 ^ 64 ∧ G call < 2 ^ 64 ∧ G call = 2378 :=",
             "∃ call, SetCalls call ∧ G0 call < 2 ^ 64 ∧ 2 ^ 256 ≤ G call ∧ G call < 2 ^ 64 :=",
             "refused", "resources' companion with a call whose G is at least 2 ^ 256 and below 2 ^ 64",
-            "resources_nonvacuous", r"2 \^ 256 ≤ G \(setCall 0#256 \[\]\)|expected to have type\s+G \(setCall 0#256 \[\]\) < 2 \^ 64"),
+            "resources_nonvacuous", DECIDE_FALSE + r"2 \^ 256 ≤ 2378\s+is false",
+            allowed=(allow("resources_nonvacuous",
+                           r"has type\s+G \(setCall 0#256 \[\]\) = 2378\s+but is expected to have type\s+G \(setCall 0#256 \[\]\) < 2 \^ 64",
+                           "the same refusal: the witness's next field moves to the slot the mutation shifted"),)),
     Control("nonvac-resources-of-exact-2^256", NONVAC,
             "∃ call, Valid call ∧ G' call = 2378 :=",
             "∃ call, Valid call ∧ 2 ^ 256 ≤ G' call :=",
