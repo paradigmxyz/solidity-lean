@@ -143,11 +143,17 @@ elab "#check_nonvacuous " thm:ident comp:ident : command => do
   | none => logInfo m!"{comp} states the hypotheses of {thm}"
   | some why => logError m!"{comp} does not state the hypotheses of {thm}: {why}"
 
+/-- The namespace of the audit's own refusal controls (Test/Refusals.lean): mutants that must be refused,
+one of them resting on a declared axiom. `#audit_nonvacuous` skips it; each is audited alone, by
+`#audit_one`, against its pinned diagnostic. -/
+def refusedNs : Name := `Verify.Gas.Loop.Test.Refused
+
 /-- Whether a theorem of the environment is one the audit covers: a user-written theorem (not a
 companion, an auxiliary, an equation lemma or a lemma the compiler generates for an inductive type: its
-`brecOn`, `inj`, `injEq` and `sizeOf_spec`) of a module under `Verify.Gas.Loop` or of this module. -/
+`brecOn`, `inj`, `injEq` and `sizeOf_spec`) of a module under `Verify.Gas.Loop` or of this module,
+outside the refusal controls' namespace. -/
 def covered (env : Environment) (n : Name) (ci : ConstantInfo) : Bool :=
-  ci.isTheorem && !n.isInternalDetail && !n.isInternal &&
+  ci.isTheorem && !n.isInternalDetail && !n.isInternal && !refusedNs.isPrefixOf n &&
     !(n.toString.endsWith "_nonvacuous") &&
     (n.toString.splitOn ".eq_").length == 1 && (n.toString.splitOn "match_").length == 1 &&
     !(n.components.any fun c => c matches .str _ "brecOn" | .str _ "binductionOn" | .str _ "inj"
@@ -155,6 +161,26 @@ def covered (env : Environment) (n : Name) (ci : ConstantInfo) : Bool :=
     (match env.getModuleIdxFor? n with
       | some i => (`Verify.Gas.Loop).isPrefixOf env.header.moduleNames[i.toNat]!
       | none => true)
+
+/-- The audit of one theorem: whether it passes, and its line of the table. -/
+def auditLine (n : Name) : CommandElabM (Bool × String) := do
+  let (k, hs) ← liftTermElabM (hypotheses n)
+  if k == 0 && hs.isEmpty then
+    let neg ← liftTermElabM (refutation n)
+    return (true, s!"{n} | no hypotheses{if neg then " (a refutation)" else ""} | -")
+  let c := n.appendAfter "_nonvacuous"
+  let what := s!"{k} explicit, {hs.size} hidden"
+  if !(← getEnv).contains c then
+    return (false, s!"{n} | {what} | MISSING {c}")
+  match ← liftTermElabM (mismatch n c) with
+  | none => return (true, s!"{n} | {what} | {c}: matched")
+  | some why => return (false, s!"{n} | {what} | {c}: MISMATCH {why}")
+
+/-- `#audit_one thm`: the audit of one theorem, an error when it fails. -/
+elab "#audit_one " thm:ident : command => do
+  let n ← liftCoreM <| realizeGlobalConstNoOverload thm
+  let (ok, line) ← auditLine n
+  if ok then logInfo line else logError line
 
 elab "#audit_nonvacuous" : command => do
   let env ← getEnv
@@ -165,22 +191,9 @@ elab "#audit_nonvacuous" : command => do
   let mut bad := 0
   let mut lines := #[]
   for n in names do
-    let (k, hs) ← liftTermElabM (hypotheses n)
-    if k == 0 && hs.isEmpty then
-      let neg ← liftTermElabM (refutation n)
-      lines := lines.push s!"{n} | no hypotheses{if neg then " (a refutation)" else ""} | -"
-      continue
-    let c := n.appendAfter "_nonvacuous"
-    let what := s!"{k} explicit, {hs.size} hidden"
-    if !env.contains c then
-      bad := bad + 1
-      lines := lines.push s!"{n} | {what} | MISSING {c}"
-      continue
-    match ← liftTermElabM (mismatch n c) with
-    | none => lines := lines.push s!"{n} | {what} | {c}: matched"
-    | some why =>
-      bad := bad + 1
-      lines := lines.push s!"{n} | {what} | {c}: MISMATCH {why}"
+    let (ok, line) ← auditLine n
+    unless ok do bad := bad + 1
+    lines := lines.push line
   logInfo (String.intercalate "\n" lines.toList)
   if bad > 0 then
     logError m!"{bad} theorem(s) without a matching companion"
