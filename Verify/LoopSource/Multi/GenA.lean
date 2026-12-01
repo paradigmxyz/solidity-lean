@@ -1,4 +1,5 @@
 import Verify.LoopSource.Multi.CoupleSeqs
+import Verify.LoopSource.Multi.EquivN
 import Verify.LoopSource.Invariant.GenWhile
 import SolidCore.Refinement.KernelRfl
 
@@ -210,6 +211,59 @@ def precheck (d : DataA) (nargs : Nat) (θs : List WExpr) (Is X : List F) (μ : 
   if let some i := GenWhile.refutedAt ss srcProbe then
     throw s!"source sequent {i} has a concrete counterexample"
   pure (cs, ss)
+
+/-! ## The source side from the data -/
+
+/-- The body the data describes: the outer statements, then the loop's block. -/
+def rebuild (d : DataA) : Stmt :=
+  .block (d.pre0 ++ [.block (d.pre ++ .whileLoop d.cnd d.body :: d.post)])
+
+/-- **The data's decidable facts** for a loop one block down whose prefixes are single normal leaves: the
+three erasures, the joins and the tree, the loop's check and fuel, word returns. -/
+def factsB (d : DataA) : Bool :=
+  match d.bpre0, d.bpre with
+  | .leaf (.normal S0), .leaf (.normal S1) =>
+    d.fn.returns.all wordBinding &&
+    decide (eraseSeq (eraseStepA d.E (d.n + 2)) d.pre0 (initState d.fn).push = some d.bpre0) &&
+    decide (eraseSeq (eraseStepA d.E (d.n + 1)) d.pre S0.push = some d.bpre) &&
+    decide (S1 = d.wd.S1) &&
+    decide (eraseSeq (eraseStepA d.E (d.n + 1)) d.post (d.wd.H d.E) = some d.bpost) &&
+    decide ((d.bpre.bind (fun _ => some d.bpost)).bind
+      (fun bI => d.bpre0.bind (fun _ => some (bI.mapS SymState.pop))) = some d.bfull) &&
+    decide (brTree d.fn (argFacts d.ws 0) (d.bfull.mapS SymState.pop) = some d.T) &&
+    checkA d.E d.wd d.cnd d.body && decide (d.wd.k + loopFuel ≤ d.n)
+  | _, _ => false
+
+/-- **The source shows the data's tree at the loop's own exit** on every valid call. -/
+theorem srcShows_of_data {cfg : Config} (hsel : cfg.sel < 2 ^ 32) {d : DataA}
+    (hd : dataA cfg = .ok d) (hbody : d.fn.body = rebuild d) (hf : factsB d = true)
+    {I : Val → Val → Prop} {μ : Val → Val → Nat} (ho : OblA d.E d.wd I μ) :
+    ∃ c, cfg.contract? = .ok c ∧
+      Verify.LoopSource.Multi.SrcShows (d.n + 3) c cfg.sel d.fn d.ws
+        (fun ρ => (d.T.eval (srcVal d.E d.wd (fun _ => True) ρ)).obs) := by
+  obtain ⟨c, hc, hfind, hw, hE⟩ := dataA_spec hd
+  refine ⟨c, hc, ?_⟩
+  unfold factsB at hf
+  split at hf
+  · rename_i S0 S1 h0 h1
+    simp only [Bool.and_eq_true, decide_eq_true_eq] at hf
+    obtain ⟨⟨⟨⟨⟨⟨⟨⟨hret, hpre0⟩, hpre⟩, hS1⟩, hpost⟩, hjoin⟩, hT⟩, hchk⟩, hk⟩ := hf
+    rw [h1] at hpre hjoin
+    rw [h0] at hpre0 hjoin
+    simp only [Br.bind, Option.bind_some] at hjoin
+    obtain ⟨bI, hI, hfull⟩ : ∃ bI, (Br.leaf (.normal S1)).bind (fun _ => some d.bpost) = some bI ∧
+        (Br.leaf (.normal S0)).bind (fun _ => some (bI.mapS SymState.pop)) = some d.bfull :=
+      ⟨d.bpost, rfl, hjoin⟩
+    rw [hE] at ho hchk hpre0 hpre hpost
+    have h := srcShows_whileN (f0 := eraseStepA _ (d.n + 2)) (f := eraseStepA _ (d.n + 1))
+      hsel hfind hw hret ho hk hchk
+      (fun ctx s S b h => runs_eraseStepA _ ctx _ s S b h)
+      (fun ctx s S b h => runs_eraseStepA _ ctx _ s S b h)
+      hbody hpre0 (by simp [endsAt]) hpre (by subst hS1; simp [endsAt]) hpost
+      (by simp [condsBelow]) (by simp [condsBelow]) hI hfull hT
+    rw [hE, ← srcVal_leaves_true (S0 := S0) (S1 := S1)]
+    exact h
+  · simp at hf
 
 /-! ## The probe -/
 
