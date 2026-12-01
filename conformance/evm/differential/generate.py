@@ -10,7 +10,8 @@ intrinsic gas, differs):
 * for each 4-byte selector the bytes push (every PUSH4 immediate, and a PUSH1 to PUSH3 immediate
   between DUP1 and EQ, the dispatcher's test of a selector with leading zero bytes; read as code,
   so push data is never taken for an opcode): the selector with 0 to 5 random argument words;
-  with 1 to 5 random addresses (words with their upper 96 bits zero); with one word of each of
+  with 1 to 5 random addresses (words with their upper 96 bits zero); with 1 to 3 words below
+  256 (arguments of small types); with an ABI-encoded dynamic array of 0, 1, 2 and 5 words; with one word of each of
   0, 1, 2, 2^255, 2^256-1, the sender's address and the two callees' addresses; with the pairs (2^256-1, 1),
   (2^256-1, 2^256-1), (2^255, 2^255) and (1, 2^256-1); with 1 and with 31 bytes of a word (a
   short argument); with a nonzero value; and with gas limits of the intrinsic gas plus 0, 100
@@ -18,12 +19,15 @@ intrinsic gas, differs):
 * empty call data, with and without a value; 3 bytes of call data (the first selector's first
   three bytes, and three random bytes); an unknown selector with one word; and empty call data at
   exactly the intrinsic gas;
-* then random calls (a pushed selector with 0 to 3 random words) up to target_calls.
+* then random calls (a pushed selector, or for a runtime that pushes none a random 4-byte
+  prefix, with 0 to 3 random words) up to target_calls.
 
-Each call runs three times, once on each of three storages of the runtime's account: a few seeded
+Each call runs four times, once on each of four storages of the runtime's account: a few seeded
 slots (one to four of slots 0 to 7, holding random words, and one slot at a random key), no
-storage, and slots 0 to 7 holding 2^256-1 minus the slot's number. So a write reaches both a slot
-that is set and one that is zero, and an increment of a stored counter overflows. Two more
+storage, slots 0 to 7 holding 2^256-1 minus the slot's number, and "owned" (slots 0 to 7 holding
+the sender's address, and the sender's entry of a mapping at each of slots 0 to 7 holding 10^30).
+So a write reaches both a slot that is set and one that is zero, an increment of a stored counter
+overflows, and an owner check or a balance of the sender can pass. Two more
 accounts hold code a runtime may call: one that reverts and one that returns the word 2^256-1
 (their code uses only opcodes of the certified runtimes); their addresses are among the boundary
 words. Random words are uniform 256-bit words, small numbers, words near 2^256, powers of two,
@@ -123,6 +127,12 @@ def calls_of(code: bytes, rng: random.Random, target: int) -> list[Call]:
             calls.append((f"{tag}/w{k}", s + words(*(word(rng) for _ in range(k))), 0, None))
         for k in range(1, 6):
             calls.append((f"{tag}/a{k}", s + words(*(address(rng) for _ in range(k))), 0, None))
+        for k in range(1, 4):
+            calls.append((f"{tag}/s{k}", s + words(*(rng.randrange(256) for _ in range(k))), 0,
+                          None))
+        for n in (0, 1, 2, 5):
+            calls.append((f"{tag}/dyn{n}", s + words(0x20, n, *(word(rng) for _ in range(n))), 0,
+                          None))
         for name, v in BOUNDARY:
             calls.append((f"{tag}/b:{name}", s + words(v), 0, None))
         for name, a, b in PAIRS:
@@ -142,21 +152,27 @@ def calls_of(code: bytes, rng: random.Random, target: int) -> list[Call]:
     while unknown in sels:
         unknown = rng.randbytes(4)
     calls.append((f"unknown:{unknown.hex()}", unknown + words(word(rng)), 0, None))
-    while sels and len(calls) < target:
-        s = rng.choice(sels)
-        calls.append((f"sel:{s.hex()}/random", s + words(*(word(rng) for _ in range(rng.randrange(4)))),
+    while len(calls) < target:
+        # A runtime that pushes no selector still gets its calls, with random 4-byte prefixes.
+        s = rng.choice(sels) if sels else rng.randbytes(4)
+        tag = f"sel:{s.hex()}" if sels else f"noselector:{s.hex()}"
+        calls.append((f"{tag}/random", s + words(*(word(rng) for _ in range(rng.randrange(4)))),
                       0, None))
     return calls
 
 
-STORAGES = ("random", "empty", "high")
+STORAGES = ("random", "empty", "high", "owned")
 
 
 def storage_of(rng: random.Random) -> dict[str, list[Slot]]:
     keys = sorted(rng.sample(range(8), rng.randint(1, 4))) + [rng.getrandbits(256)]
+    # A mapping at slot k keeps the sender's entry at keccak256(sender . k).
+    owned = [(int.from_bytes(txcodec.keccak256(words(SENDER_WORD, k)), "big"), 10**30)
+             for k in range(8)] + [(k, SENDER_WORD) for k in range(8)]
     return {"random": [Slot(f"0x{k:064x}", f"0x{word(rng) or 1:x}") for k in keys],
             "empty": [],
-            "high": [Slot(f"0x{k:064x}", f"0x{MAX - k:x}") for k in range(8)]}
+            "high": [Slot(f"0x{k:064x}", f"0x{MAX - k:x}") for k in range(8)],
+            "owned": [Slot(f"0x{k:064x}", f"0x{v:x}") for k, v in sorted(owned)]}
 
 
 def hexs(b: bytes) -> str:
@@ -167,6 +183,8 @@ def check_runtime(r: RuntimeCode) -> bytes:
     code = bytes.fromhex(r.hex)
     if hashlib.sha256(code).hexdigest() != r.sha256 or len(code) != r.bytes or not code:
         raise SchemaError(f"runtime {r.sha256}: its hex is not {r.bytes} bytes of that digest")
+    if not r.sources:
+        raise SchemaError(f"runtime {r.sha256}: no source (inventory.py binds each entry)")
     return code
 
 

@@ -13,6 +13,7 @@ here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 repo=$(cd "$here/../../.." && pwd)
 python3 "$here/../check_pins.py" "$repo" "$ethlib" > /dev/null
 python3 "$here/check_reference.py" "$here/differential.toml" "$specs" > /dev/null
+python3 -I "$here/inventory.py" "$repo" "$here/runtimes.json"
 python3 -I "$here/generate.py" "$here/runtimes.json" "$here/differential.toml" "$out/cases.jsonl"
 "$specs/.venv/bin/python" -I "$here/run_reference.py" "$out/cases.jsonl" "$out/reference.jsonl"
 "$ethlib/.venv/bin/python" -I "$here/run_model.py" "$out/cases.jsonl" "$out/model.jsonl"
