@@ -39,7 +39,21 @@ jobs:
     name: EVM differential
     runs-on: ubuntu-latest
     timeout-minutes: 240
+    env:
+      # Every heavy step runs in a transient systemd scope with this memory cap and no swap
+      # (conformance/evm/differential/scoped.sh, which records the step's peak and OOM events),
+      # and the last step fails unless every record shows the cap held. 6G fits the 8 GB
+      # GitHub-hosted runner with room for the runner itself; the steps run one process at a
+      # time (the runners are single processes, and Lake builds with the runner's few cores).
+      MEMORY_CAP: 6G
+      MEMORY_RECORDS: ${{ github.workspace }}/out/memory
     steps:
+      # Swap goes first, before anything is built, so no step can page.
+      - name: No swap
+        run: |
+          sudo swapoff -a
+          free -b
+
       # GitHub's runner has about 14 GB free; the Mathlib cache and EthLib's builds
       # need more. Remove preinstalled toolchains the job never uses.
       - name: Free disk space
@@ -53,13 +67,6 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-
-      # Record the run without swap: runner_memory.py writes MemTotal, SwapTotal and the
-      # cgroup limits at the end.
-      - name: No swap
-        run: |
-          sudo swapoff -a
-          free -b
 
       - name: Refusing controls of the scripts
         run: python3 -m unittest conformance/evm/differential/test_differential.py
@@ -112,13 +119,12 @@ jobs:
           key: evm-differential-ethlib-${{ steps.pins.outputs.ethlib }}-${{ hashFiles('lean-toolchain') }}
 
       - name: Build EthLib and its Python bindings
-        working-directory: .ethlib
         env:
           UV_PYTHON_PREFERENCE: only-managed
         run: |
-          lake exe cache get
-          lake build --wfail EthLib Exports
-          uv sync --frozen --extra test --python 3.12
+          conformance/evm/differential/scoped.sh build-ethlib "$MEMORY_CAP" "$MEMORY_RECORDS" \
+            bash -c 'cd .ethlib && lake exe cache get && lake build --wfail EthLib Exports &&
+              uv sync --frozen --extra test --python 3.12'
 
       - name: Save the EthLib build
         if: always()
@@ -128,13 +134,16 @@ jobs:
           key: evm-differential-ethlib-${{ steps.pins.outputs.ethlib }}-${{ hashFiles('lean-toolchain') }}
 
       - name: Install the reference
-        working-directory: .execution-specs
         env:
           UV_PYTHON_PREFERENCE: only-managed
-        run: uv sync --frozen --no-dev --python 3.12
+        run: |
+          conformance/evm/differential/scoped.sh install-reference "$MEMORY_CAP" "$MEMORY_RECORDS" \
+            bash -c 'cd .execution-specs && uv sync --frozen --no-dev --python 3.12'
 
       - name: Differential (every row must agree)
-        run: conformance/evm/differential/run.sh .ethlib .execution-specs out
+        run: |
+          conformance/evm/differential/scoped.sh differential "$MEMORY_CAP" "$MEMORY_RECORDS" \
+            conformance/evm/differential/run.sh .ethlib .execution-specs out
 
       # Each control: with one mutation of EthLib, the model must disagree with the reference.
       - name: Controls (each mutation must disagree)
@@ -144,9 +153,11 @@ jobs:
           for name in add-overflow sstore-set-price calldataload-tail; do
             patch="$PWD/conformance/evm/controls/$name.patch"
             git -C .ethlib apply "$patch"
-            (cd .ethlib && lake build --wfail EthLib Exports && \
-              uv sync --frozen --extra test --python 3.12 --reinstall-package ethlib --no-cache)
-            conformance/evm/differential/control.sh .ethlib "$patch" out "control/$name"
+            conformance/evm/differential/scoped.sh "build-$name" "$MEMORY_CAP" "$MEMORY_RECORDS" \
+              bash -c 'cd .ethlib && lake build --wfail EthLib Exports &&
+                uv sync --frozen --extra test --python 3.12 --reinstall-package ethlib --no-cache'
+            conformance/evm/differential/scoped.sh "control-$name" "$MEMORY_CAP" "$MEMORY_RECORDS" \
+              conformance/evm/differential/control.sh .ethlib "$patch" out "control/$name"
             git -C .ethlib apply -R "$patch"
           done
 
@@ -164,4 +175,13 @@ jobs:
           path: |
             out/summary.json
             out/runner-memory.json
+            out/memory/*.json
             control/*/summary.json
+
+      # The memory gate, last: every heavy step has a record that shows a finite cap at most
+      # MemTotal, no swap, no OOM kill and a peak within the cap.
+      - name: Memory gate (every heavy step capped, no swap, no OOM kill)
+        if: always()
+        run: |
+          python3 conformance/evm/differential/mem_gate.py "$MEMORY_RECORDS" \
+            --expect build-ethlib,install-reference,differential,build-add-overflow,control-add-overflow,build-sstore-set-price,control-sstore-set-price,build-calldataload-tail,control-calldataload-tail
