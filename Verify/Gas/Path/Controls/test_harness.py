@@ -355,6 +355,28 @@ class Ranges(unittest.TestCase):
                                                                  endPos=None)) + "\n")
         self.assertEqual(judge(Sibling.SIBM, 1, Sibling.OWN, sib).outcome, "malformed-output")
 
+    def test_an_end_before_line_1_or_at_a_negative_column_is_refused(self):
+        for end, shown in (({"line": 0, "column": 0}, "0:0"), ({"line": 0, "column": 3}, "0:3"),
+                           ({"line": 6, "column": -1}, "6:-1"), ({"line": 5, "column": -1}, "5:-1")):
+            with self.assertRaisesRegex(h.Malformed, f"endPos {shown} is no position"):
+                h.LeanMessage.parse(self.line(endPos=end))
+        with self.assertRaisesRegex(h.Malformed, "pos 5:-1 is no position"):
+            h.LeanMessage.parse(self.line(pos={"line": 5, "column": -1}))
+        # In a file the harness does not know, where no line count or length applies.
+        far = dict(fileName="/elsewhere/X.lean", severity="warning", pos={"line": 900, "column": 50})
+        r = judge(CONTROL, 1, log(5, FALSE) + self.line(endPos={"line": 901, "column": -1}, **far))
+        self.assertEqual((r.outcome, r.passed), ("malformed-output", False))
+        self.assertIn("endPos 901:-1 is no position", r.malformed[0])
+
+    def test_an_end_past_the_file_fails_with_its_start_inside(self):
+        # TEXT has 7 lines; line 2 is "  decide" (8 characters).
+        for end, shown in (({"line": 9, "column": 0}, "endPos line 9 is past the file's 7 lines"),
+                           ({"line": 8, "column": 1}, "endPos line 8 is past the file's 7 lines"),
+                           ({"line": 6, "column": 1}, "endPos 6:1 is past the line's 0 characters")):
+            r = judge(CONTROL, 1, log(5, FALSE) + self.line(severity="warning", endPos=end))
+            self.assertEqual(r.outcome, "malformed-output", end)
+            self.assertIn(shown, r.malformed[0])
+
     def test_the_end_of_the_file_is_a_position(self):
         eof = self.line(severity="warning", pos={"line": 8, "column": 0}, endPos={"line": 8, "column": 0})
         self.assertEqual(judge(CONTROL, 1, log(5, FALSE) + eof).outcome, "refused")

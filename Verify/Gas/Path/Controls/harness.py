@@ -7,9 +7,9 @@ Lean's output. With --json lean prints each message as one JSON object per line,
 fields fileName, pos and endPos ({line, column}; endPos may be null), severity, data (the message
 text), caption, kind, isSilent and keepFullRange (Lean 4.35). Each line is parsed into a
 LeanMessage, strictly: a line that is not such an object (unparseable JSON, a key given twice, a
-missing or unknown field, a field of the wrong type, an unknown severity, a range whose end comes
-before its start) makes the output malformed, and malformed output fails the control. So does a
-message about the mutant's or the sibling's file whose range lies outside that file: a line past
+missing or unknown field, a field of the wrong type, an unknown severity, a start or an end before
+line 1 or at a negative column, a range whose end comes before its start) makes the output malformed, and malformed output fails the control. So does a
+message about the mutant's or the sibling's file whose start or end lies outside that file: a line past
 its last (the end of the file, its last line plus one at column 0, is a position), or a column past
 its line's end (columns count characters, as Lean's do). Output on stderr fails it too. Diagnostics are matched on the parsed
 fields (fileName, pos, endPos, severity, data), never on the text layout.
@@ -223,8 +223,9 @@ class LeanMessage:
                    severity=sev, data=_field(v, "data", str, where), caption=_field(v, "caption", str, where),
                    kind=_field(v, "kind", str, where), isSilent=_field(v, "isSilent", bool, where),
                    keepFullRange=_field(v, "keepFullRange", bool, where))
-        if m.pos.line < 1 or m.pos.column < 0:
-            raise Malformed(f"{where}: pos {m.pos.line}:{m.pos.column} is no position")
+        for name, q in (("pos", m.pos), ("endPos", m.endPos)):
+            if q is not None and (q.line < 1 or q.column < 0):
+                raise Malformed(f"{where}: {name} {q.line}:{q.column} is no position")
         if m.endPos is not None and (m.endPos.line, m.endPos.column) < (m.pos.line, m.pos.column):
             raise Malformed(f"{where}: endPos {m.endPos.line}:{m.endPos.column} comes before pos {m.pos.line}:{m.pos.column}")
         return m
