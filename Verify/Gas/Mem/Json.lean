@@ -18,7 +18,7 @@ The reader is strict in the way the asm_cert reader of the certify driver is: th
 first checked against its form (`Form.memBound`: every field and no other, each integer canonical
 and at its width), then decoded once by the derived `FromJson` of `MemBoundDoc` (which alone would
 ignore an unknown field), then converted by `MemBoundDoc.toMemBound`, which refuses a negative or
-non-canonical integer, a decode other than `solidityBytes` (the only one `bytesLen` reads), and an
+non-canonical integer, a slot of `2 ^ 256` or more (it would alias a lower slot), a decode other than `solidityBytes` (the only one `bytesLen` reads), and an
 empty list of slots or blocks. The form check is defined here rather than imported: the driver's
 `Form` lives in the `Certify` library, which nothing under `Verify` imports. Its cases are the
 driver's, with the same messages, for the forms this document uses.
@@ -121,6 +121,8 @@ def MemBoundDoc.toMemBound (d : MemBoundDoc) : Except String MemBound := do
   if d.blocks.isEmpty then .error "mem: the memory bound names no block"
   unless d.blocks.all (· < 2 ^ 32) do .error "mem: a block does not fit in u32"
   let slots ← d.slots.mapM (parseNat "mem.slots")
+  if let some s := slots.find? (2 ^ 256 ≤ ·) then
+    .error s!"mem.slots: slot {s} is not below 2^256"
   let base ← parseNat "mem.base" d.base
   let perWord ← parseNat "mem.per_word" d.per_word
   let entry ← parseNat "mem.fuel.entry" d.fuel.entry
@@ -246,6 +248,12 @@ def sortedErc20MockGas : String :=
   "mem.blocks[1]: 4294967296 does not fit in u32"
 #guard why r#"{"slots": ["3", "4"], "decode": "solidityBytes", "base": "224", "per_word": "32", "blocks": ["7", 14], "fuel": {"entry": "8", "body": "1", "exit": "0"}}"# ==
   "mem.blocks[0]: expected a natural number, got \"7\""
+
+-- A slot of `2 ^ 256` or more is refused (`slotValue` would read it modulo `2 ^ 256`); `2 ^ 256 - 1` reads.
+#guard why (r#"{"slots": [""# ++ toString (2 ^ 256) ++ r#""], "decode": "solidityBytes", "base": "224", "per_word": "32", "blocks": [7, 14], "fuel": {"entry": "8", "body": "1", "exit": "0"}}"#) ==
+  s!"mem.slots: slot {2 ^ 256} is not below 2^256"
+#guard (accepted (r#"{"slots": [""# ++ toString (2 ^ 256 - 1) ++ r#""], "decode": "solidityBytes", "base": "224", "per_word": "32", "blocks": [7, 14], "fuel": {"entry": "8", "body": "1", "exit": "0"}}"#)).map (·.slots) ==
+  some [2 ^ 256 - 1]
 
 -- `toMemBound` refuses on its own, without the form.
 #guard (MemBoundDoc.toMemBound { ozStrings.toDoc with base := "-1" }).toOption.isNone
