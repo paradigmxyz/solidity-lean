@@ -461,6 +461,7 @@ partial def sat (e : Expr) (fuel : Nat := 1024) : AuditM (Option Expr) := do
       -- `∀ x ∈ l, B x` over a closed list literal is the finite conjunction of its members'
       -- `B a`: evaluated, not instantiated (`∀ kv ∈ [], …` holds, and asks for no member).
       if let some r ← satBounded b fuel then return r
+      opaqueAtom "the type of a binder" #[t]
       withLocalDecl n bi t fun x => do
         match ← sat (b.instantiate1 x) (fuel - 1) with
         | none => return none
@@ -643,17 +644,24 @@ partial def satBounded (b : Expr) (fuel : Nat) : AuditM (Option (Option Expr)) :
 
 /-- `∃ x : ty, p x`: the instance below, with the conjuncts that pin `x`. -/
 partial def satExists (ty p : Expr) (fuel : Nat) : AuditM (Option Expr) := do
+  -- A proof binder `∃ (h : P), B` is `P ∧ B`: `P`'s own hypotheses are in the instance. A data
+  -- binder's type is an atom: a premise in it is refused.
+  let tyProp ← isProp ty
+  let rt ← if tyProp then sat ty fuel else do
+    opaqueAtom "the type of an existential binder" #[ty]
+    pure none
   withLocalDecl `x .default ty fun x => do
     let body := (mkApp p x).headBeta
-    let some r ← sat body fuel | return none
+    let some r ← sat body fuel | return rt
     -- The constraints on `x` beside its hypotheses are kept by the conjunction rule of `sat`.
     let inner := r
     let n := match p.consumeMData with | .lam n .. => n | _ => `x
     let ex ← mkExistsFVar x inner
     -- Keep the statement's binder name.
-    return some (match ex with
+    let ex := match ex with
       | .app f (.lam _ t b bi) => .app f (.lam n t b bi)
-      | ex => ex)
+      | ex => ex
+    return some (match rt with | some a => mkAnd' a ex | none => ex)
 
 end
 
@@ -680,7 +688,9 @@ def record (full? : Option Expr) (p : Pos) (c : Name) (k : Kind) : AuditM Unit :
         if ok && opens then f := { f with covered? := some "the shape's inhabited field" }
       -- Elsewhere the instance covers it by construction: `sat` includes every hypothesis it
       -- meets and refuses to build across an atom that reaches a premise.
-      if f.covered?.isNone && full?.isSome then
+      -- Inside a shape's valid calls the instance holds nothing (the shape is an atom of it): only
+      -- the shape's inhabited field can cover the premise there.
+      if f.covered?.isNone && full?.isSome && p.shapeValid?.isNone then
         f := { f with covered? := some "the statement's instance, which holds every hypothesis it reaches" }
   push f
 

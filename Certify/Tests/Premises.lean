@@ -59,6 +59,12 @@ end
 def WideSeparated (k : Nat) : Prop := k < 10
 end Stub
 
+/-- A stub of the certified shape under its real name, its valid calls at index 3, with its own
+inhabited field. -/
+structure _root_.SolidCore.Refinement.Shapes.Compiled (_a _b _c : Nat) (Valid : Nat → Prop) : Prop where
+  inhabited : ∃ x, Valid x
+  all : ∀ x, Valid x → x = x
+
 open Stub
 
 /-- The audit of NAME's value (its type for a theorem), with the theorems of NAME's namespace as
@@ -357,5 +363,30 @@ def f5b : Prop := ∀ n : Nat, n = 0 → ∃ args : List Nat, args.length = n �
 -- Its control: a body with a hypothesis still asks for one member.
 def f5c : Prop := ∀ l : List Nat, ∀ a ∈ l, a > 0 → True
 #eval expectSat ``f5c "∃ l a, a ∈ l ∧ a > 0"
+
+-- Inside a shape's valid calls only the shape's inhabited field covers a premise: valid calls
+-- that do not open (a premise under an implication) are refused, not credited to the instance.
+namespace sh1
+def S : Prop := SolidCore.Refinement.Shapes.Compiled 0 0 0 (fun x => x > 5 → FootSeparated x)
+theorem inst : True := trivial
+end sh1
+#eval expect ``sh1.S true "the statement's instance does not cover it"
+-- Its twin: valid calls that open.
+namespace sh2
+def S : Prop := SolidCore.Refinement.Shapes.Compiled 0 0 0 (fun x => x < 2 ∧ FootSeparated x)
+theorem inst : True := trivial
+end sh2
+#eval expect ``sh2.S false "proved by Certify.Tests.Premises.sh2.inst"
+-- A proof binder's type is in the instance: ∃ (h : Sep 0 → True), True needs Sep 0.
+namespace pb1
+def S : Prop := ∃ (_ : FootSeparated 0 → True), True
+theorem inst : True := trivial
+end pb1
+#eval expect ``pb1.S true "no theorem of the run proves"
+namespace pb2
+def S : Prop := ∃ (_ : FootSeparated 0 → True), True
+theorem inst : FootSeparated 0 := (by decide : 0 < 3)
+end pb2
+#eval expect ``pb2.S false "proved by Certify.Tests.Premises.pb2.inst"
 
 end Certify.Tests.Premises
