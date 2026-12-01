@@ -1,6 +1,7 @@
 import Verify.LoopSource.Multi.Couple
 import Verify.LoopSource.Multi.SeqsA
 import Verify.LoopSource.Equiv.Seq
+import Verify.LoopSource.Multi.EndA
 
 /-!
 # The coupled MIR leaves' obligations as sequents: substitution
@@ -106,7 +107,7 @@ structure CoupledValid (E : EraseEnv) (wd : WhileData) (n : Nat) (θ : Nat → W
     ∀ x ∈ X, Seq.Valid (entryHypsC E p.1, some (x.sub n hs))
   entryExit : ∀ p ∈ le, ∀ T', p.2 = .exit T' →
     Seq.Valid (entryHypsC E p.1, some (F.fact (instW n wd.len wd.θ0 wd.c) false)) ∧
-    ∀ s ∈ Inv.endSeqs [] (entryHypsC E p.1) T' (instT n wd.len wd.θ0 T), s.Valid
+    ∀ s ∈ endSeqsA [] (entryHypsC E p.1) T' (instT n wd.len wd.θ0 T), s.Valid
   iterBack : ∀ p ∈ li, ∀ hs, p.2 = .back hs →
     Seq.Valid (iterHypsC E wd n θ Is X p.1, some (F.fact (instW n wd.len θ wd.c) true)) ∧
     (∀ j, j < wd.len → Seq.Valid (iterHypsC E wd n θ Is X p.1,
@@ -114,7 +115,7 @@ structure CoupledValid (E : EraseEnv) (wd : WhileData) (n : Nat) (θ : Nat → W
     ∀ x ∈ X, Seq.Valid (iterHypsC E wd n θ Is X p.1, some (x.sub n hs))
   iterExit : ∀ p ∈ li, ∀ T', p.2 = .exit T' →
     Seq.Valid (iterHypsC E wd n θ Is X p.1, some (F.fact (instW n wd.len θ wd.c) false)) ∧
-    ∀ s ∈ Inv.endSeqs [] (iterHypsC E wd n θ Is X p.1) T' (instT n wd.len θ T), s.Valid
+    ∀ s ∈ endSeqsA [] (iterHypsC E wd n θ Is X p.1) T' (instT n wd.len θ T), s.Valid
   cover : Seq.Valid (X ++ (Inv.factsF E.facts ++ Is).map (instF n wd.len θ) ++
     cases.map Inv.noCase, none)
 
@@ -160,7 +161,7 @@ theorem oblF_of_coupledValid {E : EraseEnv} {wd : WhileData} {Is : List F} {μ :
     rw [eval_instW, ← iterV_zero hb] at hz
     rw [srcVal_pos trivial, srcExit_eq (k := 0) hz (fun _ h => absurd h (Nat.not_lt_zero _)),
       iterV_zero hb, ← eval_instT]
-    exact Inv.endSeqs_sound hv hok (fun _ h => absurd h List.not_mem_nil) hH
+    exact endSeqsA_sound hv hok (fun _ h => absurd h List.not_mem_nil) hH
   · intro ρ hlen hok hE p hp hh hs h2
     obtain ⟨hθ, hX⟩ := cv.entryBack p hp hs h2
     have hH := hentry ρ hE p.1 hh
@@ -176,7 +177,7 @@ theorem oblF_of_coupledValid {E : EraseEnv} {wd : WhileData} {Is : List F} {μ :
     · rw [eval_toSrcθ hb]
       exact (hc σ hH).mpr rfl
     · rw [tree_toSrcθ hb]
-      exact Inv.endSeqs_sound hv hok (fun _ h => absurd h List.not_mem_nil) hH
+      exact endSeqsA_sound hv hok (fun _ h => absurd h List.not_mem_nil) hH
   · intro σ hl hok hA hP hX p hp hh hs h2
     obtain ⟨hc, hθ, hXs⟩ := cv.iterBack p hp hs h2
     have hH := hiter σ hA hP hX p.1 hh
@@ -216,7 +217,7 @@ def entrySeqsC (E : EraseEnv) (wd : WhileData) (n : Nat) (θ : Nat → WExpr) (X
       X.map fun x => (entryHypsC E p.1, some (x.sub n hs))
   | .exit T' =>
     (entryHypsC E p.1, some (F.fact (instW n wd.len wd.θ0 wd.c) false)) ::
-      Inv.endSeqs [] (entryHypsC E p.1) T' (instT n wd.len wd.θ0 T)
+      endSeqsA [] (entryHypsC E p.1) T' (instT n wd.len wd.θ0 T)
 
 /-- The sequents of an iteration leaf. -/
 def iterSeqsC (E : EraseEnv) (wd : WhileData) (n : Nat) (θ : Nat → WExpr) (Is X : List F) (T : Tree)
@@ -229,7 +230,7 @@ def iterSeqsC (E : EraseEnv) (wd : WhileData) (n : Nat) (θ : Nat → WExpr) (Is
       X.map fun x => (iterHypsC E wd n θ Is X p.1, some (x.sub n hs)))
   | .exit T' =>
     (iterHypsC E wd n θ Is X p.1, some (F.fact (instW n wd.len θ wd.c) false)) ::
-      Inv.endSeqs [] (iterHypsC E wd n θ Is X p.1) T' (instT n wd.len θ T)
+      endSeqsA [] (iterHypsC E wd n θ Is X p.1) T' (instT n wd.len θ T)
 
 /-- **All coupled sequents**: every entry leaf's, every iteration leaf's, and the cover. -/
 def coupledSeqs (E : EraseEnv) (wd : WhileData) (n : Nat) (θ : Nat → WExpr) (Is X : List F)
