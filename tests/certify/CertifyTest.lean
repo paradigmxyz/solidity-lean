@@ -6,6 +6,10 @@ import Certify.Cli
 lake build certify certifyTest && lake exe certifyTest [unit|admission|cli|replay|cleanup|check-final]
 ```
 
+With no argument every group runs; one argument selects its group. An unknown group, or more than
+one argument, is a usage error (exit 2) that lists the groups, and a run in which a selected group
+runs no case fails.
+
 Each case compiles small fixture modules with the toolchain's `lean` into a scratch directory and
 runs the commands on them as `certify` runs them, in a process of their own (this executable, which
 dispatches `[--fault KIND K]... --certify COMMAND ...` to `Certify.Cli` with the test runtime: it
@@ -119,16 +123,39 @@ def fixture (c : Ctx) (name : String) (mods : List (String × String)) : IO File
   compile c d mods
   return d
 
-/-- The failures so far. -/
-abbrev T := StateT (Array String) IO
+/-- The failures so far, and how many cases ran. -/
+structure Tally where
+  fails : Array String := #[]
+  ran : Nat := 0
+
+abbrev T := StateT Tally IO
 
 def check (name : String) (cond : Bool) (detail : String := "") : T Unit := do
+  modify fun t => { t with ran := t.ran + 1 }
   if cond then IO.println s!"ok: {name}"
   else
     IO.println s!"FAIL: {name}{if detail.isEmpty then "" else ": " ++ detail.take 400}"
-    modify (·.push name)
+    modify fun t => { t with fails := t.fails.push name }
 
 def contains (s pat : String) : Bool := (s.splitOn pat).length > 1
+
+/-- The groups the command line ARGS selects among NAMES: every group without an argument, else the
+one it names. An unknown name, or more than one argument, selects none: an error listing NAMES. -/
+def selectGroups (names args : List String) : Except String (List String) :=
+  let known := s!"the groups are {", ".intercalate names}"
+  match args with
+  | [] => .ok names
+  | [g] => if names.contains g then .ok [g] else .error s!"unknown test group {g}; {known}"
+  | _ => .error s!"at most one test group is selected, got {args.length} ({" ".intercalate args}); {known}"
+
+/-- Runs the selected groups, in order. A group that runs no case fails the run, and so does a
+selection of no group. -/
+def runGroups (gs : List (String × T Unit)) : T Unit := do
+  if gs.isEmpty then modify fun t => { t with fails := t.fails.push "no test group is selected" }
+  for (g, k) in gs do
+    let before := (← get).ran
+    k
+    if (← get).ran == before then modify fun t => { t with fails := t.fails.push s!"the group {g} ran no test" }
 
 def readFile (p : FilePath) : IO String := do
   if ← p.pathExists then IO.FS.readFile p else return ""
@@ -718,6 +745,13 @@ def cliTests (c : Ctx) : T Unit := do
   let hex := "608060"
   let d ← finalPkg c "cli-cf"
   usageErr "check-final without the proof module" (← certify c d ["check-final", "n"]) "PROOF_MODULE is required"
+  -- This executable's own command line: an unknown group, or two, selects no test and is refused.
+  for (what, args) in [("an unknown test group", ["does-not-exist"]), ("two test groups", ["unit", "cli"])] do
+    let r ← runCmd c c.self c.tmp args
+    check s!"certifyTest with {what} is a usage error listing the groups"
+      (r.code == 2 && !contains r.out "all certify audit tests pass" &&
+        contains r.err "the groups are unit, admission, cli, replay, cleanup, check-final")
+      s!"exit {r.code}: {r.out.take 200}{r.err}"
   IO.FS.writeFile (d / "request.json") ("{\"schema\": \"solar-certify\", \"version\": \"2.1\", \"kind\": \"certify_request\", \"body\": " ++
     "{\"name\": \"n\", \"contract\": \"C\", \"module\": \"Certified.n\", \"tier\": \"certified\", " ++
     "\"source\": {\"path\": \"n.sol\", \"sha256\": \"0000000000000000000000000000000000000000000000000000000000000000\"}, \"documents\": [], \"constructor_args\": [], " ++
@@ -755,6 +789,24 @@ def unitTests : T Unit := do
       "{\n  \"a\": [\n    1,\n    \"\\u00e9\\\"\\n\"\n  ],\n  \"b\": {},\n  \"c\": []\n}")
   check "JSON escapes outside the basic plane as surrogates"
     (JVal.quote "𝔽" == "\"\\ud835\\udd3d\"")
+  -- The selection: an unknown group or several are errors naming the groups, and a selected group
+  -- that runs no case, or a selection of none, fails the run.
+  let names := ["unit", "cli"]
+  let sel (args : List String) : String := match selectGroups names args with
+    | .ok gs => s!"ok {gs}"
+    | .error e => s!"error {e}"
+  check "no argument selects every group" (sel [] == "ok [unit, cli]") (sel [])
+  check "a known group selects it" (sel ["cli"] == "ok [cli]") (sel ["cli"])
+  check "an unknown group is an error listing the groups"
+    (sel ["does-not-exist"] == "error unknown test group does-not-exist; the groups are unit, cli") (sel ["does-not-exist"])
+  check "two groups are an error listing the groups"
+    (sel ["unit", "cli"] == "error at most one test group is selected, got 2 (unit cli); the groups are unit, cli") (sel ["unit", "cli"])
+  let (_, empty) ← (runGroups [("empty", pure ())]).run {}
+  check "a group that runs no case fails" (empty.fails == #["the group empty ran no test"]) s!"{empty.fails}"
+  let (_, noGroup) ← (runGroups []).run {}
+  check "a selection of no group fails" (noGroup.fails == #["no test group is selected"]) s!"{noGroup.fails}"
+  let (_, one) ← (runGroups [("one", check "a case" true)]).run {}
+  check "a group that runs a passing case passes" (one.fails.isEmpty && one.ran == 1) s!"{one.fails}"
 
 /-- The faults `--fault KIND K` names before `--certify`, and the command line after it; none when
 the arguments are not a `--certify` call. -/
@@ -790,18 +842,21 @@ def main (args : List String) : IO UInt32 := do
     self := (← IO.appPath).toString, prod := ((← IO.appDir) / "certify").toString
     lean := (sysroot / "bin" / "lean").toString
     sysroot := (← IO.FS.realPath sysroot).toString, tmp, deleg, scopes := ← IO.mkRef 0 }
-  let only := args.head?
-  let (_, fails) ← (do
-      if only.isNone || only == some "unit" then unitTests
-      if only.isNone || only == some "admission" then admissionTests c
-      if only.isNone || only == some "cli" then cliTests c
-      if only.isNone || only == some "replay" then replayTests c
-      if only.isNone || only == some "cleanup" then cleanupTests c
-      if only.isNone || only == some "check-final" then checkFinalTests c : T Unit).run #[]
+  let groups : List (String × T Unit) := [("unit", unitTests), ("admission", admissionTests c),
+    ("cli", cliTests c), ("replay", replayTests c), ("cleanup", cleanupTests c),
+    ("check-final", checkFinalTests c)]
+  let selected ← match selectGroups (groups.map (·.1)) args with
+    | .ok names => pure (groups.filter (names.contains ·.1))
+    | .error why =>
+      IO.FS.removeDirAll tmp
+      IO.eprintln s!"certifyTest: {why}"
+      return 2
+  let (_, tally) ← (runGroups selected).run {}
+  let fails := tally.fails
   if (← IO.getEnv "KEEP").isNone then IO.FS.removeDirAll tmp
   else IO.println s!"kept {tmp}"
   if fails.isEmpty then
-    IO.println "all certify audit tests pass"
+    IO.println s!"all certify audit tests pass ({tally.ran} cases)"
     return 0
   IO.println s!"{fails.size} failure(s): {fails.toList}"
   return 1
