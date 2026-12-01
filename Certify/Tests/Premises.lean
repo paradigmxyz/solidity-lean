@@ -443,4 +443,42 @@ theorem inst : ∃ x, x ∈ [1] ∧ FootSeparated x := ⟨1, by simp, (by decide
 end bl2
 #eval expect ``bl2.S false "proved by Certify.Tests.Premises.bl2.inst"
 
+-- An invariant premise: clean high bits of lone slots, stubbed under its real name.
+def _root_.SolidCore.Refinement.Shapes.CleanHigh (lone : List (Nat × Nat)) (st : Nat → Nat) : Prop :=
+  ∀ p ∈ lone, st p.1 < 2 ^ p.2
+structure _root_.SolidCore.Refinement.Shapes.StorageInvariant (S : Type) (p : S) (Valid : (Nat → Nat) → Prop)
+    (Inv : (Nat → Nat) → Prop) (init : Nat → Nat) : Prop where
+  init : Inv init
+  step : ∀ st, Valid st → Inv st
+-- Assumed with no invariant claim: refused.
+namespace iv1
+open SolidCore.Refinement.Shapes in
+def S : Prop := ∀ st : Nat → Nat, CleanHigh [(0, 160)] st → st 0 < 2 ^ 160
+end iv1
+#eval expect ``iv1.S true "not proved invariant"
+-- Assumed with the claim for the same predicate: accepted.
+namespace iv2
+open SolidCore.Refinement.Shapes in
+def S : Prop :=
+  StorageInvariant Nat 0 (CleanHigh [(0, 160)]) (CleanHigh [(0, 160)]) (fun _ => 0) ∧
+    ∀ st : Nat → Nat, CleanHigh [(0, 160)] st → st 0 < 2 ^ 160
+end iv2
+#eval expect ``iv2.S false "proved a storage invariant by SolidCore.Refinement.Shapes.StorageInvariant"
+-- The claim is for another lone list: refused.
+namespace iv3
+open SolidCore.Refinement.Shapes in
+def S : Prop :=
+  StorageInvariant Nat 0 (CleanHigh [(1, 8)]) (CleanHigh [(1, 8)]) (fun _ => 0) ∧
+    ∀ st : Nat → Nat, CleanHigh [(0, 160)] st → st 0 < 2 ^ 160
+end iv3
+#eval expect ``iv3.S true "not proved invariant"
+-- The claim is only one branch of a disjunction: not an outright claim, refused.
+namespace iv4
+open SolidCore.Refinement.Shapes in
+def S : Prop :=
+  (StorageInvariant Nat 0 (CleanHigh [(0, 160)]) (CleanHigh [(0, 160)]) (fun _ => 0) ∨ True) ∧
+    ∀ st : Nat → Nat, CleanHigh [(0, 160)] st → st 0 < 2 ^ 160
+end iv4
+#eval expect ``iv4.S true "not proved invariant"
+
 end Certify.Tests.Premises

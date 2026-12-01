@@ -23,6 +23,10 @@ registered premise:
   satisfiable. It is witnessed by a theorem among the candidates the caller passes (the run's own
   modules), by a claim the statement entails outright, or by the checked non-vacuity companion.
   Otherwise the statement is refused, and the refusal prints the instance to prove.
+* an **invariant premise** (`CleanHigh`: clean high bits of lone sub-word slots, Verify/
+  ShapeCleanHigh.lean) may be assumed only where the statement claims, outright, `StorageInvariant`
+  with the premise's predicate: the constructor's storage satisfies it and every successful call
+  keeps it. check-final also refuses it for bytes containing DELEGATECALL, CALLCODE or SELFDESTRUCT.
 * a premise in any other position (inside data, a decision, an indexed or recursive inductive, past
   the unfolding budget) is refused: its polarity is unknown.
 
@@ -44,11 +48,16 @@ inductive Kind where
   | runner
   /-- May be assumed with a kernel-checked satisfiable instance. -/
   | witness
+  /-- A restriction to reachable storage: may be assumed only where the statement also claims,
+  outright, that it is a storage invariant of the program (`StorageInvariant` with the same
+  predicate), and only for bytes with no DELEGATECALL, CALLCODE or SELFDESTRUCT. -/
+  | invariant
   deriving BEq, Repr, Inhabited
 
 def Kind.toString : Kind → String
   | .runner => "runner"
   | .witness => "witness"
+  | .invariant => "invariant"
 
 /-- The premises named so far (docs/CERTIFICATION_TARGET.md, E5 and "Hash premises"). -/
 def registry : List (Name × Kind) :=
@@ -77,7 +86,8 @@ def registry : List (Name × Kind) :=
    (`SolidCore.Spec.SeparatedBy, .witness),
    (`SolidCore.Spec.KeccakSep, .witness),
    (`SolidCore.Spec.UniversalTransferSep, .witness),
-   (`SolidCore.Spec.FootprintSep, .witness)]
+   (`SolidCore.Spec.FootprintSep, .witness),
+   (`SolidCore.Refinement.Shapes.CleanHigh, .invariant)]
 
 /-- The last component of a name. -/
 def lastStr : Name → String
@@ -115,6 +125,8 @@ structure Finding where
   witness? : Option Name := none
   /-- The instance itself, closed, until the witnesses are looked up. -/
   inst? : Option Expr := none
+  /-- For an invariant premise: its first argument (the predicate's parameter), when closed. -/
+  invArg? : Option Expr := none
   /-- For an assumed witness premise: why the statement's instance covers it (its hypothesis is a
   conjunct of the instance, or the valid calls of a shape that proves its own `inhabited`), or
   none when it does not. -/
@@ -125,12 +137,16 @@ structure Finding where
 that no theorem witnesses, unknown positions. -/
 def Finding.refused (f : Finding) : Bool :=
   f.position == "unknown" || (f.position == "hypothesis" &&
-    (f.kind == .runner || f.covered?.isNone || f.witness?.isNone))
+    (f.kind == .runner || (f.kind == .invariant && f.witness?.isNone) ||
+      (f.kind == .witness && (f.covered?.isNone || f.witness?.isNone))))
 
 def Finding.describe (f : Finding) : String :=
   let where_ := " ".intercalate (f.path.map (s!"[{·}]"))
   let base := s!"{f.kind.toString} premise {f.premise} is a {f.position} at {where_}"
   match f.position, f.kind, f.instance?, f.witness? with
+  | "hypothesis", .invariant, _, some w => base ++ s!"; proved a storage invariant by {w}"
+  | "hypothesis", .invariant, _, none =>
+    base ++ "; assumed as a premise, not proved invariant: the statement claims no StorageInvariant with this predicate"
   | "hypothesis", .witness, _, _ =>
     if f.covered?.isNone then
       base ++ "; the statement's instance does not cover it (its hypothesis is no conjunct of the instance and no shape's valid calls)"
@@ -710,9 +726,11 @@ def instanceOfStatement (stmt : Expr) : MetaM Expr := do
   let ((r, _), _) ← ((sat stmt).run {}).run {}
   return (← instantiateMVars (r.getD (mkConst ``True)))
 
-def record (full? : Option Expr) (p : Pos) (c : Name) (k : Kind) : AuditM Unit := do
+def record (full? : Option Expr) (p : Pos) (c : Name) (k : Kind) (e : Expr) : AuditM Unit := do
   let position := if p.pol then "claim" else "hypothesis"
-  let mut f : Finding := { premise := c, kind := k, position, path := p.path.reverse }
+  let invArg? := if k == .invariant then
+      (e.getAppArgs[0]?).filter (fun a => !a.hasFVar && !a.hasLooseBVars) else none
+  let mut f : Finding := { premise := c, kind := k, position, path := p.path.reverse, invArg? }
   if !p.pol && k == .witness then
     if let some full := full? then
       let txt ← withOptions (fun o => o.setBool `pp.funBinderTypes true) (ppExpr full)
@@ -763,7 +781,7 @@ partial def walk (full? : Option Expr) (p : Pos) (e : Expr) : AuditM Unit := do
     match e.getAppFn with
     | .const c _ =>
       if let some k ← kindOf c then
-        record full? p c k
+        record full? p c k e
         -- Its arguments are data: a premise inside one has no known polarity.
         for a in e.getAppArgs do
           if ← dataMentions a then unknown { p with path := s!"argument of {c}" :: p.path } a
@@ -839,6 +857,9 @@ partial def walkFields (full? : Option Expr) (p : Pos) (ctor : Name) (ty : Expr)
 
 end
 
+/-- The structure a statement claims to prove a restriction to reachable storage. -/
+def invariantClaim : Name := `SolidCore.Refinement.Shapes.StorageInvariant
+
 /-- The audit of a statement: every premise occurrence, and why the statement is refused, if it
 is. An assumed witness premise is refused unless the statement's instance (`sat`, the one
 non-vacuity obligation of the whole statement) covers it and is witnessed: by a theorem among
@@ -856,6 +877,19 @@ def audit (stmt : Expr) (candidates : Array (Name × Expr)) (covered? : Option N
     if f.position == "hypothesis" && f.kind == .witness then
       { f with witness? := if f.covered?.isSome then fullWitness else none, inst? := none }
     else f
+  -- An invariant premise is proved only by an outright claim of StorageInvariant whose predicate
+  -- is the premise applied to the same parameter.
+  let fs ← fs.mapM fun f => do
+    if f.position == "hypothesis" && f.kind == .invariant then
+      let some a := f.invArg? | return f
+      let want := mkApp (mkConst f.premise) a
+      for fact in out.facts do
+        let fact := fact.consumeMData
+        if fact.getAppFn.constName? == some invariantClaim && fact.getAppNumArgs == 5 then
+          let ok ← try withTransparency .default (isDefEq (fact.getArg! 3) want) catch _ => pure false
+          if ok then return { f with witness? := some invariantClaim, covered? := some "a storage invariant" }
+      return f
+    else return f
   let bad := fs.filter (·.refused)
   if bad.isEmpty then return (fs, none)
   return (fs, some ("the statement rests on a premise it does not prove: " ++
