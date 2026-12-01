@@ -420,7 +420,9 @@ def emit (cfg : Config) (Is : List F) (μs : WExpr) (cfgText path : String) : IO
     "  allSeqsOf_sound all_eq valid hd hc\n\n" ++
     "#print axioms obls\n\n" ++
     "def bodyV : Option SolidCore.Solidity.Source.Stmt := (dataA cfg).toOption.map (·.fn.body)\n\n" ++
-    "kernel_rfl body_eq bodyV ((dataA cfg).toOption.map rebuild)\n\n" ++
+    s!"kernel_rfl body_eq bodyV (some ({one (reprStr d.fn.body)}))\n\n" ++
+    "def rebuildV : Option SolidCore.Solidity.Source.Stmt := (dataA cfg).toOption.map rebuild\n\n" ++
+    s!"kernel_rfl rebuild_eq rebuildV (some ({one (reprStr (rebuild d))}))\n\n" ++
     "def factsV : Option Bool := (dataA cfg).toOption.map factsB\n\n" ++
     "kernel_rfl facts_eq factsV (some true)\n\n" ++
     "/-- **The source side**: on every valid call the source shows the data's tree at its loop's own exit. -/\n" ++
@@ -428,7 +430,8 @@ def emit (cfg : Config) (Is : List F) (μs : WExpr) (cfgText path : String) : IO
     "    Verify.LoopSource.Multi.SrcShows (d.n + 3) c cfg.sel d.fn d.ws\n" ++
     "      (fun ρ => (d.T.eval (Verify.LoopSource.Multi.srcVal d.E d.wd (fun _ => True) ρ)).obs) := by\n" ++
     "  obtain ⟨d, hd, le, li, hc⟩ := exists_data all_eq\n" ++
-    "  exact ⟨d, hd, srcShows_of_data (by decide) hd (fields_of_map body_eq hd) (field_of_map facts_eq hd)\n" ++
+    "  exact ⟨d, hd, srcShows_of_data (by decide) hd\n" ++
+    "    ((field_of_map body_eq hd).trans (field_of_map rebuild_eq hd).symm) (field_of_map facts_eq hd)\n" ++
     "    (obls hd hc).1⟩\n\n" ++
     "#print axioms src\n\n" ++
     s!"end {cfg.ns}.Abs\n"
