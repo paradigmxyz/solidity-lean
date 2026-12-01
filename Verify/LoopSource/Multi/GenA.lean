@@ -80,10 +80,42 @@ def dataOfA (E : EraseEnv) (S1 : SymState) (cnd : Expr) (body : Stmt) : Except S
     throw "the body's end is not the header with its own words (the loop writes storage or declares a local outside a block)"
   pure wd
 
-/-- **The source side of the abstract-exit route**, at the statement fuel `cfg.fuel = n + 2`. -/
-def dataA (cfg : Config) : Except String DataA := do
-  let (E, fn) ← GenWhile.envOf? cfg
-  let ws ← ofOption "the function's parameters are not words" (widthsOf fn.params fn.paramAbiCleanups)
+/-- The run's checked contract, its function at the selector and the function's ABI widths. -/
+def envParts (cfg : Config) :
+    Except String (SolidCore.Solidity.TypeCheck.CheckedContract × FunctionDef × List Nat) := do
+  let some c := cfg.contract?.toOption | throw "the source does not type-check"
+  let some fn := c.core.findFunctionBySelector? cfg.sel
+    | throw "the checked contract has no function at the selector"
+  let some ws := widthsOf fn.params fn.paramAbiCleanups
+    | throw "the function's parameters are not words (widthsOf is none)"
+  if fn.params.length != cfg.nargs then
+    throw s!"the function has {fn.params.length} parameters, not the cut's {cfg.nargs}"
+  pure (c, fn, ws)
+
+theorem envParts_spec {cfg : Config} {c : SolidCore.Solidity.TypeCheck.CheckedContract}
+    {fn : FunctionDef} {ws : List Nat} (h : envParts cfg = .ok (c, fn, ws)) :
+    cfg.contract? = .ok c ∧ c.core.findFunctionBySelector? cfg.sel = some fn ∧
+      widthsOf fn.params fn.paramAbiCleanups = some ws := by
+  unfold envParts at h
+  cases hc : cfg.contract? with
+  | error e => simp [hc, Except.toOption] at h
+  | ok c' =>
+    simp only [hc, Except.toOption] at h
+    cases hf : c'.core.findFunctionBySelector? cfg.sel with
+    | none => simp [hf] at h
+    | some fn' =>
+      cases hw : widthsOf fn'.params fn'.paramAbiCleanups with
+      | none => simp [hf, hw] at h
+      | some ws' =>
+        simp only [hf, hw] at h
+        split at h
+        · simp [bind, Except.bind] at h
+        · simp only [pure, Except.pure] at h
+          obtain ⟨rfl, rfl, rfl⟩ := h
+          exact ⟨rfl, hf, hw⟩
+
+/-- The source side of the abstract-exit route for a given environment, function and widths, at the statement fuel `cfg.fuel = n + 2`. -/
+def dataAt (cfg : Config) (E : EraseEnv) (fn : FunctionDef) (ws : List Nat) : Except String DataA := do
   let .block ss := fn.body | throw "the function's body is not one block"
   -- The loop at the body's top level, or in a block that ends the body (the front end's shape).
   let (nested, pre0, pre, cnd, body, post) ← match splitLoop ss with
@@ -119,6 +151,31 @@ def dataA (cfg : Config) : Except String DataA := do
     else pure bI
   let T ← ofOption "the branch has no tree (brTree)" (brTree fn (argFacts ws 0) (bfull.mapS SymState.pop))
   pure { E, fn, ws, wd, n, nested, pre0, bpre0, pre, cnd, body, post, bpre, bpost, bfull, T }
+
+/-- **The source side of the abstract-exit route** for the run's contract and function: `dataAt` at the
+function's erasure environment, with the environment, function and widths set from `envParts`. -/
+def dataA (cfg : Config) : Except String DataA := do
+  let (c, fn, ws) ← envParts cfg
+  let d ← dataAt cfg { envOf c.core with facts := argFacts ws 0 } fn ws
+  pure { d with E := { envOf c.core with facts := argFacts ws 0 }, fn := fn, ws := ws }
+
+/-- What `dataA cfg = .ok d` says of `d`'s environment, function and widths. -/
+theorem dataA_spec {cfg : Config} {d : DataA} (h : dataA cfg = .ok d) :
+    ∃ c, cfg.contract? = .ok c ∧ c.core.findFunctionBySelector? cfg.sel = some d.fn ∧
+      widthsOf d.fn.params d.fn.paramAbiCleanups = some d.ws ∧
+      d.E = { envOf c.core with facts := argFacts d.ws 0 } := by
+  unfold dataA at h
+  cases he : envParts cfg with
+  | error e => simp [he, bind, Except.bind] at h
+  | ok p =>
+    obtain ⟨c, fn, ws⟩ := p
+    obtain ⟨hc, hf, hw⟩ := envParts_spec he
+    cases hd : dataAt cfg { envOf c.core with facts := argFacts ws 0 } fn ws with
+    | error e => simp [he, hd, bind, Except.bind] at h
+    | ok d0 =>
+      simp only [he, hd, bind, Except.bind, pure, Except.pure, Except.ok.injEq] at h
+      subst h
+      exact ⟨c, hc, hf, hw, rfl⟩
 
 /-- The MIR's header valuations on a call, in order. -/
 def mirTrace (nargs : Nat) (le li : List (Facts × Out)) (fuel : Nat) (ρ : Val) : List Val :=
