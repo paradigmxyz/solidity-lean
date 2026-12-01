@@ -9,6 +9,7 @@ no disagreement. The codec tests pin Keccak-256, the sender's address and the si
 
 import hashlib
 import json
+import os
 import random
 import subprocess
 import sys
@@ -34,6 +35,7 @@ from conformance_schema import (  # noqa: E402
 import compare  # noqa: E402
 import generate  # noqa: E402
 import inventory  # noqa: E402
+import mem_gate  # noqa: E402
 import txcodec  # noqa: E402
 from diff_schema import (  # noqa: E402
     Case,
@@ -43,6 +45,7 @@ from diff_schema import (  # noqa: E402
     Result,
     RuntimeCode,
     RuntimeSet,
+    StepRecord,
     Summary,
     load_cases,
 )
@@ -561,6 +564,136 @@ class Inventory(unittest.TestCase):
             inv = inventory.inventory(t)
             self.assertEqual([paths for _, paths in inv.values()],
                              [["Certified/a/Final.lean", "Certified/a/bytecode.hex"]])
+
+
+class Memory(unittest.TestCase):
+    """mem_step.py refuses to start without a finite cap and no swap, and fails on an OOM kill or
+    a failed command; mem_gate.py fails on a missing, unbounded or oversized record."""
+
+    MEMINFO = "MemTotal:       16000000 kB\nSwapTotal:             0 kB\n"
+
+    def tree(self, tmp: Path, *, cap="6442450944", swap_max="0", meminfo=None,
+             events="oom 0\noom_kill 0\n", peak="1000", drop=()):
+        cg = tmp / "cg/system.slice/x.scope"
+        cg.mkdir(parents=True)
+        (tmp / "proc/self").mkdir(parents=True)
+        (tmp / "proc/self/cgroup").write_text("0::/system.slice/x.scope\n")
+        (tmp / "proc/meminfo").write_text(self.MEMINFO if meminfo is None else meminfo)
+        for name, value in (("memory.max", cap), ("memory.swap.max", swap_max),
+                            ("memory.events", events), ("memory.peak", peak)):
+            if name not in drop:
+                (cg / name).write_text(value + "\n")
+        return {**os.environ, "DIFF_CGROUP_ROOT": str(tmp / "cg"),
+                "DIFF_PROC_ROOT": str(tmp / "proc")}
+
+    def step(self, tmp: Path, env, code: str = "open(MARK, 'w').close()"):
+        mark = tmp / "ran"
+        out = tmp / "rec/s.json"
+        run = subprocess.run([sys.executable, "-I", str(HERE / "mem_step.py"), "--step", "s",
+                              "--record", str(out), "--", sys.executable, "-c",
+                              f"MARK = {str(mark)!r}\n{code}"], env=env, capture_output=True,
+                             text=True, check=False)
+        return run.returncode, load_json(StepRecord, out), mark.exists()
+
+    def test_a_capped_step_without_swap_runs_and_passes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            code, rec, ran = self.step(Path(tmp), self.tree(Path(tmp)))
+            self.assertEqual((code, rec.problems, ran), (0, [], True))
+            self.assertEqual((rec.memory_max, rec.memory_peak, rec.oom_kill), ("6442450944",
+                                                                               "1000", "0"))
+            self.assertEqual(mem_gate.gate({"s": rec}, ["s"], []), [])
+
+    def refused(self, problem: str, **tree):
+        with tempfile.TemporaryDirectory() as tmp:
+            code, rec, ran = self.step(Path(tmp), self.tree(Path(tmp), **tree))
+            self.assertNotEqual(code, 0)
+            self.assertFalse(ran, "the command ran though the step was refused")
+            self.assertFalse(rec.started)
+            self.assertTrue(any(problem in p for p in rec.problems), rec.problems)
+            self.assertTrue(mem_gate.check(rec))
+
+    def test_an_unbounded_cap_is_refused(self):
+        self.refused("not a finite cap", cap="max")
+
+    def test_an_unreadable_cap_is_refused(self):
+        self.refused("not a finite cap", drop=("memory.max",))
+
+    def test_a_nonzero_swap_max_is_refused(self):
+        self.refused("memory.swap.max is 'max'", swap_max="max")
+        self.refused("memory.swap.max is '1048576'", swap_max="1048576")
+
+    def test_unreadable_swap_max_is_refused(self):
+        self.refused("memory.swap.max is 'unreadable'", drop=("memory.swap.max",))
+
+    def test_a_nonzero_swap_total_is_refused(self):
+        self.refused("SwapTotal is '8388604'",
+                     meminfo="MemTotal: 16000000 kB\nSwapTotal: 8388604 kB\n")
+        self.refused("SwapTotal is 'unreadable'", meminfo="MemTotal: 16000000 kB\n")
+
+    def test_an_oom_kill_fails_the_step(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            code, rec, ran = self.step(Path(tmp), self.tree(Path(tmp),
+                                                            events="oom 2\noom_kill 1\n"))
+            self.assertTrue(ran)
+            self.assertNotEqual(code, 0)
+            self.assertTrue(any("oom_kill is 1" in p for p in rec.problems))
+            self.assertTrue(any("oom_kill '1'" in p for p in mem_gate.check(rec)))
+
+    def test_unreadable_events_fail_the_step(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            code, rec, _ = self.step(Path(tmp), self.tree(Path(tmp), drop=("memory.events",)))
+            self.assertNotEqual(code, 0)
+            self.assertTrue(any("oom_kill is 'unreadable'" in p for p in rec.problems))
+
+    def test_a_failed_command_fails_the_step(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            code, rec, _ = self.step(Path(tmp), self.tree(Path(tmp)), "raise SystemExit(3)")
+            self.assertEqual(code, 3)
+            self.assertEqual(rec.exit_code, 3)
+            self.assertTrue(any("exited 3" in p for p in mem_gate.check(rec)))
+
+    def good(self, **kw) -> StepRecord:
+        base = {"step": "s", "command": ["true"], "cgroup": "/x", "memory_max": "6442450944",
+                "memory_swap_max": "0", "swap_total_kb": "0", "mem_total_kb": "8000000",
+                "started": True, "exit_code": 0, "memory_peak": "1000", "oom": "0",
+                "oom_kill": "0", "problems": [], "began": "t", "ended": "t"}
+        base.update(kw)
+        return StepRecord(**base)
+
+    def test_the_gate_refuses_a_missing_expected_record(self):
+        problems = mem_gate.gate({"s": self.good()}, ["s", "differential"], [])
+        self.assertEqual(problems, ["differential: no record"])
+
+    def test_the_gate_refuses_an_empty_set(self):
+        self.assertIn("no records: the gate checked nothing", mem_gate.gate({}, ["s"], []))
+        with tempfile.TemporaryDirectory() as tmp:
+            run = subprocess.run([sys.executable, "-I", str(HERE / "mem_gate.py"), tmp,
+                                  "--expect", "s"], capture_output=True, text=True, check=False)
+            self.assertEqual(run.returncode, 1)
+            self.assertEqual(mem_gate.gate({"s": self.good()}, [], []), ["no expected steps"])
+
+    def test_the_gate_refuses_a_peak_above_the_cap(self):
+        self.assertTrue(any("above its cap" in p
+                            for p in mem_gate.check(self.good(memory_peak="6442450945"))))
+
+    def test_the_gate_refuses_unbounded_or_oversized_caps_and_swap(self):
+        for kw, message in (({"memory_max": "max"}, "not finite"),
+                            ({"memory_max": "9000000000"}, "above MemTotal"),
+                            ({"memory_swap_max": "max"}, "memory.swap.max"),
+                            ({"swap_total_kb": "4"}, "SwapTotal"),
+                            ({"oom_kill": "unreadable"}, "oom_kill"),
+                            ({"started": False}, "never started")):
+            self.assertTrue(any(message in p for p in mem_gate.check(self.good(**kw))), kw)
+
+    def test_the_gate_refuses_a_record_that_does_not_decode(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            good = json.loads(dump_json(self.good()))
+            (Path(tmp) / "s.json").write_text(json.dumps(good))
+            del good["oom_kill"]
+            (Path(tmp) / "t.json").write_text(json.dumps({**good, "step": "t"}))
+            records, bad = mem_gate.load(Path(tmp))
+            self.assertEqual(list(records), ["s"])
+            self.assertTrue(mem_gate.gate(records, ["s"], bad))
 
 
 if __name__ == "__main__":

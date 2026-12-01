@@ -241,3 +241,33 @@ def load_cases(path) -> list[Case]:
         raise SchemaError(f"{path} holds no case")
     return cases
 
+
+# The records of mem_step.py and the verdict of mem_gate.py. Values read from the cgroup and
+# /proc are kept as read ("unreadable" when they could not be), and the gate parses them.
+@schema(closed=True)
+class StepRecord:
+    step: str
+    command: list[str]
+    cgroup: str
+    # memory.max, memory.swap.max of the step's own cgroup, in bytes as read; SwapTotal and
+    # MemTotal in kB as read.
+    memory_max: str
+    memory_swap_max: str
+    swap_total_kb: str
+    mem_total_kb: str
+    started: bool
+    exit_code: int
+    memory_peak: str
+    oom: str
+    oom_kill: str
+    problems: list[str]
+    began: str
+    ended: str
+
+
+@schema(closed=True)
+class GateVerdict:
+    expected: list[str]
+    records: list[str]
+    problems: list[str]
+    verdict: str
