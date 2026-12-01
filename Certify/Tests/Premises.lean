@@ -410,4 +410,18 @@ theorem inst : True := trivial
 end so1
 #eval expect ``so1.S true "the statement's instance does not cover it"
 
+-- A premise under a bounded quantifier over a literal list is not expanded away: over the empty
+-- list the statement asks for a member it cannot have, so a witness of True does not count.
+namespace bl1
+def S : Prop := ∀ x ∈ ([] : List Nat), FootSeparated x → True
+theorem inst : True := trivial
+end bl1
+#eval expect ``bl1.S true "no theorem of the run proves"
+-- Its twin: a nonempty list, with the premise stated for one member.
+namespace bl2
+def S : Prop := ∀ x ∈ [1], FootSeparated x → True
+theorem inst : ∃ x, x ∈ [1] ∧ FootSeparated x := ⟨1, by simp, (by decide : 1 < 3)⟩
+end bl2
+#eval expect ``bl2.S false "proved by Certify.Tests.Premises.bl2.inst"
+
 end Certify.Tests.Premises

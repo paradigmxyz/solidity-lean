@@ -604,6 +604,10 @@ partial def satBounded (b : Expr) (fuel : Nat) : AuditM (Option (Option Expr)) :
     else none
   let some l := l? | return none
   if l.hasLooseBVars || b2.hasLooseBVar 0 then return none
+  -- A body that reaches a premise is read as an existential, as every binder is: the instance then
+  -- states the premise for one member, and over an empty list it has none, so the statement has no
+  -- companion. Expanding it would leave the premise out of the instance while the audit walks it.
+  if ← mentionsE b2 then return none
   -- The membership is List's own (`List.Mem`), checked on the term, not assumed from its notation:
   -- another `Membership` instance on a list may mean something else.
   let lty ← whnf (← inferType l)
