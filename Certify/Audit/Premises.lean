@@ -593,8 +593,7 @@ partial def satBounded (b : Expr) (fuel : Nat) : AuditM (Option (Option Expr)) :
       some (t2.getArg! 2)
     else none
   let some l := l? | return none
-  -- Over a list an outer binder fixes, the bound reads as an existential, as every binder does.
-  if l.hasLooseBVars || l.hasFVar || b2.hasLooseBVar 0 then return none
+  if l.hasLooseBVars || b2.hasLooseBVar 0 then return none
   -- The membership is List's own (`List.Mem`), checked on the term, not assumed from its notation:
   -- another `Membership` instance on a list may mean something else.
   let lty ← whnf (← inferType l)
@@ -606,6 +605,16 @@ partial def satBounded (b : Expr) (fuel : Nat) : AuditM (Option (Option Expr)) :
     try withTransparency .default (isDefEq (t2.instantiate1 x) want) catch _ => pure false
   let std ← memStd
   unless std do return none
+  -- Over a list an outer binder or the instance fixes (`args`, under `args.length = n`), a body
+  -- with no hypothesis is a constraint on the list's members, kept whole: the instance does not
+  -- ask for a member (an empty list holds it). A body with a hypothesis still reads as an
+  -- existential, as every binder does.
+  if l.hasFVar then
+    let body := b2.lowerLooseBVars 1 1
+    let free ← withLocalDecl `x .default α fun x => do
+      let bx := (body.instantiate1 x).headBeta
+      return (← sat bx (fuel - 1)).isNone && !(← mentionsE bx)
+    return if free then some none else none
   -- The members of the literal, read by whnf, at most 4096.
   let mut xs : Array Expr := #[]
   let mut cur := l

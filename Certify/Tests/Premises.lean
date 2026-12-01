@@ -348,4 +348,14 @@ def OddMem : Membership Nat (List Nat) := ⟨fun _ _ => False⟩
 def bm : Prop := ∀ x, @Membership.mem Nat (List Nat) OddMem [1] x → x > 0 → True
 #eval expectSat ``bm "∃ x, x ∈ [1] ∧ x > 0"
 
+-- A bounded quantifier over a list the instance fixes, whose body is only a constraint: kept
+-- whole, so a list of length 0 asks for no member (a function with no parameters).
+def f5 : Prop := ∀ n : Nat, n = 0 → ∃ args : List Nat, args.length = n ∧ ∀ a ∈ args, a < 5
+#eval expectSat ``f5 "∃ n, n = 0"
+def f5b : Prop := ∀ n : Nat, n = 0 → ∃ args : List Nat, args.length = n ∧ (∀ a ∈ args, a < 5) ∧ (n < 3 → True)
+#eval expectSat ``f5b "∃ n, n = 0 ∧ ∃ args, args.length = n ∧ (∀ (a : Nat), a ∈ args → a < 5) ∧ n < 3"
+-- Its control: a body with a hypothesis still asks for one member.
+def f5c : Prop := ∀ l : List Nat, ∀ a ∈ l, a > 0 → True
+#eval expectSat ``f5c "∃ l a, a ∈ l ∧ a > 0"
+
 end Certify.Tests.Premises
