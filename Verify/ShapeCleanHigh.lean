@@ -10,16 +10,16 @@ field. The two agree on every storage whose lone sub-word slots have no bits abo
 storage only by also claiming `StorageInvariant` for the same predicate: the constructor's storage
 satisfies it and every successful call keeps it, so every storage the contract reaches satisfies it
 and the restriction excludes no reachable call. check-final refuses the restriction unless it is
-assumed as the `cleanValid R lone call` conjunct of a certified shape's valid calls, about the call
-those valid calls are applied to, and the statement claims, beside that shape (under no binder or
+assumed as the `cleanValid R lone call` conjunct of a certified shape's valid calls, reached through
+required conjuncts only, about that shape's own call binder, and the statement claims, beside that shape (under no binder or
 hypothesis the shape is not under), `StorageInvariant` of the shape's own semantics, program and
 valid calls with that predicate, from the storage a lifecycle statement
 (`Verify.Lifecycle.Statement`, Verify/Lifecycle/Route.lean) of that program and the shape's code
 deploys (Certify/Audit/Premises.lean). check-final binds that deployment to the run: its creation
 code is the statement module's `initBytes`, which must be the run's creation bytes (`--init`), and
 its argument words the run's (`--ctor-args`, or the request's); and it requires the declarations
-the invariant rests on (this module's, the lifecycle statement and the shape) to be the library's,
-declared by their own modules.
+the invariant rests on (this module's, the lifecycle statement and the shape), their modules and
+every module those import to be oleans of the pinned library (Certify/Audit/LibraryTrust.lean).
 
 **What it covers.** `step` is over the shape's valid calls in the semantics the shape certifies: a
 storage reached only through calls outside them (a call the valid calls exclude that still
