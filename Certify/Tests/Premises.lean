@@ -443,42 +443,69 @@ theorem inst : ∃ x, x ∈ [1] ∧ FootSeparated x := ⟨1, by simp, (by decide
 end bl2
 #eval expect ``bl2.S false "proved by Certify.Tests.Premises.bl2.inst"
 
--- An invariant premise: clean high bits of lone slots, stubbed under its real name.
+-- An invariant premise: clean high bits of lone slots, with the shape and the claim that bind it,
+-- stubbed under their real names. The shape's semantics, program and code are its arguments 0, 1
+-- and 3, its valid calls argument 4; the valid calls name the constructor storage.
 def _root_.SolidCore.Refinement.Shapes.CleanHigh (lone : List (Nat × Nat)) (st : Nat → Nat) : Prop :=
   ∀ p ∈ lone, st p.1 < 2 ^ p.2
-structure _root_.SolidCore.Refinement.Shapes.StorageInvariant (S : Type) (p : S) (Valid : (Nat → Nat) → Prop)
+def _root_.SolidCore.Refinement.Shapes.genericValid (fns : Nat) (s st : Nat → Nat) : Prop :=
+  st 1 ≤ s 1 + fns
+structure _root_.SolidCore.Verify.Generic.TranslationAt (S p ctx code : Nat) (Valid : (Nat → Nat) → Prop)
+    (G : Nat) : Prop where
+  inhabited : ∃ st, Valid st
+  all : ∀ st, Valid st → st 0 < 2 ^ 160
+structure _root_.SolidCore.Refinement.Shapes.StorageInvariant (S p : Nat) (Valid : (Nat → Nat) → Prop)
     (Inv : (Nat → Nat) → Prop) (init : Nat → Nat) : Prop where
   init : Inv init
   step : ∀ st, Valid st → Inv st
--- Assumed with no invariant claim: refused.
-namespace iv1
-open SolidCore.Refinement.Shapes in
-def S : Prop := ∀ st : Nat → Nat, CleanHigh [(0, 160)] st → st 0 < 2 ^ 160
-end iv1
+namespace iv
+open SolidCore.Refinement.Shapes SolidCore.Verify.Generic
+/-- Valid calls from the constructor storage `s`, with clean high bits. -/
+def V (s : Nat → Nat) (lone : List (Nat × Nat)) : (Nat → Nat) → Prop :=
+  fun st => genericValid 0 s st ∧ CleanHigh lone st
+/-- The certified valid calls. -/
+def Vc : (Nat → Nat) → Prop := V (fun _ => 0) [(0, 160)]
+end iv
+section
+open SolidCore.Refinement.Shapes SolidCore.Verify.Generic iv
+-- Assumed in the shape's valid calls with no invariant claim: refused.
+def iv1.S : Prop := TranslationAt 1 2 0 0 Vc 0
 #eval expect ``iv1.S true "not proved invariant"
--- Assumed with the claim for the same predicate: accepted.
-namespace iv2
-open SolidCore.Refinement.Shapes in
-def S : Prop :=
-  StorageInvariant Nat 0 (CleanHigh [(0, 160)]) (CleanHigh [(0, 160)]) (fun _ => 0) ∧
-    ∀ st : Nat → Nat, CleanHigh [(0, 160)] st → st 0 < 2 ^ 160
-end iv2
+-- With the claim of the same semantics, program, valid calls, constructor storage and predicate,
+-- beside the shape: accepted.
+def iv2.S : Prop := TranslationAt 1 2 0 0 Vc 0 ∧ StorageInvariant 1 2 Vc (CleanHigh [(0, 160)]) (fun _ => 0)
 #eval expect ``iv2.S false "proved a storage invariant by SolidCore.Refinement.Shapes.StorageInvariant"
 -- The claim is for another lone list: refused.
-namespace iv3
-open SolidCore.Refinement.Shapes in
-def S : Prop :=
-  StorageInvariant Nat 0 (CleanHigh [(1, 8)]) (CleanHigh [(1, 8)]) (fun _ => 0) ∧
-    ∀ st : Nat → Nat, CleanHigh [(0, 160)] st → st 0 < 2 ^ 160
-end iv3
+def iv3.S : Prop := TranslationAt 1 2 0 0 Vc 0 ∧ StorageInvariant 1 2 Vc (CleanHigh [(1, 8)]) (fun _ => 0)
 #eval expect ``iv3.S true "not proved invariant"
--- The claim is only one branch of a disjunction: not an outright claim, refused.
-namespace iv4
-open SolidCore.Refinement.Shapes in
-def S : Prop :=
-  (StorageInvariant Nat 0 (CleanHigh [(0, 160)]) (CleanHigh [(0, 160)]) (fun _ => 0) ∨ True) ∧
-    ∀ st : Nat → Nat, CleanHigh [(0, 160)] st → st 0 < 2 ^ 160
-end iv4
+-- The claim is only one branch of a disjunction: refused.
+def iv4.S : Prop := TranslationAt 1 2 0 0 Vc 0 ∧ (StorageInvariant 1 2 Vc (CleanHigh [(0, 160)]) (fun _ => 0) ∨ True)
 #eval expect ``iv4.S true "not proved invariant"
+-- The claim is of another program: refused.
+def iv5.S : Prop := TranslationAt 1 2 0 0 Vc 0 ∧ StorageInvariant 1 3 Vc (CleanHigh [(0, 160)]) (fun _ => 0)
+#eval expect ``iv5.S true "not proved invariant"
+-- The claim is of another semantics: refused.
+def iv6.S : Prop := TranslationAt 1 2 0 0 Vc 0 ∧ StorageInvariant 4 2 Vc (CleanHigh [(0, 160)]) (fun _ => 0)
+#eval expect ``iv6.S true "not proved invariant"
+-- The claim starts from another constructor storage: refused.
+def iv7.S : Prop := TranslationAt 1 2 0 0 Vc 0 ∧ StorageInvariant 1 2 Vc (CleanHigh [(0, 160)]) (fun _ => 1)
+#eval expect ``iv7.S true "not proved invariant"
+-- The claim is of other valid calls, whose constructor storage is its own: refused.
+def iv8.S : Prop := TranslationAt 1 2 0 0 Vc 0 ∧ StorageInvariant 1 2 (V (fun _ => 1) [(0, 160)]) (CleanHigh [(0, 160)]) (fun _ => 1)
+#eval expect ``iv8.S true "not proved invariant"
+-- The claim is under a hypothesis the shape is not under: refused.
+def iv9.S : Prop := TranslationAt 1 2 0 0 Vc 0 ∧ ∀ n : Nat, n > 7 → StorageInvariant 1 2 Vc (CleanHigh [(0, 160)]) (fun _ => 0)
+#eval expect ``iv9.S true "not proved invariant"
+-- Assumed outside any certified shape, with a claim: refused.
+def iv10.S : Prop := StorageInvariant 1 2 Vc (CleanHigh [(0, 160)]) (fun _ => 0) ∧
+  ∀ st : Nat → Nat, CleanHigh [(0, 160)] st → st 0 < 2 ^ 160
+#eval expect ``iv10.S true "not in the valid calls of an asserted certified shape"
+-- The shape and the claim under the same program binder: accepted.
+def iv11.S : Prop := ∃ c : Nat, c = 2 ∧ TranslationAt 1 c 0 0 Vc 0 ∧ StorageInvariant 1 c Vc (CleanHigh [(0, 160)]) (fun _ => 0)
+#eval expect ``iv11.S false "proved a storage invariant"
+-- The claim outside that binder, of a fixed program, does not bind the shape's: refused.
+def iv12.S : Prop := StorageInvariant 1 2 Vc (CleanHigh [(0, 160)]) (fun _ => 0) ∧ ∃ c : Nat, c = 2 ∧ TranslationAt 1 c 0 0 Vc 0
+#eval expect ``iv12.S true "not proved invariant"
+end
 
 end Certify.Tests.Premises
