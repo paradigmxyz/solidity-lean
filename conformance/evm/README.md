@@ -83,8 +83,10 @@ fixture: EthLib's runner raised an assertion, or pytest's `Failed` for an expect
 did not happen, and fixture_check named a mismatch. The marker expects only those raises, and
 the summary refuses any other as `excused_error`; no other format counts as compared, since
 EthLib's blockchain runner, for one, asserts on a block that does not decode before it compares.
-A report whose test case holds more than one outcome is refused. It is empty: no selected case
-fails.
+An entry is stale (and fails the run) only in a run of its tier that ran state tests at its fork
+without its case; the blockchain run at the same fork and tier never makes it stale. A report
+whose test case holds more than one outcome is refused, and so is a result recorded under another
+tier than the selection's. It is empty: no selected case fails.
 
 Not covered by this job:
 
@@ -108,8 +110,8 @@ one change to EthLib that the certified bytes depend on:
 no case, a format with no runner, an out-of-scope entry without a reason, with a blank reason,
 with an unknown key, one that passes, one that names no selected case, a planted assertion, an
 operational error in an out-of-scope case with and without the marker's guard, an out-of-scope
-entry at another fork, at another tier, or for a blockchain test, no tier, a run whose every case
-is skipped), and [test_tools.py](test_tools.py) does the same for the scripts.
+entry at another fork, at another tier, or for a blockchain test, no tier, a report of another
+tier, a run whose every case is skipped), and [test_tools.py](test_tools.py) does the same for the scripts.
 
 For every state test the job also records the verdict of [fixture_check.py](fixture_check.py):
 its own comparison of the fixture's expected result (state root, logs hash, gas used, status,
