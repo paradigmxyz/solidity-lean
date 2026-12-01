@@ -10,10 +10,12 @@ field. The two agree on every storage whose lone sub-word slots have no bits abo
 storage only by also claiming `StorageInvariant` for the same predicate: the constructor's storage
 satisfies it and every successful call keeps it, so every storage the contract reaches satisfies it
 and the restriction excludes no reachable call. check-final refuses the restriction unless it is
-assumed in the valid calls of a certified shape and the statement claims, beside that shape (under no
-binder or hypothesis the shape is not under), `StorageInvariant` of the shape's own semantics,
-program and valid calls, from the constructor storage those valid calls name, with that predicate
-(Certify/Audit/Premises.lean).
+assumed as the `cleanValid R lone call` conjunct of a certified shape's valid calls, about the call
+those valid calls are applied to, and the statement claims, beside that shape (under no binder or
+hypothesis the shape is not under), `StorageInvariant` of the shape's own semantics, program and
+valid calls with that predicate, from the storage a lifecycle statement
+(`Verify.Lifecycle.Statement`, Verify/Lifecycle/Route.lean) of that program and the shape's code
+deploys (Certify/Audit/Premises.lean).
 
 **What it covers.** `step` is over the shape's valid calls in the semantics the shape certifies: a
 storage reached only through calls outside them (a call the valid calls exclude that still
@@ -51,6 +53,11 @@ instance (lone : List (Nat × Nat)) (st : Nat → Nat) : Decidable (CleanHigh lo
 /-- `CleanHigh` of a call's storage. -/
 abbrev CleanHighAt (lone : List (Nat × Nat)) (σ : List (Nat × Nat)) : Prop :=
   CleanHigh lone (slotValue σ)
+
+/-- **Valid calls from clean storage**: the calls `R` admits whose own storage is clean. The one
+form in which a statement may assume `CleanHigh` (Certify/Audit/Premises.lean). -/
+def cleanValid (R : Call → Prop) (lone : List (Nat × Nat)) (call : Call) : Prop :=
+  R call ∧ CleanHighAt lone call.storage
 
 /-- **A storage invariant of a program**: the constructor's storage `init` satisfies `Inv`, and
 every successful run of a valid call leaves storage satisfying it. A failed call changes no
