@@ -25,6 +25,8 @@ The spec connection as a part of `#certify` (Certify/Command.lean): the configur
   state fixed, as the driver connects the certified tier; `<ns>.digest_eq` joins the kernel checks'
   equations when the core module has it. Every proof runs within the request's `lean` limits
   (`maxHeartbeats`, `maxRecDepth`): a proof's own budget lowers them and never raises them.
+* The part succeeds only when it publishes at least one theorem and each is declared: a run that
+  selects or proves no function spec is refused (`refused (unproved)`), never a success.
 * Each published theorem is reported `checked` with its statement and axioms; each refusal `refused`,
   each failed obligation `failed` (with its unsolved goal), each kernel-checked counterexample `refuted`
   under the name of its declaration, with its statement and axioms (a refutation that needs an axiom
@@ -118,10 +120,15 @@ elab_rules : command
     let cfg := configOfRequest (← getEnv) req bundle
     let mod := cfg.moduleName
     let (_, s) ← liftM (m := CommandElabM) ((runSpec mod cfg).run { log := false })
-    for t in ← liftM (m := CommandElabM) (reportOf mod s) do PartM.record t
+    let ts ← liftM (m := CommandElabM) (reportOf mod s)
+    for t in ts do PartM.record t
     PartM.probe "proved" (toJson s.proved)
     unless s.failures.isEmpty && s.refuted.isEmpty do
       throwError "spec_connect: {s.failures.size} failures, {s.refuted.size} refutations (see the report)"
+    -- Success needs at least one published theorem, each declared and reported checked.
+    let checked := ts.filter (·.status == .checked)
+    if checked.isEmpty || checked.size != s.proved.size then
+      throwError "spec_connect: {s.proved.size} theorems published, {checked.size} declared and checked, so the run proves nothing it reports"
 
 macro_rules | `(#certify spec_connect $r) => `(certify_spec_connect $r)
 

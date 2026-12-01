@@ -918,6 +918,9 @@ def proposalOrder : SpecConnectSearch.Proposal → Nat
 
 /-- Log every failure as an error, and write the verdict where the configuration says. -/
 def finish (cfg : Config) (mod : Name) (proved : Array String) (receipt : Option Json) : RunM Unit := do
+  -- A run that proves no theorem is never a success: it is refused.
+  if (← get).failures.isEmpty && (← get).refuted.isEmpty && proved.isEmpty then
+    fail "*" "spec" "refused (unproved): the run proved no theorem"
   let s ← get
   let ok0 := s.failures.isEmpty && s.refuted.isEmpty
   modify fun s => { s with proved := if ok0 then proved else #[], finished := true }
@@ -1075,6 +1078,10 @@ def runSpecBody (mod : Name) (cfg : Config) : RunM Unit := do
   -- The functions, and what is refused (spec_connect.py's main loop).
   let only := cfg.only
   let names := pr.fns.map (·.1)
+  -- An --only entry that names no function spec of the bundle selects nothing: refused, by name.
+  if let some o := only.find? (!names.contains ·) then
+    refuse s!"refused (unproved): --only names {o}, which is not a function spec of the bundle (its function specs: {names})"
+    return
   let dups := if cfg.loops then (names.filter fun n => names.count n > 1).eraseDups else []
   let mut fns : Array Fn := #[]
   let mut refused : Array (String × String) := #[]
@@ -1137,6 +1144,8 @@ def runSpecBody (mod : Name) (cfg : Config) : RunM Unit := do
   if !refused.isEmpty then
     for (n, why) in refused do fail n "refused (unproved)" why
     return
+  -- No function spec selected: the run would prove nothing.
+  if fns.isEmpty then refuse "refused (unproved): no function spec is selected, so the run would prove nothing"; return
   if ctorSec.isSome then
     if fns.isEmpty || (fns.map (·.idx)).toList != List.range pr.fns.length then
       refuse "refused (unproved): --ctor-args states the whole spec, and a function spec is not connected"; return
