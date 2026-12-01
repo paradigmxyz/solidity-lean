@@ -104,8 +104,11 @@ def main() -> int:
                     row := by_name.get(case.name)) is not None:
                 # A case skipped before its body ran records none of its properties; its name
                 # still says which case it is, and the cases file gives its fork and format.
-                case = replace(case, case_id=row.id, fork=row.fork, format=row.format,
-                               tier=selection.tier)
+                # Only what the report left out is filled in: a tier, fork or format it did
+                # record is kept, so a wrong-tier skip still counts as wrong-tier.
+                case = replace(case, case_id=row.id, fork=case.fork or row.fork,
+                               format=case.format or row.format,
+                               tier=case.tier or selection.tier)
             if case.case_id is None:
                 if case.result != "passed":
                     failures.append(Failure(case.name, "", "", "module", case.message[:500],

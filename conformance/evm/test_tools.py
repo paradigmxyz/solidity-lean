@@ -735,6 +735,23 @@ class Summarize(Tmp):
         self.assertEqual((s.counts[0].skipped, s.counts[0].ran, s.failures[0].kind),
                          (1, 0, "skipped"))
 
+    def test_a_nameless_skip_keeps_its_recorded_tier(self):
+        # The reviewer's case: a skip with no case_id but a recorded tier of another run.
+        self.summarize([("a", "Osaka", "skipped")])
+        (self.tmp / "j2.xml").write_text(
+            '<testsuites><testsuite><testcase classname="m" name="test_case[a]"><properties>'
+            '<property name="tier" value="other"/></properties>'
+            "<skipped type='pytest.skip' message='x'/></testcase></testsuite></testsuites>")
+        r = run("summarize.py", self.tmp / "s.json", self.tmp / "j2.xml",
+                "--cases", self.tmp / "c.jsonl", "--stats", self.tmp / "c.stats.json",
+                "--out-of-scope", self.tmp / "oos.toml", "--minimums", self.tmp / "min.toml")
+        s = parse(Summary, json.loads((self.tmp / "s.json").read_text()))
+        (row,) = s.counts
+        self.assertEqual(r.returncode, 1)
+        self.assertEqual((row.wrong_tier, row.skipped, row.ran, row.verdict), (1, 0, 0, "fail"))
+        self.assertIn("missing ['a']", r.stdout)
+        self.assertIn(("a", "wrong_tier"), [(f.id, f.kind) for f in s.failures])
+
     def test_skips_never_count_as_run(self):
         # Three selected, minimum 3, one skipped: two ran, below the minimum.
         r = self.summarize([("a", "Osaka", "passed"), ("b2", "Osaka", "passed"),
