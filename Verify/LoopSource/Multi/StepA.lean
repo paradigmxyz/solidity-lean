@@ -1,4 +1,4 @@
-import Verify.LoopSource.Proof.LoopErased
+import Verify.LoopSource.Invariant.While
 
 /-!
 # Compound assignments to a local word
@@ -92,5 +92,61 @@ theorem eval_compoundVar (ρ : Val) (E : EraseEnv) (ctx : Context) (rt : Runtime
 /-- info: 'Verify.LoopSource.Multi.eval_compoundVar' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in
 #print axioms eval_compoundVar
+
+/-! ## The loop-free erasure with steps and compound assignments to locals -/
+
+/-- `x op= rhs` with a `uint b` cleanup on a local `x`: its operator, width, target name and right side. -/
+def compOf? : Stmt → Option (BinaryOp × Nat × String × Expr)
+  | .exprStmt (.assignment (some op) (some (.uint b)) (.var x) rhs) => some (op, b, x, rhs)
+  | _ => none
+
+theorem compOf?_spec {s : Stmt} {op : BinaryOp} {b : Nat} {x : String} {rhs : Expr}
+    (h : compOf? s = some (op, b, x, rhs)) :
+    s = .exprStmt (.assignment (some op) (some (.uint b)) (.var x) rhs) := by
+  unfold compOf? at h
+  split at h <;> cases h
+  rfl
+
+/-- **The loop-free erasure with steps and compound assignments to local words**: `Invariant.eraseStep`
+with blocks erased by itself and `x op= rhs` on a local word (`compoundVarBr`). -/
+def eraseStepA (E : EraseEnv) : Nat → Stmt → SymState → Option Br
+  | 0, _, _ => none
+  | n + 1, s, S =>
+    match s with
+    | .block ss => do
+      let b ← eraseSeq (eraseStepA E n) ss S.push
+      some (b.mapS SymState.pop)
+    | s =>
+      match compOf? s with
+      | some (op, b, x, rhs) => do
+        let old ← S.word? x
+        let _ ← S.setW x old
+        let (gs, v) ← eraseExpr E.fields S rhs
+        let o ← binOf op
+        let cg ← cleanupGuard b (.bin o old v)
+        some (compoundVarBr S x o old v gs cg)
+      | none => Verify.LoopSource.Invariant.eraseStep E (n + 1) s S
+
+/-- **A statement runs as its `eraseStepA` erasure.** -/
+theorem runs_eraseStepA (E : EraseEnv) (ctx : Context) :
+    ∀ n s S b, eraseStepA E n s S = some b → SolidCore.Refinement.Generic.Loop.StmtRuns E n ctx s S b
+  | 0, _, _, _, h => by simp [eraseStepA] at h
+  | n + 1, s, S, b, h => by
+    unfold eraseStepA at h
+    split at h
+    · simp only [Option.bind_eq_bind, Option.bind_eq_some_iff, Option.some.injEq] at h
+      obtain ⟨b1, h1, rfl⟩ := h
+      exact SolidCore.Refinement.Generic.Loop.runs_block (runs_eraseStepA E ctx n) h1
+    · split at h
+      · rename_i op w x rhs hc
+        obtain rfl := compOf?_spec hc
+        simp only [Option.bind_eq_bind, Option.bind_eq_some_iff, Option.some.injEq] at h
+        obtain ⟨old, hold, L0, hL, ⟨gs, v⟩, hv, o, ho, cg, hcg, rfl⟩ := h
+        exact fun σ rt hrel => eval_compoundVar σ E ctx rt S hrel n hv ho hcg hold hL
+      · exact Verify.LoopSource.Invariant.runs_eraseStep E ctx (n + 1) s S b h
+
+/-- info: 'Verify.LoopSource.Multi.runs_eraseStepA' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms runs_eraseStepA
 
 end Verify.LoopSource.Multi
