@@ -574,10 +574,10 @@ class Memory(unittest.TestCase):
 
     def tree(self, tmp: Path, *, cap="6442450944", swap_max="0", meminfo=None,
              events="oom 0\noom_kill 0\n", peak="1000", drop=()):
-        cg = tmp / "cg/system.slice/x.scope"
+        cg = tmp / "cg/steps/x.scope"
         cg.mkdir(parents=True)
         (tmp / "proc/self").mkdir(parents=True)
-        (tmp / "proc/self/cgroup").write_text("0::/system.slice/x.scope\n")
+        (tmp / "proc/self/cgroup").write_text("0::/steps/x.scope\n")
         (tmp / "proc/meminfo").write_text(self.MEMINFO if meminfo is None else meminfo)
         for name, value in (("memory.max", cap), ("memory.swap.max", swap_max),
                             ("memory.events", events), ("memory.peak", peak)):
