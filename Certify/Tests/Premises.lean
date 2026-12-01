@@ -290,4 +290,17 @@ structure PS (x : Nat) : Prop where
 def ps : Prop := ∃ x, PS x
 #eval expectSat ``ps "∃ x, x = 5 ∧ x < 3"
 
+-- A bounded quantifier over a closed list literal is its finite conjunction: over the empty list
+-- it asks for nothing, over [1, 2] for each member; over a list the statement does not fix it is
+-- read as an existential.
+def b1 : Prop := ∀ x ∈ ([] : List Nat), x < 0 → True
+#eval expectSat ``b1 "True"
+def b2 : Prop := ∀ x ∈ [1, 2], x > 0 → True
+#eval expectSat ``b2 "1 > 0 ∧ 2 > 0"
+def b3 : Prop := ∀ l : List Nat, ∀ x ∈ l, x > 0 → True
+#eval expectSat ``b3 "∃ l x, x ∈ l ∧ x > 0"
+-- A field of a bound variable applied to data is an atom, as a local predicate is.
+def l1 : Prop := ∀ e : Nat × (Nat → Prop), ∃ n, e.2 n ∧ (n > 3 → True)
+#eval expectSat ``l1 "∃ e n, e.snd n ∧ n > 3"
+
 end Certify.Tests.Premises

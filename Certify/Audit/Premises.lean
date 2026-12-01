@@ -495,6 +495,9 @@ partial def sat (e : Expr) (fuel : Nat := 1024) : MetaM (Option Expr) := do
         if body.containsFVar h.fvarId! then return some (← mkExistsFVar h body)
         return some (mkAnd' t body)
     else
+      -- `∀ x ∈ l, B x` over a closed list literal is the finite conjunction of its members'
+      -- `B a`: evaluated, not instantiated (`∀ kv ∈ [], …` holds, and asks for no member).
+      if let some r ← satBounded b fuel then return r
       withLocalDecl n bi t fun x => do
         match ← sat (b.instantiate1 x) (fuel - 1) with
         | none => return none
@@ -507,7 +510,12 @@ partial def sat (e : Expr) (fuel : Nat := 1024) : MetaM (Option Expr) := do
       if e.getAppFn.isFVar then return none
       match ← step e with
       | some e' => return ← sat e' (fuel - 1)
-      | none => throwError "cannot read {e}: the walk cannot establish its hypotheses"
+      | none =>
+        -- A field of a local applied to data (an entry's predicate `e.2 ctx call` in
+        -- `Spec.Covered`) is a local predicate too: an atom.
+        if let .proj _ _ st := e.getAppFn then
+          if st.consumeMData.getAppFn.isFVar then return none
+        throwError "cannot read {e}: the walk cannot establish its hypotheses"
     if c == ``And && e.getAppNumArgs == 2 then
       -- A side with no hypothesis is kept beside the other when it names a variable: it
       -- constrains the values the instance picks (`x = 5 ∧ (Sep x → …)`), wherever the conjunction
@@ -547,6 +555,44 @@ partial def sat (e : Expr) (fuel : Nat := 1024) : MetaM (Option Expr) := do
       match ← step e with
       | some e' => sat e' (fuel - 1)
       | none => return none
+
+/-- `b` is the body of `∀ x, b`. When it is `x ∈ l → B x` (`Membership.mem` or `List.Mem`), with
+`l` closed and reducing to a list literal and `B` not using the membership proof: the instance of
+the conjunction of `B a` over `l`'s members (`some none` when none has a hypothesis, as for the
+empty list). None when the pattern does not apply. -/
+partial def satBounded (b : Expr) (fuel : Nat) : MetaM (Option (Option Expr)) := do
+  let .forallE _ t2 b2 _ := b.consumeMData | return none
+  let t2 := t2.consumeMData
+  let l? : Option Expr :=
+    if t2.isAppOfArity ``Membership.mem 5 && (t2.getArg! 4).consumeMData == .bvar 0 then
+      some (t2.getArg! 3)
+    else if t2.isAppOfArity ``List.Mem 3 && (t2.getArg! 1).consumeMData == .bvar 0 then
+      some (t2.getArg! 2)
+    else none
+  let some l := l? | return none
+  if l.hasLooseBVars || l.hasFVar || b2.hasLooseBVar 0 then return none
+  -- The members of the literal, read by whnf, at most 4096.
+  let mut xs : Array Expr := #[]
+  let mut cur := l
+  for _ in [0:4097] do
+    let c ← whnfD cur
+    if c.isAppOfArity ``List.nil 1 then
+      -- `B a` with `x` at index 1 and the unused proof at index 0.
+      let body := b2.lowerLooseBVars 1 1
+      let mut hyps : Array Expr := #[]
+      let mut free : Array Expr := #[]
+      for a in xs do
+        let ba := (body.instantiate1 a).headBeta
+        match ← sat ba (fuel - 1) with
+        | some r => hyps := hyps.push r
+        | none => if ba.hasFVar then free := free.push ba
+      if hyps.isEmpty then return some none
+      return some (some ((free ++ hyps).foldr mkAnd' (mkConst ``True)))
+    else if c.isAppOfArity ``List.cons 3 then
+      xs := xs.push (c.getArg! 1)
+      cur := c.getArg! 2
+    else return none
+  return none
 
 /-- `∃ x : ty, p x`: the instance below, with the conjuncts that pin `x`. -/
 partial def satExists (ty p : Expr) (fuel : Nat) : MetaM (Option Expr) := do
