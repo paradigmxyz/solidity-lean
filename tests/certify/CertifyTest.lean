@@ -963,10 +963,11 @@ def checkFinalTests (c : Ctx) : T Unit := do
   guarded "unsafe" "unsafe def n_unsafe : Nat := 0\n" "is unsafe"
   nonVacuityTests c
 
-/-- Storage invariants (Verify/ShapeCleanHigh.lean): an assumed CleanHigh in a certified shape's
-valid calls, proved by the claim of StorageInvariant of that shape's semantics, program, valid calls
-and constructor storage, and only for the run's own bytes (HEX), which the shape runs, with no
-DELEGATECALL, CALLCODE or SELFDESTRUCT outside PUSH data. -/
+/-- Storage invariants (Verify/ShapeCleanHigh.lean): an assumed CleanHigh, as the cleanValid conjunct
+of a certified shape's valid calls, proved by the claim of StorageInvariant of that shape's
+semantics, program and valid calls from the storage a lifecycle statement deploys, and only for the
+run's own bytes (HEX), which the shape runs, with no DELEGATECALL, CALLCODE or SELFDESTRUCT outside
+PUSH data. -/
 def invariantTests (c : Ctx) : T Unit := do
   let verdict (r : Result) : Certify.Audit.Premises.Verdict :=
     (fromJson? r.json).toOption.getD { ok := false, error := some s!"undecodable check-final result: {r.out}" }
@@ -974,33 +975,40 @@ def invariantTests (c : Ctx) : T Unit := do
   let rows (r : Result) : Array Certify.Audit.Premises.Row := (verdict r).premises.getD #[]
   let invStub := "namespace SolidCore.Refinement.Shapes\ndef CleanHigh (lone : List (Nat × Nat)) (st : Nat → Nat) : Prop := ∀ p ∈ lone, st p.1 < 2 ^ p.2\n" ++
     "def genericValid (fns : Nat) (s st : Nat → Nat) : Prop := st 1 ≤ s 1 + fns\n" ++
+    "def cleanValid (R : (Nat → Nat) → Prop) (lone : List (Nat × Nat)) (st : Nat → Nat) : Prop := R st ∧ CleanHigh lone st\n" ++
     "structure StorageInvariant (S p : Nat) (V : (Nat → Nat) → Prop) (Inv : (Nat → Nat) → Prop) (init : Nat → Nat) : Prop where\n  init : Inv init\n  step : ∀ st, V st → Inv st\n" ++
     "structure Compiled (S p : Nat) (code : ByteArray) (Valid : (Nat → Nat) → Prop) (G : Nat) : Prop where\n" ++
-    "  inhabited : ∃ st, Valid st\n  all : ∀ st, Valid st → st 0 < 2 ^ 160\nend SolidCore.Refinement.Shapes\n" ++
+    "  inhabited : ∃ st, Valid st\n  all : ∀ st, Valid st → st = st\nend SolidCore.Refinement.Shapes\n" ++
     "namespace SolidCore.Verify.Generic\nstructure TranslationAt (S p ctx : Nat) (code : ByteArray) (Valid : (Nat → Nat) → Prop) (G : Nat) : Prop where\n" ++
-    "  inhabited : ∃ st, Valid st\n  all : ∀ st, Valid st → st 0 < 2 ^ 160\nend SolidCore.Verify.Generic\n"
+    "  inhabited : ∃ st, Valid st\n  all : ∀ st, Valid st → st = st\nend SolidCore.Verify.Generic\n" ++
+    "namespace Verify.Lifecycle\nstructure Statement (fuel c initcode : Nat) (code : ByteArray) (ws : Nat) (s : Nat → Nat) : Prop where\n  ok : c = c\nend Verify.Lifecycle\n"
   let clean := "SolidCore.Refinement.Shapes.CleanHigh [(0, 160)]"
   let cz := "(by intro q hq; simp at hq; subst hq; exact Nat.two_pow_pos _)"
+  let cleanPf := s!"⟨⟨fun _ => 0, Nat.zero_le _, {cz}⟩, fun _ _ => rfl⟩"
+  let plainPf := "⟨⟨fun _ => 0, Nat.zero_le _⟩, fun _ _ => rfl⟩"
   -- The statement: the shape over the valid calls from the constructor storage `fun _ => 0` with
-  -- clean high bits, and the claim of the invariant for program PROG; with OTHER, a second shape
-  -- (one the fresh-byte gate does not read) over the same valid calls runs OTHER's code.
-  let shapePf := s!"⟨⟨fun _ => 0, Nat.zero_le _, {cz}⟩, fun _ h => h.2 (0, 160) (List.Mem.head _)⟩"
+  -- clean high bits, the claim of the invariant for program PROG, and the lifecycle statement of
+  -- program 2. With OTHER, the shape the fresh-byte gate reads assumes nothing, and a second shape
+  -- (one it does not read) assumes CleanHigh and runs OTHER's code, which the lifecycle installs.
   let invPkg (name bytes : String) (other : Option String := none) (prog := "2") : IO FilePath :=
     fixture c name [("ShapesStub", shapesStub ++ invStub), ("n.Helper", "import ShapesStub\n" ++ helperClean),
       ("n.Statement", "import ShapesStub\nnamespace Certified.n.Final\ndef runtimeBytes : List Nat := " ++ bytes ++ "\n" ++
         "def code : ByteArray := ⟨(runtimeBytes.map UInt8.ofNat).toArray⟩\n" ++
         "def otherOf (_ : ByteArray) : ByteArray := ⟨#[96, 128, 97]⟩\n" ++
-        s!"def valid : (Nat → Nat) → Prop := fun st => SolidCore.Refinement.Shapes.genericValid 0 (fun _ => 0) st ∧ {clean} st\n" ++
-        "def Statement : Prop := " ++ bytes ++ s!" = runtimeBytes ∧ (SolidCore.Refinement.Shapes.Compiled 1 2 code valid 0 ∧ " ++
+        "def plain : (Nat → Nat) → Prop := SolidCore.Refinement.Shapes.genericValid 0 (fun _ => 0)\n" ++
+        "def valid : (Nat → Nat) → Prop := SolidCore.Refinement.Shapes.cleanValid plain [(0, 160)]\n" ++
+        "def Statement : Prop := " ++ bytes ++ s!" = runtimeBytes ∧ (SolidCore.Refinement.Shapes.Compiled 1 2 code {if other.isSome then "plain" else "valid"} 0 ∧ " ++
         (other.map (s!"SolidCore.Verify.Generic.TranslationAt 1 2 0 ({·}) valid 0 ∧ ")).getD "" ++
-        s!"SolidCore.Refinement.Shapes.StorageInvariant 1 {prog} valid ({clean}) (fun _ => 0) ∧ ∀ p : Prop, p ∨ ¬p)\n" ++
+        s!"SolidCore.Refinement.Shapes.StorageInvariant 1 {prog} valid ({clean}) (fun _ => 0) ∧ " ++
+        s!"Verify.Lifecycle.Statement 0 2 0 ({other.getD "code"}) 0 (fun _ => 0) ∧ ∀ p : Prop, p ∨ ¬p)\n" ++
         -- The non-vacuity instance (Certify/Audit/NonVacuity.lean): a storage for the invariant's
-        -- step, and the claim's proposition; the shape is an atom.
+        -- step, and the claim's proposition; the shapes are atoms.
         "def Satisfiable : Prop := (∃ st, valid st) ∧ ∃ p : Prop, True\nend Certified.n.Final\n"),
       ("n.Final", finalSrc (s!"theorem satisfiable : Satisfiable := ⟨⟨fun _ => 0, Nat.zero_le _, {cz}⟩, True, trivial⟩\n" ++
-        s!"theorem final : Statement := ⟨rfl, {shapePf}, " ++ (other.map (fun _ => s!"{shapePf}, ")).getD "" ++ s!"⟨{cz}, fun _ h => h.2⟩, fun p => Classical.em p⟩"))]
+        s!"theorem final : Statement := ⟨rfl, {if other.isSome then plainPf else cleanPf}, " ++ (other.map (fun _ => s!"{cleanPf}, ")).getD "" ++
+        s!"⟨{cz}, fun _ h => And.right h⟩, ⟨rfl⟩, fun p => Classical.em p⟩"))]
   let r ← certify c (← invPkg "cf-inv-clean" "[96, 128, 96]") ["check-final", "n", "n.Helper", "608060"]
-  check "check-final accepts a storage invariant the statement claims beside its shape, for the run's bytes without foreign writers"
+  check "check-final accepts a storage invariant the statement claims beside its shape and deployment, for the run's bytes without foreign writers"
     ((verdict r).ok && (rows r).any (·.witness == some "SolidCore.Refinement.Shapes.StorageInvariant")) s!"{r.out}{r.err}"
   let r ← certify c (← invPkg "cf-inv-pushdata" "[96, 244, 96]") ["check-final", "n", "n.Helper", "60f460"]
   check "it reads 0xf4 inside PUSH1 data as data" (verdict r).ok s!"{r.out}{r.err}"
