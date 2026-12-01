@@ -6,13 +6,21 @@ dependencies.
 A control expects one of three outcomes:
 
 * accepted: lean exits 0 with no error.
-* refused: lean exits nonzero and some error lies inside the declaration the control names (decl,
-  its lines in the mutated file) and matches the control's diagnostic (a regular expression,
-  matched against that error's whole message). Any other error is not a refusal: a mutant that
-  fails for a reason unrelated to the claim it changes (a syntax error, an unknown identifier, an
-  error in another declaration) is not counted as refused.
+* refused: lean exits nonzero and some error is in the mutant's own file (the error's path,
+  resolved against the directory lean ran in, is the mutant's resolved path: a basename is not
+  enough), lies inside the declaration the control names (decl, its lines in the mutated file)
+  and matches the control's diagnostic (a regular expression, matched against that error's whole
+  message). Any other error is not a refusal: a mutant that fails for a reason unrelated to the
+  claim it changes (a syntax error, an unknown identifier, an error in another declaration, an
+  error in another file, such as a module it imports) is not counted as refused.
 * not-credited: a control of the harness itself. lean exits nonzero, and the error is NOT credited
   as the refusal named by decl and diagnostic (the mutant fails for an unrelated reason).
+
+A control may name a sibling: a second mutation of its file, written next to the mutant and
+compiled first, as a module the mutant imports would be; the sibling's log comes ahead of the
+mutant's, its errors under the sibling's own path. Such a control has its expected outcome only
+when the sibling's own compile shows the control's diagnostic inside decl (sibling_error), so the
+error that must not be credited is really in the log.
 
 A run of no controls fails: it would show nothing. summary.json holds one Result per control; the
 run exits 1 unless every control has its expected outcome.
@@ -45,6 +53,7 @@ class Control:
     why: str
     decl: str | None = None
     diagnostic: str | None = None
+    sibling: tuple[str, str] | None = None
 
     def __post_init__(self):
         if self.expect not in OUTCOMES:
@@ -59,6 +68,7 @@ class Control:
 
 @dataclasses.dataclass(frozen=True)
 class ErrorBlock:
+    file: str
     line: int
     message: str
 
@@ -74,6 +84,9 @@ class Result:
     exit: int | None
     errors: int
     credited: bool
+    sibling_error: str | None
+    mutant: str | None
+    matched_file: str | None
     matched_error: str | None
     first_error: str | None
     outcome: str
@@ -81,14 +94,15 @@ class Result:
 
 
 def error_blocks(log):
-    """Each error of a lean log: its line and its whole message (to the next message header)."""
+    """Each error of a lean log: its file as lean printed it, its line and its whole message (to
+    the next message header)."""
     heads = list(_HEAD.finditer(log))
     out = []
     for i, m in enumerate(heads):
         if m.group("kind") != "error":
             continue
         end = heads[i + 1].start() if i + 1 < len(heads) else len(log)
-        out.append(ErrorBlock(int(m.group("line")), log[m.start():end]))
+        out.append(ErrorBlock(m.group("file"), int(m.group("line")), log[m.start():end]))
     return out
 
 
@@ -103,31 +117,46 @@ def decl_span(text, decl):
     return None
 
 
-def credited(text, log, decl, diagnostic):
-    """The error that counts as the refusal decl and diagnostic name, or None."""
+def resolved(file, cwd):
+    """FILE as lean printed it, resolved against CWD, the directory lean ran in."""
+    f = pathlib.Path(file)
+    return (f if f.is_absolute() else pathlib.Path(cwd) / f).resolve()
+
+
+def credited(text, log, decl, diagnostic, mutant, cwd):
+    """The error that counts as the refusal decl and diagnostic name, or None: in the file MUTANT
+    (by resolved path), inside decl's lines, matching diagnostic."""
     span = decl_span(text, decl)
     if span is None:
         return None
+    own = pathlib.Path(mutant).resolve()
     pat = re.compile(diagnostic, re.S)
     for b in error_blocks(log):
-        if span[0] <= b.line <= span[1] and pat.search(b.message):
+        if resolved(b.file, cwd) == own and span[0] <= b.line <= span[1] and pat.search(b.message):
             return b
     return None
 
 
-def judge(control, text, exit_code, log):
-    """The Result of one control from its mutated text, lean's exit code and its log."""
+def judge(control, text, exit_code, log, mutant, cwd, sibling_hit=None):
+    """The Result of one control from its mutated text, lean's exit code, its log, the mutant's
+    path and the directory lean ran in (and, for a control with a sibling, the sibling's own
+    credited error, or None)."""
     errs = error_blocks(log)
-    hit = credited(text, log, control.decl, control.diagnostic) if control.decl else None
+    hit = credited(text, log, control.decl, control.diagnostic, mutant, cwd) if control.decl else None
     if exit_code == 0 and not errs:
         outcome = "accepted"
     elif hit is not None and exit_code != 0:
         outcome = "refused"
     else:
         outcome = "not-credited" if exit_code != 0 else "accepted-with-errors"
+    if control.sibling is not None and sibling_hit is None:
+        outcome = "sibling-did-not-fail"
     return Result(name=control.name, file=control.file, expect=control.expect, why=control.why,
                   decl=control.decl, diagnostic=control.diagnostic, exit=exit_code, errors=len(errs),
-                  credited=hit is not None, matched_error=hit.message[:400] if hit else None,
+                  credited=hit is not None,
+                  sibling_error=sibling_hit.message[:400] if sibling_hit else None, mutant=str(pathlib.Path(mutant).resolve()),
+                  matched_file=hit.file if hit else None,
+                  matched_error=hit.message[:400] if hit else None,
                   first_error=errs[0].message[:400] if errs else None, outcome=outcome,
                   passed=outcome == control.expect)
 
@@ -152,17 +181,35 @@ def run(controls, root, out, lean=("lake", "env", "lean")):
             if text.count(c.old) != 1:
                 results.append(Result(name=c.name, file=c.file, expect=c.expect, why=c.why, decl=c.decl,
                                       diagnostic=c.diagnostic, exit=None, errors=0, credited=False,
-                                      matched_error=None, first_error="mutation site not found exactly once",
+                                      sibling_error=None, mutant=None, matched_file=None, matched_error=None, first_error="mutation site not found exactly once",
                                       outcome="not-run", passed=False))
                 print(c.name, "FAIL mutation site not found exactly once")
                 continue
             text = text.replace(c.old, c.new)
+        pre, sib_hit = "", None
+        if c.sibling is not None:
+            base = (pathlib.Path(root) / c.file).read_text()
+            if base.count(c.sibling[0]) != 1:
+                print(c.name, "FAIL sibling site not found exactly once")
+                results.append(Result(name=c.name, file=c.file, expect=c.expect, why=c.why, decl=c.decl,
+                                      diagnostic=c.diagnostic, exit=None, errors=0, credited=False,
+                                      sibling_error=None, mutant=None, matched_file=None, matched_error=None,
+                                      first_error="sibling site not found exactly once",
+                                      outcome="not-run", passed=False))
+                continue
+            sib = out / f"{c.name}.sibling.lean"
+            sib_text = base.replace(*c.sibling)
+            sib.write_text(sib_text)
+            q = subprocess.run([*lean, str(sib.resolve())], cwd=root, capture_output=True, text=True)
+            pre = q.stdout + q.stderr
+            (out / f"{c.name}.sibling.log").write_text(pre)
+            sib_hit = credited(sib_text, pre, c.decl, c.diagnostic, sib, root)
         src = out / f"{c.name}.lean"
         src.write_text(text)
         p = subprocess.run([*lean, str(src.resolve())], cwd=root, capture_output=True, text=True)
-        log = p.stdout + p.stderr
+        log = pre + p.stdout + p.stderr
         (out / f"{c.name}.log").write_text(log)
-        r = judge(c, text, p.returncode, log)
+        r = judge(c, text, p.returncode, log, src, root, sib_hit)
         results.append(r)
         print(c.name, r.outcome, "PASS" if r.passed else "FAIL",
               (r.matched_error or r.first_error or "").splitlines()[0][:160] if (r.matched_error or r.first_error) else "")

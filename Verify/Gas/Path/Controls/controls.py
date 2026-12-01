@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """The controls of the library modules of Verify/Gas/Path (Budget, W4, W4Value, Nonvacuous, W4Paths,
 PriceCheck): positive controls, mutations each refused with its expected diagnostic in the
-declaration it changes, and two controls of the harness itself (a syntax error and an unknown
-identifier in a mutant, neither counted as a refusal). See harness.py.
+declaration it changes, and three controls of the harness itself (a syntax error, an unknown
+identifier, and an error under an imported sibling's path, none counted as a refusal). See harness.py.
 
 controls.py ROOT OUT_DIR [--only NAME...]: ROOT is the solidity-lean checkout.
 """
@@ -134,6 +134,15 @@ CONTROLS = [
             "required (slot0 σ) v ≤ gas ∧ ∧ gas < 2 ^ 64 ∧ gas = 22177",
             "not-credited", "a syntax error in runWith_high_nonvacuous is no refusal of its claim",
             "runWith_high_nonvacuous", DECIDE_FALSE + r"2 \^ 256 ≤ 22177\s+is false"),
+    Control("meta-imported-sibling-error", NONVAC,
+            "import Verify.Gas.Path.W4Value\n",
+            "import Verify.Gas.Path.W4Value\nimport Verify.Gas.Path.Controls.MetaSibling\n",
+            "not-credited",
+            "the mutant imports a sibling module whose compile fails with runWith_high_nonvacuous's own "
+            "refusal (same lines, same message) under the sibling's path: no refusal of the mutant's claim",
+            "runWith_high_nonvacuous", DECIDE_FALSE + r"2 \^ 256 ≤ 22177\s+is false",
+            sibling=("required (slot0 σ) v ≤ gas ∧ gas < 2 ^ 64 ∧ gas = 22177",
+                     "2 ^ 256 ≤ gas ∧ gas < 2 ^ 64 ∧ gas = 22177")),
     Control("meta-unknown-identifier", NONVAC,
             "⟨BitVec.ofNat 256 1, [], 22177, by decide +kernel, by decide, rfl, by decide +kernel⟩",
             "⟨BitVec.ofNat 256 1, [], noSuchGas, by decide +kernel, by decide, rfl, by decide +kernel⟩",
