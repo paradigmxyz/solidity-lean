@@ -176,6 +176,36 @@ def probe (cfg : Config) : IO UInt32 := do
   IO.println s!"\{\"format\":\"abstract probe 1\",\"route\":\"while-abstract\",\"nested\":{d.nested},\"base\":{d.wd.base d.E},\"len\":{d.wd.len},\"k\":{d.wd.k},\"theta\":{theta},\"names\":{names},\"pairs\":{ps.length},\"leaves\":[{le.length},{li.length}]}"
   return 0
 
+/-! ## The concrete check of a proposed source invariant -/
+
+/-- **Check**: the probe's steps, the MIR-only invariant inferred on the traced header valuations, then
+`precheck` with the source invariant `Is` and measure `μs`; prints the sequent counts or the first refuted one. -/
+def check (cfg : Config) (Is : List F) (μs : WExpr) : IO UInt32 := do
+  let d ← match dataA cfg with
+    | .ok d => pure d
+    | .error why => return ← Verify.LoopSource.Equiv.GenObl.refuse why
+  let some (le, li) := cfg.cut.check .off cfg.stage0 cfg.sel cfg.nargs
+    | Verify.LoopSource.Equiv.GenObl.refuse "cut.check is none: the certificate does not match the MIR"
+  let calls := callsOf cfg.nargs Verify.LoopSource.Equiv.GenObl.slots
+  let ps := pairs d cfg.nargs le li calls 20
+  let θ ← match proposeθ d cfg.nargs cfg.cut.nhw ps with
+    | .ok θ => pure θ
+    | .error why => return ← Verify.LoopSource.Equiv.GenObl.refuse why
+  let vals := Verify.LoopSource.Equiv.Inv.traceVals cfg.nargs le li calls 20
+  let X := Verify.LoopSource.Equiv.Inv.inferT cfg.nargs cfg.cut.nhw le li vals
+  let srcProbe := ps.map (·.2)
+  match precheck d cfg.nargs θ Is X μs cfg.cut.cases le li (calls ++ vals) srcProbe with
+  | .ok (cs, ss) =>
+    IO.println s!"\{\"format\":\"abstract check 1\",\"coupled\":{cs.length},\"source\":{ss.length},\"X\":{X.length},\"probe\":{(calls ++ vals).length},\"src_probe\":{srcProbe.length}}"
+    return 0
+  | .error why =>
+    let cs := coupledSeqs d.E d.wd cfg.nargs (fun j => θ.getD j (.lit 0)) Is X cfg.cut.cases d.T le li
+    let shown := match GenWhile.refutedAt cs (calls ++ vals) with
+      | some i => (reprStr (cs.getD i ([], none))).take 1500
+      | none => ""
+    IO.eprintln s!"abstract check: refused: {why}\n{shown}"
+    return 2
+
 /-! ## Smoke test: `WhileSum`'s loop body erases with a compound step -/
 
 namespace Smoke
