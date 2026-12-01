@@ -70,7 +70,7 @@ def dataA (cfg : Config) : Except String DataA := do
   let .leaf (.normal S1) := bpre
     | throw "the statements before the loop may end other than normally (a revert or a return): not supported yet"
   let wd ← GenWhile.dataOf E S1 cnd body
-  if !check E wd cnd body then throw "the loop's data does not check (Invariant.check)"
+  if !checkA E wd cnd body then throw "the loop's data does not check (checkA)"
   if wd.base E != cfg.nargs then
     throw s!"the loop's header starts at word {wd.base E}, not after the call's {cfg.nargs} words"
   if !(decide (wd.k + loopFuel ≤ n)) then throw "the statement fuel is below the loop's"

@@ -26,7 +26,7 @@ open Verify.LoopSource.Invariant
 /-- **A function body around one `while` loop runs to one of its erased ends.** -/
 theorem bodyRunsA {E : EraseEnv} {wd : WhileData} {I : Val → Val → Prop}
     {μ : Val → Val → Nat} (ho : OblA E wd I μ) {n : Nat} {cnd : Expr} {body : Stmt}
-    (hk : wd.k + loopFuel ≤ n) (hchk : check E wd cnd body = true)
+    (hk : wd.k + loopFuel ≤ n) (hchk : checkA E wd cnd body = true)
     {f : Stmt → SymState → Option Br}
     (hf : ∀ ctx s S b, f s S = some b → StmtRuns E (n + 1) ctx s S b)
     {fn : FunctionDef} {pre post : List Stmt}
@@ -52,7 +52,7 @@ theorem bodyRunsA {E : EraseEnv} {wd : WhileData} {I : Val → Val → Prop}
 valuation the invariant and the zero condition allow. -/
 theorem bodyRunsA_meets {E : EraseEnv} {wd : WhileData} {I : Val → Val → Prop}
     {μ : Val → Val → Nat} (ho : OblA E wd I μ) {n : Nat} {cnd : Expr} {body : Stmt}
-    (hk : wd.k + loopFuel ≤ n) (hchk : check E wd cnd body = true)
+    (hk : wd.k + loopFuel ≤ n) (hchk : checkA E wd cnd body = true)
     {f : Stmt → SymState → Option Br}
     (hf : ∀ ctx s S b, f s S = some b → StmtRuns E (n + 1) ctx s S b)
     {fn : FunctionDef} {pre post : List Stmt}

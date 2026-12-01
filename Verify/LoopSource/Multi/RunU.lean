@@ -39,7 +39,7 @@ theorem runtime_run_cleanU {c : TypeCheck.CheckedContract} {σ : List (Nat × Na
     (hret : fn.returns.all wordBinding = true) {wd : WhileData} {I : Val → Val → Prop}
     {μ : Val → Val → Nat} (ho : OblA { envOf c.core with facts := argFacts ws 0 } wd I μ)
     {n : Nat} {cnd : Source.Expr} {body : Source.Stmt} (hk : wd.k + loopFuel ≤ n)
-    (hchk : check { envOf c.core with facts := argFacts ws 0 } wd cnd body = true)
+    (hchk : checkA { envOf c.core with facts := argFacts ws 0 } wd cnd body = true)
     {f : Source.Stmt → SymState → Option Br}
     (hf : ∀ ctx s S b, f s S = some b →
       StmtRuns { envOf c.core with facts := argFacts ws 0 } (n + 1) ctx s S b)

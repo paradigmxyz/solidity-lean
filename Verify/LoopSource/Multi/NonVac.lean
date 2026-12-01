@@ -24,7 +24,7 @@ open SolidCore.Refinement.Generic.Loop Verify.LoopSource.Invariant
 theorem runs_whileU_nonvacuous :
     ∃ (E : EraseEnv) (wd : WhileData) (I : Val → Val → Prop) (μ : Val → Val → Nat) (n : Nat)
       (cnd : Expr) (body : Stmt),
-      OblA E wd I μ ∧ wd.k + loopFuel ≤ n ∧ check E wd cnd body = true :=
+      OblA E wd I μ ∧ wd.k + loopFuel ≤ n ∧ checkA E wd cnd body = true :=
   ⟨Control.env [] [], Control.wd, Control.I, Control.μ, Control.wd.k + loopFuel, Control.cnd,
     Control.body, OblA.of_obl (Control.obl [] []), le_refl _, rfl⟩
 

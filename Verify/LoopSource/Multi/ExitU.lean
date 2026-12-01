@@ -54,7 +54,7 @@ theorem OblA.iter {E : EraseEnv} {wd : WhileData} {I : Val → Val → Prop} {μ
 /-- **The loop ends at its own exit**: `runs_whileA`'s exit valuation is `srcExit`. -/
 theorem runs_whileU {E : EraseEnv} {wd : WhileData} {I : Val → Val → Prop} {μ : Val → Val → Nat}
     (ho : OblA E wd I μ) {ctx : Context} {n : Nat} {cnd : Expr} {body : Stmt}
-    (hk : wd.k + loopFuel ≤ n) (hchk : check E wd cnd body = true) :
+    (hk : wd.k + loopFuel ≤ n) (hchk : checkA E wd cnd body = true) :
     ∀ ρ rt, StmtRel ρ E ctx rt wd.S1 →
       ∃ r, Stmt.eval (n + 1) E.tbl ctx rt (.whileLoop cnd body) = .done (.ok r) ∧
         ∃ g : Nat → Nat, (∀ j, g j < Generic.wordSize) ∧ I ρ (wd.at_ E ρ g) ∧

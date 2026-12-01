@@ -149,4 +149,11 @@ theorem runs_eraseStepA (E : EraseEnv) (ctx : Context) :
 #guard_msgs in
 #print axioms runs_eraseStepA
 
+/-- **The check with compound assignments**: BTInvariant.checkBT with the body erased by BTeraseStepABT. -/
+def checkA (E : EraseEnv) (wd : Verify.LoopSource.Invariant.WhileData) (cnd : Expr) (body : Stmt) : Bool :=
+  SolidCore.Refinement.Generic.Loop.belowS (wd.base E) wd.S1 && SolidCore.Refinement.Generic.Loop.factsBelow (wd.base E) E.facts &&
+    decide (eraseExpr E.fields (wd.H E) cnd = some ([], wd.c)) &&
+    decide (eraseStepA E wd.k body (wd.H E) = some (guards wd.gs (.leaf (.normal wd.S2)))) &&
+    decide (wd.S2 = SolidCore.Refinement.Generic.Loop.instS (wd.base E) wd.len wd.step (wd.H E))
+
 end Verify.LoopSource.Multi

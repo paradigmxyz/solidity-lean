@@ -44,7 +44,7 @@ theorem runtime_run_cleanA {c : TypeCheck.CheckedContract} {σ : List (Nat × Na
     (hret : fn.returns.all wordBinding = true) {wd : WhileData} {I : Val → Val → Prop}
     {μ : Val → Val → Nat} (ho : OblA { envOf c.core with facts := argFacts ws 0 } wd I μ)
     {n : Nat} {cnd : Source.Expr} {body : Source.Stmt} (hk : wd.k + loopFuel ≤ n)
-    (hchk : check { envOf c.core with facts := argFacts ws 0 } wd cnd body = true)
+    (hchk : checkA { envOf c.core with facts := argFacts ws 0 } wd cnd body = true)
     {f : Source.Stmt → SymState → Option Br}
     (hf : ∀ ctx s S b, f s S = some b →
       StmtRuns { envOf c.core with facts := argFacts ws 0 } (n + 1) ctx s S b)
@@ -71,7 +71,7 @@ theorem runtime_run_cleanA {c : TypeCheck.CheckedContract} {σ : List (Nat × Na
   have hK0 : (argFacts ws 0).Hold ρ := argFacts_hold ρ hargs ws 0 (by simpa using hclean)
   have hKb : factsBelow (wd.base E) E.facts = true := by
     have h := hchk
-    simp only [check, Bool.and_eq_true, decide_eq_true_eq] at h
+    simp only [checkA, Bool.and_eq_true, decide_eq_true_eq] at h
     exact h.1.1.1.2
   unfold runtimeRun runtimeResult?
   simp only [Dirty.bytes_calldata]

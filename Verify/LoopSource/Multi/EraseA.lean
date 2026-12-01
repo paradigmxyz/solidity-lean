@@ -101,7 +101,7 @@ ends at a non-normal end of the prefix's erasure at the call valuation, or at th
 at some exit valuation where the invariant holds and the condition is zero. -/
 theorem runs_list_whileA {E : EraseEnv} {wd : WhileData} {I : Val → Val → Prop}
     {μ : Val → Val → Nat} (ho : OblA E wd I μ) {ctx : Context} {n : Nat} {cnd : Expr}
-    {body : Stmt} (hk : wd.k + loopFuel ≤ n) (hchk : check E wd cnd body = true)
+    {body : Stmt} (hk : wd.k + loopFuel ≤ n) (hchk : checkA E wd cnd body = true)
     {f : Stmt → SymState → Option Br} (hf : ∀ s S b, f s S = some b → StmtRuns E (n + 1) ctx s S b)
     {pre post : List Stmt} {S0 : SymState} {bpre bpost : Br}
     (hpre : eraseSeq f pre S0 = some bpre) (hends : endsAt wd.S1 bpre = true)

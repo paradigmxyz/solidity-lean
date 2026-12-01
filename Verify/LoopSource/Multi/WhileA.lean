@@ -1,4 +1,5 @@
 import Verify.LoopSource.Invariant.While
+import Verify.LoopSource.Multi.StepA
 
 /-!
 # A `while` loop through its invariant alone: the abstract exit
@@ -67,12 +68,12 @@ def ExitA (E : EraseEnv) (wd : WhileData) (I : Val → Val → Prop) (ρ : Val) 
 exit condition `ExitA`. -/
 theorem whileObl_of_oblA {E : EraseEnv} {wd : WhileData} {I : Val → Val → Prop}
     {μ : Val → Val → Nat} (ho : OblA E wd I μ) {ctx : Context} {cnd : Expr} {body : Stmt}
-    (hchk : check E wd cnd body = true) {ρ : Val} (hok : ρ.Ok) (hfacts : E.facts.Hold ρ) :
+    (hchk : checkA E wd cnd body = true) {ρ : Val} (hok : ρ.Ok) (hfacts : E.facts.Hold ρ) :
     WhileObl wd.k E ctx cnd body (wd.H E) (HeadP E wd I ρ) (μ ρ) (ExitA E wd I ρ ctx) wd.c
       (guards wd.gs (.leaf (.normal wd.S2))) := by
-  simp only [check, Bool.and_eq_true, decide_eq_true_eq] at hchk
+  simp only [checkA, Bool.and_eq_true, decide_eq_true_eq] at hchk
   obtain ⟨⟨⟨⟨_, hK⟩, hc⟩, hb⟩, hS2⟩ := hchk
-  refine ⟨hc, runs_eraseStep E ctx wd.k body _ _ hb, ?_, ?_⟩
+  refine ⟨hc, runs_eraseStepA E ctx wd.k body _ _ hb, ?_, ?_⟩
   · rintro σ rt ⟨f, hf, rfl, hI⟩ hrel hz
     exact ⟨f, hf, hI, hz, hrel⟩
   · rintro σ ⟨f, hf, rfl, hI⟩ hnz
@@ -97,13 +98,13 @@ header**, for some header words at which the invariant holds and the condition i
 statement fuel above `k + loopFuel`. -/
 theorem runs_whileA {E : EraseEnv} {wd : WhileData} {I : Val → Val → Prop} {μ : Val → Val → Nat}
     (ho : OblA E wd I μ) {ctx : Context} {n : Nat} {cnd : Expr} {body : Stmt}
-    (hk : wd.k + loopFuel ≤ n) (hchk : check E wd cnd body = true) :
+    (hk : wd.k + loopFuel ≤ n) (hchk : checkA E wd cnd body = true) :
     ∀ ρ rt, StmtRel ρ E ctx rt wd.S1 →
       ∃ r, Stmt.eval (n + 1) E.tbl ctx rt (.whileLoop cnd body) = .done (.ok r) ∧
         ExitA E wd I ρ ctx r := by
   intro ρ rt hrel
   have hchk' := hchk
-  simp only [check, Bool.and_eq_true, decide_eq_true_eq] at hchk'
+  simp only [checkA, Bool.and_eq_true, decide_eq_true_eq] at hchk'
   obtain ⟨⟨⟨⟨hS, hK⟩, _⟩, _⟩, _⟩ := hchk'
   have hobl := whileObl_of_oblA (ctx := ctx) ho hchk hrel.ok hrel.facts
   have hrel0 := rel_header wd.slots hS hK hrel
