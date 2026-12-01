@@ -963,6 +963,40 @@ def checkFinalTests (c : Ctx) : T Unit := do
   guarded "unsafe" "unsafe def n_unsafe : Nat := 0\n" "is unsafe"
   nonVacuityTests c
 
+/-- Storage invariants (Verify/ShapeCleanHigh.lean): proved by the statement's claim, and refused
+for bytes with DELEGATECALL, CALLCODE or SELFDESTRUCT; PUSH data holding those bytes is not code. -/
+def invariantTests (c : Ctx) : T Unit := do
+  let verdict (r : Result) : Certify.Audit.Premises.Verdict :=
+    (fromJson? r.json).toOption.getD { ok := false, error := some s!"undecodable check-final result: {r.out}" }
+  let why (r : Result) : String := (verdict r).error.getD ""
+  let rows (r : Result) : Array Certify.Audit.Premises.Row := (verdict r).premises.getD #[]
+  let invStub := "namespace SolidCore.Refinement.Shapes\ndef CleanHigh (lone : List (Nat × Nat)) (st : Nat → Nat) : Prop := ∀ p ∈ lone, st p.1 < 2 ^ p.2\n" ++
+    "structure StorageInvariant (S : Type) (p : S) (V : (Nat → Nat) → Prop) (Inv : (Nat → Nat) → Prop) (init : Nat → Nat) : Prop where\n  init : Inv init\n  step : ∀ st, V st → Inv st\nend SolidCore.Refinement.Shapes\n"
+  let invClaim := "SolidCore.Refinement.Shapes.StorageInvariant Nat 0 (SolidCore.Refinement.Shapes.CleanHigh [(0, 160)]) (SolidCore.Refinement.Shapes.CleanHigh [(0, 160)]) (fun _ => 0) ∧ (∀ st : Nat → Nat, SolidCore.Refinement.Shapes.CleanHigh [(0, 160)] st → st 0 < 2 ^ 160) ∧ ∀ p : Prop, p ∨ ¬p"
+  let invProof := "⟨by intro q hq; simp at hq; subst hq; exact Nat.two_pow_pos _, fun _ h => h⟩, fun _ h => h (0, 160) (List.Mem.head _), fun p => Classical.em p"
+  -- The non-vacuity instance (Certify/Audit/NonVacuity.lean) of the statement below: one storage
+  -- for StorageInvariant's step, one for the assumed CleanHigh, and the claim's proposition.
+  let clean := "SolidCore.Refinement.Shapes.CleanHigh [(0, 160)]"
+  let invSat := s!"(∃ st, {clean} st) ∧ (∃ st, {clean} st) ∧ ∃ p : Prop, True"
+  let zero := "⟨fun _ => 0, by intro q hq; simp at hq; subst hq; exact Nat.two_pow_pos _⟩"
+  let invSatProof := s!"⟨{zero}, {zero}, True, trivial⟩"
+  let invPkg (name bytes : String) : IO FilePath :=
+    fixture c name [("ShapesStub", shapesStub ++ invStub), ("n.Helper", "import ShapesStub\n" ++ helperClean),
+      ("n.Statement", "import ShapesStub\nnamespace Certified.n.Final\ndef runtimeBytes : List Nat := " ++ bytes ++ "\n" ++
+        "def code : ByteArray := ⟨(runtimeBytes.map UInt8.ofNat).toArray⟩\n" ++
+        "def Statement : Prop := " ++ bytes ++ " = runtimeBytes ∧ (SolidCore.Refinement.Shapes.Certified 0 0 code ∧ " ++ invClaim ++ ")\n" ++
+        "def Satisfiable : Prop := " ++ invSat ++ "\nend Certified.n.Final\n"),
+      ("n.Final", finalSrc s!"theorem satisfiable : Satisfiable := {invSatProof}\ntheorem final : Statement := ⟨rfl, trivial, {invProof}⟩")]
+  let r ← certify c (← invPkg "cf-inv-clean" "[96, 128, 96]") ["check-final", "n", "n.Helper"]
+  check "check-final accepts a storage invariant the statement claims, for bytes without foreign writers"
+    ((verdict r).ok && (rows r).any (·.witness == some "SolidCore.Refinement.Shapes.StorageInvariant")) s!"{r.out}{r.err}"
+  let r ← certify c (← invPkg "cf-inv-pushdata" "[96, 244, 96]") ["check-final", "n", "n.Helper"]
+  check "it reads 0xf4 inside PUSH1 data as data" (verdict r).ok s!"{r.out}{r.err}"
+  for (b, op) in [("[96, 128, 244]", "DELEGATECALL"), ("[96, 128, 242]", "CALLCODE"), ("[96, 128, 255]", "SELFDESTRUCT")] do
+    let r ← certify c (← invPkg s!"cf-inv-{op}" b) ["check-final", "n", "n.Helper"]
+    refused s!"a storage invariant over bytes with {op}" r
+    check "it is named" (contains (why r) s!"contain {op} at 2") (why r)
+
 /-! ## The replay's memory admission and strict command lines -/
 
 /-- A fixture cgroup tree and /proc: PROC_LINE as /proc/self/cgroup, and FILES in the cgroup /step. -/
@@ -1396,6 +1430,7 @@ def main (args : List String) : IO UInt32 := do
         check n ok d), ("cleanup", cleanupTests c),
     ("check-final", do
       checkFinalTests c
+      invariantTests c
       for (n, ok, d) in ← Certify.Tests.Negative.CheckFinalCycle.cases c.self c.lean c.sysroot c.tmp do
         check n ok d
       for (n, ok, d) in ← Certify.Tests.Statement.FinalNegDiag.cases c.lean c.tmp do

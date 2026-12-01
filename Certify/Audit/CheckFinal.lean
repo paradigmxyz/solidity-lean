@@ -179,6 +179,21 @@ partial def shapeArgs (e : Expr) (acc : Array (Bool × Expr) := #[]) : Array (Bo
   | .mdata _ b | .proj _ _ b => shapeArgs b acc
   | _ => acc
 
+/-- The first opcode of `bytes` (PUSH data skipped) that lets other code write the contract's
+storage or recreates it: DELEGATECALL (0xf4), CALLCODE (0xf2), SELFDESTRUCT (0xff). -/
+def foreignWriter? (bytes : List Nat) : Option (Nat × String) := Id.run do
+  let arr := bytes.toArray
+  let mut pc := 0
+  for _ in [0:arr.size] do
+    if h : pc < arr.size then
+      let op := arr[pc]
+      if op == 0xf4 then return some (pc, "DELEGATECALL")
+      if op == 0xf2 then return some (pc, "CALLCODE")
+      if op == 0xff then return some (pc, "SELFDESTRUCT")
+      pc := if 0x60 ≤ op && op ≤ 0x7f then pc + 1 + (op - 0x5f) else pc + 1
+    else break
+  return none
+
 /-- The fresh-byte gate's verdict (none when it passes): why it refuses, and whether that is the bytes
 themselves (`runtimeBytes` is a list literal of other bytes than HEX's, the statement otherwise as
 the generator writes it) rather than the statement's form or HEX. A `runtimeBytes` with an entry
