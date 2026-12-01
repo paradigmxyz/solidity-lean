@@ -130,7 +130,7 @@ lean_lib Loom where
 of a source triple with the refinement to bytecode (Verify/Final.lean). `lake build Verify`
 builds the root's closure; the libraries below hold the heavier, generated-input parts. -/
 lean_lib Verify where
-  roots := #[`Verify, `Verify.AnyCaller.Tests, `Verify.Lifecycle.Life, `Verify.Gas.FixedFuel.Counted,
+  roots := #[`Verify, `Verify.AnyCaller.Tests, `Verify.AnyCaller.Spec, `Verify.Lifecycle.Life, `Verify.Gas.FixedFuel.Counted,
     `Verify.ShapeGenericRuntime, `Verify.Generic.Unroll, `Verify.Generic.UnrollSpec,
     `Verify.ShapeSpecExportTac, `Verify.Spec.TreeSucceedsTry, `Verify.ShapeCall, `Verify.Spec.TreeLoopArgs,
     `Verify.Spec.Ctor, `Verify.Gas.Loop.Test.Nonvacuous, `Verify.Gas.Path.Nonvacuous,
