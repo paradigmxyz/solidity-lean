@@ -574,8 +574,9 @@ theorem eval_sextGuard (ρ : Val) {b : Nat} (hb : 0 < b ∧ b < 256) (x : WExpr)
   exact ⟨fun h => (xor_zero h).symm, fun h => by rw [h, Nat.xor_self]⟩
 
 /-- Nonzero exactly when a `bytesN` argument word, `0 < n < 32`, has a nonzero byte below its
-`n` bytes: the word shifted left by those `n` bytes. Solar checks a `bytesN` parameter so. -/
-def bnGuard (n : Nat) (x : WExpr) : WExpr := .bin .shl (.lit (8 * n)) x
+`n` bytes: the word's low `32 - n` bytes, masked. Solar checks a `bytesN` parameter with
+`shl (8n) x`, which is zero exactly when this is (`condMask` in the canonical form). -/
+def bnGuard (n : Nat) (x : WExpr) : WExpr := .bin .and x (.lit (2 ^ (8 * (32 - n)) - 1))
 
 /-- A word shifted left by `k` bits is zero exactly when its low `256 - k` bits are. -/
 theorem shl_mod_eq_zero {k : Nat} (x : Nat) (hk : k ≤ 256) :
@@ -591,15 +592,17 @@ theorem shl_mod_eq_zero {k : Nat} (x : Nat) (hk : k ≤ 256) :
   · intro h0
     rw [h0, Nat.zero_mul]
 
+/-- A word masked by its low `s` bits, `s ≤ 256`, is the word mod `2 ^ s`. -/
+theorem eval_and_lowMask (ρ : Val) {s : Nat} (hs : s ≤ 256) (x : WExpr) :
+    (WExpr.bin .and x (.lit (2 ^ s - 1))).eval ρ = x.eval ρ % 2 ^ s := by
+  have hp : 2 ^ s ≤ wordSize := Nat.pow_le_pow_right (by decide) hs
+  have hm : (2 ^ s - 1) % wordSize = 2 ^ s - 1 := Nat.mod_eq_of_lt (by have := Nat.two_pow_pos s; omega)
+  have hx : x.eval ρ % 2 ^ s < wordSize := Nat.lt_of_lt_of_le (Nat.mod_lt _ (Nat.two_pow_pos s)) hp
+  simp only [WExpr.eval, BinOp.eval, hm, Nat.and_two_pow_sub_one_eq_mod, Nat.mod_eq_of_lt hx]
+
 theorem eval_bnGuard (ρ : Val) {n : Nat} (hn : 0 < n ∧ n < 32) (x : WExpr) :
     (bnGuard n x).eval ρ = 0 ↔ x.eval ρ % 2 ^ (8 * (32 - n)) = 0 := by
-  have h8 : 8 * n % wordSize = 8 * n :=
-    Nat.mod_eq_of_lt (Nat.lt_of_lt_of_le (show 8 * n < 256 by omega) (by decide))
-  have hx := x.eval_lt ρ
-  simp only [bnGuard, WExpr.eval, BinOp.eval, h8, show 8 * n < 256 by omega, ↓reduceIte, Nat.mod_mod]
-  rw [shl_mod_eq_zero _ (by omega),
-    show 256 - 8 * n = 8 * (32 - n) by omega]
-
+  rw [bnGuard, eval_and_lowMask ρ (by omega)]
 
 theorem sextNat_eq_iff {b w : Nat} (hb : 0 < b ∧ b < 256) (hw : w < wordSize) :
     sextNat b w = w ↔ (w < 2 ^ (b - 1) ∨ wordSize - 2 ^ (b - 1) ≤ w) := by

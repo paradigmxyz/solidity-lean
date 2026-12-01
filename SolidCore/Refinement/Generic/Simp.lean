@@ -369,7 +369,7 @@ too large for a word shifted right by `s`. -/
 def sEqShr (K : Facts) (a b : WExpr) : WExpr :=
   match a, b with
   | .bin .shr (.lit s) x, .lit c =>
-    if 0 < s ∧ s < 256 ∧ K.lookup (.bin .shl (.lit (256 - s)) x) = some false then
+    if 0 < s ∧ s < 256 ∧ K.lookup (.bin .and x (.lit (2 ^ s - 1))) = some false then
       if c % wordSize < 2 ^ (256 - s) then .bin .eq x (.lit (c % wordSize * 2 ^ s)) else .lit 0
     else .bin .eq a b
   | _, _ => .bin .eq a b
@@ -559,11 +559,8 @@ theorem eval_sEqShr {ρ : Val} {K : Facts} (h : K.Hold ρ) (a b : WExpr) :
       have hz := (Facts.lookup_sound h hl).mpr rfl
       have hX := x.eval_lt ρ
       have hsW : s % wordSize = s := Nat.mod_eq_of_lt (by simp only [wordSize]; omega)
-      have hkW : (256 - s) % wordSize = 256 - s := Nat.mod_eq_of_lt (by simp only [wordSize]; omega)
-      simp only [WExpr.eval, BinOp.eval, hkW, show 256 - s < 256 by omega, ↓reduceIte, Nat.mod_mod] at hz
       have hm : x.eval ρ % 2 ^ s = 0 := by
-        have := (shl_mod_eq_zero (x.eval ρ) (show 256 - s ≤ 256 by omega)).mp hz
-        rwa [show 256 - (256 - s) = s by omega] at this
+        rwa [eval_and_lowMask ρ (by omega)] at hz
       have hq : x.eval ρ / 2 ^ s < wordSize :=
         Nat.lt_of_le_of_lt (Nat.div_le_self _ _) hX
       split
@@ -759,6 +756,27 @@ theorem WExpr.eval_zeroSub {ρ : Val} {K : Facts} (h : K.Hold ρ) (e : WExpr) :
       rw [this]; simp [WExpr.eval]
     · rfl
 
+/-- A branch condition in the form the fragment checks: `shl (lit k) x` for `0 < k < 256`, solar's
+check of a `bytesN` parameter, as `and x (lit (2 ^ (256 - k) - 1))`, which is zero exactly when it
+is (`eval_condMask`): the source's `bnGuard`. Every other condition is itself. -/
+def condMask : WExpr → WExpr
+  | .bin .shl (.lit k) x =>
+    if 0 < k % wordSize ∧ k % wordSize < 256 then .bin .and x (.lit (2 ^ (256 - k % wordSize) - 1))
+    else .bin .shl (.lit k) x
+  | c => c
+
+theorem eval_condMask (ρ : Val) (c : WExpr) : (condMask c).eval ρ = 0 ↔ c.eval ρ = 0 := by
+  unfold condMask
+  split
+  · rename_i k x
+    split
+    · rename_i hk
+      rw [eval_and_lowMask ρ (by omega)]
+      simp only [WExpr.eval, BinOp.eval, hk.2, ↓reduceIte, Nat.mod_mod]
+      exact (shl_mod_eq_zero _ (Nat.le_of_lt hk.2)).symm
+    · exact Iff.rfl
+  · exact Iff.rfl
+
 /-- A tree simplified on the paths the facts hold on: every word simplified, a branch on a
 constant or on a word the facts decide (after substituting the path's zero facts into it) takes its
 side, each side of any other branch is simplified with its word's side as one more fact, and a
@@ -768,7 +786,7 @@ def Tree.simp (K : Facts) : Tree → Tree
     .halt ok (out.map (OByte.simp K)) (ws.mapW (WExpr.simp K))
       (ls.map (Log.mapL (WExpr.simp K) (OByte.simp K)))
   | .ite c t e =>
-    let c' := (c.zeroSub K).simp K
+    let c' := condMask ((c.zeroSub K).simp K)
     match c'.lit? with
     | some n => if n % wordSize = 0 then e.simp K else t.simp K
     | none =>
@@ -790,27 +808,28 @@ theorem Tree.eval_simp {ρ : Val} : ∀ {K : Facts}, K.Hold ρ → ∀ T : Tree,
       funext l
       exact Log.eval_mapL ρ _ _ (WExpr.eval_simp h) (OByte.eval_simp h) l
   | K, h, .ite c t e => by
-    have hc : ((c.zeroSub K).simp K).eval ρ = c.eval ρ := by
-      rw [WExpr.eval_simp h, WExpr.eval_zeroSub h]
+    have hz : (condMask ((c.zeroSub K).simp K)).eval ρ = 0 ↔ c.eval ρ = 0 := by
+      rw [eval_condMask, WExpr.eval_simp h, WExpr.eval_zeroSub h]
     simp only [Tree.simp]
+    generalize condMask ((c.zeroSub K).simp K) = c' at hz ⊢
     split
     · rename_i n hn
-      rw [WExpr.eq_of_lit? hn] at hc
-      simp only [WExpr.eval] at hc
-      simp only [Tree.eval, ← hc]
-      split
-      · exact Tree.eval_simp h e
-      · exact Tree.eval_simp h t
+      rw [WExpr.eq_of_lit? hn] at hz
+      simp only [WExpr.eval] at hz
+      simp only [Tree.eval]
+      by_cases h0 : c.eval ρ = 0
+      · rw [if_pos (hz.mpr h0), if_pos h0]; exact Tree.eval_simp h e
+      · rw [if_neg (fun h' => h0 (hz.mp h')), if_neg h0]; exact Tree.eval_simp h t
     · split
       · rename_i hl
         have := Facts.lookup_sound h hl
-        simp only [Tree.eval, ← hc]
-        rw [if_neg (by simpa using this)]
+        simp only [Tree.eval]
+        rw [if_neg (fun h0 => absurd (this.mp (hz.mpr h0)) (by decide))]
         exact Tree.eval_simp h t
       · rename_i hl
         have := Facts.lookup_sound h hl
-        simp only [Tree.eval, ← hc]
-        rw [if_pos (by simpa using this)]
+        simp only [Tree.eval]
+        rw [if_pos (hz.mp (this.mpr rfl))]
         exact Tree.eval_simp h e
       · split
         · rename_i hb
@@ -818,15 +837,15 @@ theorem Tree.eval_simp {ρ : Val} : ∀ {K : Facts}, K.Hold ρ → ∀ T : Tree,
           simp only [Tree.eval]
           by_cases h0 : c.eval ρ = 0
           · rw [if_pos h0, heq]
-            exact Tree.eval_simp (h.cons (by simp [hc, h0])) e
+            exact Tree.eval_simp (h.cons (by simp [hz, h0])) e
           · rw [if_neg h0]
-            exact Tree.eval_simp (h.cons (by simp [hc, h0])) t
-        · simp only [Tree.eval, hc]
-          split
-          · rename_i h0
-            exact Tree.eval_simp (h.cons (by simp [hc, h0])) e
-          · rename_i h0
-            exact Tree.eval_simp (h.cons (by simp [hc, h0])) t
+            exact Tree.eval_simp (h.cons (by simp [hz, h0])) t
+        · simp only [Tree.eval]
+          by_cases h0 : c.eval ρ = 0
+          · rw [if_pos (hz.mpr h0), if_pos h0]
+            exact Tree.eval_simp (h.cons (by simp [hz, h0])) e
+          · rw [if_neg (fun h' => h0 (hz.mp h')), if_neg h0]
+            exact Tree.eval_simp (h.cons (by simp [hz, h0])) t
 
 /-! ## Negations -/
 
