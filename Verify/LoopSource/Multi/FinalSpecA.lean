@@ -82,6 +82,84 @@ theorem final_of_absV_spec {cfg : GenObl.Config} {Is : List F} {μs : WExpr} {θ
     hscope asm hsub' hinh (onF_allowed_abs hP) hP loops hpi hexg hfit
   exact ⟨cc, hcc, h, Final.exported_of_check hex cc hcc⟩
 
+section
+open SolarTV SolidCore.Refinement SolidCore.Refinement.Abi SolidCore.Refinement.Generic SolidCore.Solidity
+open SolidCore.Spec
+
+/-- `treeMeetsStepsWith` (Verify/Spec/Tree.lean) for `TreeMeetsA`: the same steps, with the case split also over
+the exit hypothesis `hH` and allowed to find no branch (a tree of one leaf). -/
+def treeMeetsAbsSteps (ds : Lean.Syntax.TSepArray `Lean.Parser.Tactic.simpLemma ",")
+    (close : Lean.TSyntax `tactic) (big : Bool := false) :
+    Lean.MacroM (Array (Lean.TSyntax `tactic)) := do
+  let cfg ← if big then `(Lean.Parser.Tactic.optConfig| (config := { maxSteps := 100000000 }))
+    else `(Lean.Parser.Tactic.optConfig| )
+  return #[
+  ← `(tactic| have hsm : ∀ k, s k % 2 ^ 256 = s k := fun k => Nat.mod_eq_of_lt (hs k)),
+  ← `(tactic| have hsi : ∀ k, ((s k : Nat) : Int) % 2 ^ 256 = s k := fun k =>
+    Int.emod_eq_of_lt (Int.natCast_nonneg _) (by have := hs k; omega)),
+  ← `(tactic| have ham : ∀ a ∈ args, a % 2 ^ 256 = a := fun a ha => Nat.mod_eq_of_lt (hargs a ha)),
+  ← `(tactic| have hai : ∀ a ∈ args, ((a : Nat) : Int) % 2 ^ 256 = a := fun a ha =>
+    Int.emod_eq_of_lt (Int.natCast_nonneg _) (by have := hargs a ha; omega)),
+  ← `(tactic| have hml : ∀ a : Nat, a % 2 ^ 256 < 2 ^ 256 := fun a => Nat.mod_lt _ (Nat.two_pow_pos 256)),
+  ← chainTactics ((← splitArgs) ++ #[
+    ← `(tactic| simp only [List.mem_cons, List.not_mem_nil, or_false, forall_eq_or_imp, forall_eq,
+      IsEmpty.forall_iff, implies_true, and_true] at hargs ham hai),
+    ← `(tactic| simp only [$ds,*, List.head, List.getElem_cons_zero, List.getElem_cons_succ, decodeWords,
+      Ty.ofWord, wordMod, Nat.reduceSub, Nat.reducePow, hargs, ite_true, and_true, bind, pure, Option.bind,
+      Option.some.injEq] at hdec),
+    ← `(tactic| (try split_ifs at hdec)),
+    ← `(tactic| (try simp only [bind, pure, Option.bind, Option.some.injEq, reduceCtorEq] at hdec)),
+    ← `(tactic| subst hdec),
+    ← `(tactic| refine ⟨fun hsucc => ?_, fun hne => ?_⟩),
+    ← `(tactic| first
+      | (simp [$ds,*] at hne; done)
+      | (simp $cfg only [$ds,*, Tree.eval, Res.obs, words_byteOf, WExpr.eval, BinOp.eval, UnOp.eval, Generic.wordSize, hsm,
+            List.getD_cons_zero, List.getD_cons_succ] at hsucc ⊢
+         (try split_ifs at hH hsucc ⊢) <;>
+         (try simp $cfg only [Res.obs, words_byteOf, WExpr.eval, BinOp.eval, Generic.wordSize, hsm,
+            List.getD_cons_zero, List.getD_cons_succ] at hsucc ⊢) <;>
+         simp_all $cfg [$ds,*, Res.obs, Writes.store, WExpr.eval, BinOp.eval, Bundle.satAll, Bundle.sat,
+           eval, evalList, Env.bind, List.zip, List.zipWith, List.lookup, slotOf, mkEnv, Env.cur, BinOp.apply, Ty.ofBits, Ty.ofWord, toWord, decodeWords, words,
+           Generic.wordSize, wordMod, Nat.reduceSub] <;>
+         $close))])]
+
+end
+
+/-- **Proving `TreeMeetsA`**: `tree_meets_abs [defs]` names the call's parts and the header words `g`,
+bounds the first eight of them, and runs `tree_meets`'s steps with `defs` and the header valuation's lemmas
+(`extV`, `ExitH`, the formulas' meaning), so each case closes by `omega` over the call's words, the
+header words and the exit hypothesis. A goal it cannot close stays an error. -/
+macro "tree_meets_abs" "[" ds:Lean.Parser.Tactic.simpLemma,* "]" : tactic => do
+  let extra : Array (Lean.TSyntax `Lean.Parser.Tactic.simpLemma) := #[
+    ← `(Lean.Parser.Tactic.simpLemma| Loop.extV_getD),
+    ← `(Lean.Parser.Tactic.simpLemma| GenA.ExitH),
+    ← `(Lean.Parser.Tactic.simpLemma| Verify.LoopSource.Equiv.Inv.F.Holds),
+    ← `(Lean.Parser.Tactic.simpLemma| List.forall_mem_cons),
+    ← `(Lean.Parser.Tactic.simpLemma| List.not_mem_nil),
+    ← `(Lean.Parser.Tactic.simpLemma| IsEmpty.forall_iff),
+    ← `(Lean.Parser.Tactic.simpLemma| implies_true),
+    ← `(Lean.Parser.Tactic.simpLemma| and_true),
+    ← `(Lean.Parser.Tactic.simpLemma| hgm),
+    ← `(Lean.Parser.Tactic.simpLemma| Nat.reduceLT),
+    ← `(Lean.Parser.Tactic.simpLemma| Nat.reduceSub),
+    ← `(Lean.Parser.Tactic.simpLemma| ite_true),
+    ← `(Lean.Parser.Tactic.simpLemma| ite_false),
+    ← `(Lean.Parser.Tactic.simpLemma| Nat.lt_irrefl),
+    ← `(Lean.Parser.Tactic.simpLemma| Nat.zero_mod),
+    ← `(Lean.Parser.Tactic.simpLemma| Nat.one_mod),
+    ← `(Lean.Parser.Tactic.simpLemma| List.getD_cons_zero),
+    ← `(Lean.Parser.Tactic.simpLemma| List.getD_cons_succ)]
+  let ds' : Lean.Syntax.TSepArray `Lean.Parser.Tactic.simpLemma "," := .ofElems (ds.getElems ++ extra)
+  SolidCore.Spec.seqTactics (#[
+    ← `(tactic| intro args s iargs pre g hl hargs hs hg hdec hst ht hreq hinv hH),
+    ← `(tactic| have hg0 := hg 0), ← `(tactic| have hg1 := hg 1), ← `(tactic| have hg2 := hg 2),
+    ← `(tactic| have hg3 := hg 3), ← `(tactic| have hg4 := hg 4), ← `(tactic| have hg5 := hg 5),
+    ← `(tactic| have hg6 := hg 6), ← `(tactic| have hg7 := hg 7),
+    ← `(tactic| simp only [Nat.reducePow] at hg0 hg1 hg2 hg3 hg4 hg5 hg6 hg7),
+    ← `(tactic| have hgm : ∀ j, g j % 2 ^ 256 = g j := fun j => Nat.mod_eq_of_lt (hg j)),
+    ← `(tactic| simp only [$ds',*, WExpr.eval, BinOp.eval, Generic.wordSize] at hH)] ++
+    (← treeMeetsAbsSteps ds' (← `(tactic| omega))))
+
 end Verify.LoopSource.Multi.GenA
 
 /-- info: 'Verify.LoopSource.Multi.GenA.final_of_absV_spec' depends on axioms: [propext, Classical.choice, Quot.sound] -/
