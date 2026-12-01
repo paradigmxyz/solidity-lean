@@ -56,6 +56,24 @@ def ofOption {α : Type} (why : String) : Option α → Except String α
   | some a => .ok a
   | none => .error why
 
+/-- `GenWhile.dataOf` with the body searched by `eraseStepA` (compound assignments to locals). -/
+def dataOfA (E : EraseEnv) (S1 : SymState) (cnd : Expr) (body : Stmt) : Except String WhileData := do
+  let wd0 : WhileData := { S1, slots := [], k := 0, c := .lit 0, gs := [], S2 := S1, exit := [] }
+  let H := wd0.H E
+  let c ← match eraseExpr E.fields H cnd with
+    | some ([], c) => pure c
+    | some (_ :: _, _) => throw "the loop's condition has overflow guards: the while route takes a condition that erases with none"
+    | none => throw "the loop's condition does not erase at the header"
+  let some (k, gs, S2) := (List.range 65).findSome? fun k => do
+      let b ← eraseStepA E k body H
+      let (gs, S2) ← splitG b
+      pure (k, gs, S2)
+    | throw "the loop's body does not erase at the header to overflow guards before one normal end (eraseStep: x++, x--, assignments, no nested loop, break, continue, return or revert)"
+  let wd := { wd0 with k, c, gs, S2 }
+  if S2 != instS (wd.base E) wd.len wd.step H then
+    throw "the body's end is not the header with its own words (the loop writes storage or declares a local outside a block)"
+  pure wd
+
 /-- **The source side of the abstract-exit route**, at the statement fuel `cfg.fuel = n + 2`. -/
 def dataA (cfg : Config) : Except String DataA := do
   let (E, fn) ← GenWhile.envOf? cfg
@@ -66,16 +84,16 @@ def dataA (cfg : Config) : Except String DataA := do
   if cfg.fuel < 2 then throw "the statement fuel is below 2"
   let n := cfg.fuel - 2
   let bpre ← ofOption "the statements before the loop do not erase (eraseStep)"
-    (eraseSeq (eraseStep E (n + 1)) pre (initState fn).push)
+    (eraseSeq (eraseStepA E (n + 1)) pre (initState fn).push)
   let .leaf (.normal S1) := bpre
     | throw "the statements before the loop may end other than normally (a revert or a return): not supported yet"
-  let wd ← GenWhile.dataOf E S1 cnd body
+  let wd ← dataOfA E S1 cnd body
   if !checkA E wd cnd body then throw "the loop's data does not check (checkA)"
   if wd.base E != cfg.nargs then
     throw s!"the loop's header starts at word {wd.base E}, not after the call's {cfg.nargs} words"
   if !(decide (wd.k + loopFuel ≤ n)) then throw "the statement fuel is below the loop's"
   let bpost ← ofOption "the statements after the loop do not erase at the header (eraseStep)"
-    (eraseSeq (eraseStep E (n + 1)) post (wd.H E))
+    (eraseSeq (eraseStepA E (n + 1)) post (wd.H E))
   let bfull ← ofOption "the branch does not join" (bpre.bind (fun _ => some bpost))
   let T ← ofOption "the branch has no tree (brTree)" (brTree fn (argFacts ws 0) (bfull.mapS SymState.pop))
   pure { E, fn, ws, wd, n, pre, cnd, body, post, bpre, bpost, bfull, T }
@@ -113,5 +131,30 @@ def precheck (d : DataA) (nargs : Nat) (θs : List WExpr) (Is X : List F) (μ : 
   if let some i := GenWhile.refutedAt ss srcProbe then
     throw s!"source sequent {i} has a concrete counterexample"
   pure (cs, ss)
+
+/-! ## Smoke test: `WhileSum`'s loop body erases with a compound step -/
+
+namespace Smoke
+
+/-- A state where `i`, `n`, `s` are the words `.arg 2`, `.arg 0`, `.arg 1`. -/
+def S : SymState :=
+  { scopes := [[("i", .arg 2)], [], [("n", .arg 0), ("s", .arg 1)]], writes := [], logs := [],
+    next := some 0 }
+
+/-- `s += i; i++;` -/
+def body : Stmt :=
+  .block [.exprStmt (.assignment (some .add) (some (.uint 256)) (.var "s") (.var "i")),
+    .exprStmt (.incDec .add true (some (.uint 256)) (.var "i"))]
+
+def E : EraseEnv := { fields := [], events := [], tbl := [], facts := [] }
+
+-- The body erases to overflow guards before one normal end (where `eraseStep` has no erasure).
+#guard match eraseStepA E 8 body S with
+  | some b => (SolidCore.Refinement.Generic.Loop.splitG b).isSome
+  | none => false
+
+#guard (Verify.LoopSource.Invariant.eraseStep E 8 body S).isNone
+
+end Smoke
 
 end Verify.LoopSource.Multi.GenA
