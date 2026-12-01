@@ -67,16 +67,17 @@ def registry : List (Name × Kind) :=
    (`SolidCore.Refinement.Solar.AssembleCreateSeg.CreateOk, .runner),
    (`SolidCore.Refinement.Shapes.CallEnvOk, .witness),
    (`SolidCore.Refinement.Shapes.CallWorldOk, .witness),
-   (`SolidCore.Verify.Spec.TrustedBase.KeccakSeparated, .witness),
-   (`SolidCore.Verify.Spec.SlotsSeparated, .witness),
-   (`SolidCore.Verify.Spec.MapSlotsSeparated, .witness),
-   (`SolidCore.Verify.Spec.NestedSlotsSeparated, .witness),
-   (`SolidCore.Verify.Spec.HashScope, .witness),
-   (`SolidCore.Verify.Spec.MapScope, .witness),
-   (`SolidCore.Verify.Spec.ScopedSep, .witness),
-   (`SolidCore.Verify.Spec.SeparatedBy, .witness),
-   (`SolidCore.Verify.Spec.KeccakSep, .witness),
-   (`SolidCore.Verify.Spec.UniversalTransferSep, .witness)]
+   (`SolidCore.Spec.TrustedBase.KeccakSeparated, .witness),
+   (`SolidCore.Spec.SlotsSeparated, .witness),
+   (`SolidCore.Spec.MapSlotsSeparated, .witness),
+   (`SolidCore.Spec.NestedSlotsSeparated, .witness),
+   (`SolidCore.Spec.HashScope, .witness),
+   (`SolidCore.Spec.MapScope, .witness),
+   (`SolidCore.Spec.ScopedSep, .witness),
+   (`SolidCore.Spec.SeparatedBy, .witness),
+   (`SolidCore.Spec.KeccakSep, .witness),
+   (`SolidCore.Spec.UniversalTransferSep, .witness),
+   (`SolidCore.Spec.FootprintSep, .witness)]
 
 /-- The last component of a name. -/
 def lastStr : Name → String
