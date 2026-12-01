@@ -8,7 +8,7 @@
 # refuses to start unless it reads both back (and SwapTotal 0), and writes OUTDIR/NAME.json.
 set -euo pipefail
 name=$1; out=$2; shift 2
-cap=${CONFORMANCE_MEMORY_MAX:?set CONFORMANCE_MEMORY_MAX to the step's memory cap}
+cap=${CONFORMANCE_MEMORY_MAX:?set CONFORMANCE_MEMORY_MAX to the memory cap of the step}
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 mkdir -p "$out"; out=$(cd "$out" && pwd)
 exec sudo -E systemd-run --scope --quiet --unit="conformance-$name-$$" \
