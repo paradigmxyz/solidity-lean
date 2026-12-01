@@ -15,7 +15,11 @@ those valid calls are applied to, and the statement claims, beside that shape (u
 hypothesis the shape is not under), `StorageInvariant` of the shape's own semantics, program and
 valid calls with that predicate, from the storage a lifecycle statement
 (`Verify.Lifecycle.Statement`, Verify/Lifecycle/Route.lean) of that program and the shape's code
-deploys (Certify/Audit/Premises.lean).
+deploys (Certify/Audit/Premises.lean). check-final binds that deployment to the run: its creation
+code is the statement module's `initBytes`, which must be the run's creation bytes (`--init`), and
+its argument words the run's (`--ctor-args`, or the request's); and it requires the declarations
+the invariant rests on (this module's, the lifecycle statement and the shape) to be the library's,
+declared by their own modules.
 
 **What it covers.** `step` is over the shape's valid calls in the semantics the shape certifies: a
 storage reached only through calls outside them (a call the valid calls exclude that still

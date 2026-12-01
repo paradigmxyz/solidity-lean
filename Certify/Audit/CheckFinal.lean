@@ -253,7 +253,7 @@ def freshByteGate (senv : Environment) (ns stmtMod : Name) (sval : Expr) (hex : 
     Option String := (freshByteVerdict senv ns stmtMod sval hex).map (·.2)
 
 def usageText : String :=
-  "REQUEST PROOF_MODULE [HEX] [--report FILE] | NAME PROOF_MODULE [HEX] [--report FILE] | --request REQUEST PROOF_MODULE [HEX] | --closure MODULE | --closure --request REQUEST"
+  "REQUEST PROOF_MODULE [HEX] [--report FILE] | NAME PROOF_MODULE [HEX] [--report FILE] | --request REQUEST PROOF_MODULE [HEX] | --closure MODULE | --closure --request REQUEST; with a storage invariant, also --init HEX and (without a request) --ctor-args W,W,…"
 
 /-- Detached: an enumeration. -/
 instance : Detach Certify.Class := ⟨id⟩
@@ -534,7 +534,7 @@ def runModules (m : String) : IO UInt32 := do
 
 def run (rt : Runtime := .production) (args : List String) : IO UInt32 := do
   let cmd := "check-final"
-  let (o, pos) ← match parseArgs [("--report", 1), ("--request", 1), ("--closure", 0)] args with
+  let (o, pos) ← match parseArgs [("--report", 1), ("--request", 1), ("--closure", 0), ("--init", 1), ("--ctor-args", 1)] args with
     | .ok r => pure r
     | .error e => return ← usage cmd s!"{e}; usage: {usageText}"
   if o.contains "--closure" then
@@ -548,7 +548,7 @@ def run (rt : Runtime := .production) (args : List String) : IO UInt32 := do
   let (request?, pos) := match optVal o "--request", pos.toList with
     | none, r :: rest => if r.endsWith ".json" then (some r, rest) else (none, r :: rest)
     | q, a => (q, a)
-  let (name?, root?, report?, docs?) ← match request? with
+  let (name?, root?, report?, docs?, reqArgs?) ← match request? with
     | some req =>
       -- Read once: the report's digest is that of the bytes the run's name and root come from.
       let (r, dir, sha) ← Certify.Schema.readRequestOnce req
@@ -557,13 +557,24 @@ def run (rt : Runtime := .production) (args : List String) : IO UInt32 := do
       -- The report is `check_final.json` beside the request: the request's own `report` is the module
       -- plan's (`certify modules`). A negative control's modules are its own (`moduleRoot`).
       pure (some r.name, some r.moduleRoot, optVal o "--report" <|> some (dir / "check_final.json").toString,
-        some #[({ kind := "certify_request", path := req, sha256 := sha } : Certify.Schema.DocumentRef)])
-    | none => pure (none, none, optVal o "--report", none)
+        some #[({ kind := "certify_request", path := req, sha256 := sha } : Certify.Schema.DocumentRef)],
+        some (r.constructorArgs.toList.map (·.val)))
+    | none => pure (none, none, optVal o "--report", none, none)
+  -- The run's constructor argument words: --ctor-args, which must agree with the request's.
+  let flagArgs? : Option (Option (List Nat)) := (optVal o "--ctor-args").map fun s =>
+    if s.isEmpty then some [] else (s.splitOn ",").mapM (·.toNat?)
+  let ctorArgs? ← match flagArgs?, reqArgs? with
+    | some none, _ => return ← usage cmd "--ctor-args takes words separated by commas"
+    | some (some ws), some rs => if rs == ws.map Int.ofNat then pure (some ws) else
+        return ← usage cmd "--ctor-args differ from the request's constructor arguments"
+    | some (some ws), none => pure (some ws)
+    | none, some rs => pure (if rs.all (0 ≤ ·) then some (rs.map Int.toNat) else none)
+    | none, none => pure none
   let (name, proofMod, hex?) ← match name?, pos with
     | none, [n, p] | some n, [p] => pure (n, p, none)
     | none, [n, p, h] | some n, [p, h] => pure (n, p, some h)
     | _, _ => return ← usage cmd s!"PROOF_MODULE is required (the module whose proofs the statement module must not import); usage: {usageText}"
-  let (code, fs) ← check name proofMod hex? (root?.getD name)
+  let (code, fs) ← check name proofMod hex? (root?.getD name) (optVal o "--init") ctorArgs?
   if let some path := report? then writeReport path (report name code fs (root?.getD name) docs?)
   emit code fs
 

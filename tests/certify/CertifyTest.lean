@@ -973,65 +973,101 @@ def invariantTests (c : Ctx) : T Unit := do
     (fromJson? r.json).toOption.getD { ok := false, error := some s!"undecodable check-final result: {r.out}" }
   let why (r : Result) : String := (verdict r).error.getD ""
   let rows (r : Result) : Array Certify.Audit.Premises.Row := (verdict r).premises.getD #[]
-  let invStub := "namespace SolidCore.Refinement.Shapes\ndef CleanHigh (lone : List (Nat × Nat)) (st : Nat → Nat) : Prop := ∀ p ∈ lone, st p.1 < 2 ^ p.2\n" ++
-    "def genericValid (fns : Nat) (s st : Nat → Nat) : Prop := st 1 ≤ s 1 + fns\n" ++
+  -- The library's declarations, stubbed in modules of the library's names (check-final requires them
+  -- there).
+  let cleanMod := "namespace SolidCore.Refinement.Shapes\ndef CleanHigh (lone : List (Nat × Nat)) (st : Nat → Nat) : Prop := ∀ p ∈ lone, st p.1 < 2 ^ p.2\n" ++
     "def cleanValid (R : (Nat → Nat) → Prop) (lone : List (Nat × Nat)) (st : Nat → Nat) : Prop := R st ∧ CleanHigh lone st\n" ++
-    "structure StorageInvariant (S p : Nat) (V : (Nat → Nat) → Prop) (Inv : (Nat → Nat) → Prop) (init : Nat → Nat) : Prop where\n  init : Inv init\n  step : ∀ st, V st → Inv st\n" ++
+    "structure StorageInvariant (S p : Nat) (V : (Nat → Nat) → Prop) (Inv : (Nat → Nat) → Prop) (init : Nat → Nat) : Prop where\n  init : Inv init\n  step : ∀ st, V st → Inv st\nend SolidCore.Refinement.Shapes\n"
+  let genericMod := "namespace SolidCore.Refinement.Shapes\ndef genericValid (fns : Nat) (s st : Nat → Nat) : Prop := st 1 ≤ s 1 + fns\n" ++
     "structure Compiled (S p : Nat) (code : ByteArray) (Valid : (Nat → Nat) → Prop) (G : Nat) : Prop where\n" ++
-    "  inhabited : ∃ st, Valid st\n  all : ∀ st, Valid st → st = st\nend SolidCore.Refinement.Shapes\n" ++
-    "namespace SolidCore.Verify.Generic\nstructure TranslationAt (S p ctx : Nat) (code : ByteArray) (Valid : (Nat → Nat) → Prop) (G : Nat) : Prop where\n" ++
-    "  inhabited : ∃ st, Valid st\n  all : ∀ st, Valid st → st = st\nend SolidCore.Verify.Generic\n" ++
-    "namespace Verify.Lifecycle\nstructure Statement (fuel c initcode : Nat) (code : ByteArray) (ws : Nat) (s : Nat → Nat) : Prop where\n  ok : c = c\nend Verify.Lifecycle\n"
+    "  inhabited : ∃ st, Valid st\n  all : ∀ st, Valid st → st = st\nend SolidCore.Refinement.Shapes\n"
+  let expectedMod := "namespace SolidCore.Verify.Generic\nstructure TranslationAt (S p ctx : Nat) (code : ByteArray) (Valid : (Nat → Nat) → Prop) (G : Nat) : Prop where\n" ++
+    "  inhabited : ∃ st, Valid st\n  all : ∀ st, Valid st → st = st\nend SolidCore.Verify.Generic\n"
+  let lifeMod := "namespace Verify.Lifecycle\nstructure Statement (fuel c : Nat) (initcode code : ByteArray) (ws : List Nat) (s : Nat → Nat) : Prop where\n  ok : c = c\nend Verify.Lifecycle\n"
   let clean := "SolidCore.Refinement.Shapes.CleanHigh [(0, 160)]"
   let cz := "(by intro q hq; simp at hq; subst hq; exact Nat.two_pow_pos _)"
   let cleanPf := s!"⟨⟨fun _ => 0, Nat.zero_le _, {cz}⟩, fun _ _ => rfl⟩"
   let plainPf := "⟨⟨fun _ => 0, Nat.zero_le _⟩, fun _ _ => rfl⟩"
   -- The statement: the shape over the valid calls from the constructor storage `fun _ => 0` with
   -- clean high bits, the claim of the invariant for program PROG, and the lifecycle statement of
-  -- program 2. With OTHER, the shape the fresh-byte gate reads assumes nothing, and a second shape
-  -- (one it does not read) assumes CleanHigh and runs OTHER's code, which the lifecycle installs.
-  let invPkg (name bytes : String) (other : Option String := none) (prog := "2") : IO FilePath :=
-    fixture c name [("ShapesStub", shapesStub ++ invStub), ("n.Helper", "import ShapesStub\n" ++ helperClean),
+  -- program 2 running INIT with the argument words WS. With OTHER, the shape the fresh-byte gate
+  -- reads assumes nothing, and a second shape (one it does not read) assumes CleanHigh and runs
+  -- OTHER's code, which the lifecycle installs. Without CANONICAL the lifecycle statement is
+  -- declared outside the library's module.
+  let invPkg (name bytes : String) (other : Option String := none) (prog := "2") (init := "initcode")
+      (ws := "[]") (canonical := true) : IO FilePath :=
+    fixture c name ([("Verify.ShapeCleanHigh", cleanMod), ("Verify.ShapeGeneric", genericMod),
+        ("Verify.Generic.Expected", expectedMod)] ++ (if canonical then [("Verify.Lifecycle.Route", lifeMod)] else []) ++
+      [("ShapesStub", "import Verify.ShapeCleanHigh\nimport Verify.ShapeGeneric\nimport Verify.Generic.Expected\n" ++
+          (if canonical then "import Verify.Lifecycle.Route\n" else "") ++ shapesStub ++ (if canonical then "" else lifeMod)),
+      ("n.Helper", "import ShapesStub\n" ++ helperClean),
       ("n.Statement", "import ShapesStub\nnamespace Certified.n.Final\ndef runtimeBytes : List Nat := " ++ bytes ++ "\n" ++
         "def code : ByteArray := ⟨(runtimeBytes.map UInt8.ofNat).toArray⟩\n" ++
+        "def initBytes : List Nat := [1, 2]\n" ++
+        "def initcode : ByteArray := ⟨(initBytes.map UInt8.ofNat).toArray⟩\n" ++
         "def otherOf (_ : ByteArray) : ByteArray := ⟨#[96, 128, 97]⟩\n" ++
         "def plain : (Nat → Nat) → Prop := SolidCore.Refinement.Shapes.genericValid 0 (fun _ => 0)\n" ++
         "def valid : (Nat → Nat) → Prop := SolidCore.Refinement.Shapes.cleanValid plain [(0, 160)]\n" ++
         "def Statement : Prop := " ++ bytes ++ s!" = runtimeBytes ∧ (SolidCore.Refinement.Shapes.Compiled 1 2 code {if other.isSome then "plain" else "valid"} 0 ∧ " ++
         (other.map (s!"SolidCore.Verify.Generic.TranslationAt 1 2 0 ({·}) valid 0 ∧ ")).getD "" ++
         s!"SolidCore.Refinement.Shapes.StorageInvariant 1 {prog} valid ({clean}) (fun _ => 0) ∧ " ++
-        s!"Verify.Lifecycle.Statement 0 2 0 ({other.getD "code"}) 0 (fun _ => 0) ∧ ∀ p : Prop, p ∨ ¬p)\n" ++
+        s!"Verify.Lifecycle.Statement 0 2 ({init}) ({other.getD "code"}) {ws} (fun _ => 0) ∧ ∀ p : Prop, p ∨ ¬p)\n" ++
         -- The non-vacuity instance (Certify/Audit/NonVacuity.lean): a storage for the invariant's
         -- step, and the claim's proposition; the shapes are atoms.
         "def Satisfiable : Prop := (∃ st, valid st) ∧ ∃ p : Prop, True\nend Certified.n.Final\n"),
       ("n.Final", finalSrc (s!"theorem satisfiable : Satisfiable := ⟨⟨fun _ => 0, Nat.zero_le _, {cz}⟩, True, trivial⟩\n" ++
         s!"theorem final : Statement := ⟨rfl, {if other.isSome then plainPf else cleanPf}, " ++ (other.map (fun _ => s!"{cleanPf}, ")).getD "" ++
-        s!"⟨{cz}, fun _ h => And.right h⟩, ⟨rfl⟩, fun p => Classical.em p⟩"))]
-  let r ← certify c (← invPkg "cf-inv-clean" "[96, 128, 96]") ["check-final", "n", "n.Helper", "608060"]
-  check "check-final accepts a storage invariant the statement claims beside its shape and deployment, for the run's bytes without foreign writers"
+        s!"⟨{cz}, fun _ h => And.right h⟩, ⟨rfl⟩, fun p => Classical.em p⟩"))])
+  -- The run's creation inputs: the creation bytes 0x0102 and no argument words.
+  let run (d : FilePath) (hex : String) (flags := ["--init", "0102", "--ctor-args", ""]) : IO Result :=
+    certify c d (["check-final", "n", "n.Helper", hex] ++ flags)
+  let r ← run (← invPkg "cf-inv-clean" "[96, 128, 96]") "608060"
+  check "check-final accepts a storage invariant the statement claims beside its shape and the run's deployment, for the run's bytes without foreign writers"
     ((verdict r).ok && (rows r).any (·.witness == some "SolidCore.Refinement.Shapes.StorageInvariant")) s!"{r.out}{r.err}"
-  let r ← certify c (← invPkg "cf-inv-pushdata" "[96, 244, 96]") ["check-final", "n", "n.Helper", "60f460"]
+  let r ← run (← invPkg "cf-inv-pushdata" "[96, 244, 96]") "60f460"
   check "it reads 0xf4 inside PUSH1 data as data" (verdict r).ok s!"{r.out}{r.err}"
   for (b, h, op) in [("[96, 128, 244]", "6080f4", "DELEGATECALL"), ("[96, 128, 242]", "6080f2", "CALLCODE"),
       ("[96, 128, 255]", "6080ff", "SELFDESTRUCT")] do
-    let r ← certify c (← invPkg s!"cf-inv-{op}" b) ["check-final", "n", "n.Helper", h]
+    let r ← run (← invPkg s!"cf-inv-{op}" b) h
     refused s!"a storage invariant over bytes with {op}" r
     check "it is named" (contains (why r) s!"contain {op} at 2") (why r)
   -- Bound to the certified runtime: refused without the run's bytes, for a literal that is not the
   -- run's bytes, and for a shape that runs other code than the literal's.
-  let r ← certify c (← invPkg "cf-inv-nohex" "[96, 128, 96]") ["check-final", "n", "n.Helper"]
+  let r ← certify c (← invPkg "cf-inv-nohex" "[96, 128, 96]") ["check-final", "n", "n.Helper", "--init", "0102", "--ctor-args", ""]
   refused "a storage invariant without the run's bytes" r
   check "it is named" (contains (why r) "needs the run's bytes (HEX)") (why r)
-  let r ← certify c (← invPkg "cf-inv-otherhex" "[96, 128, 96]") ["check-final", "n", "n.Helper", "6080f4"]
+  let r ← run (← invPkg "cf-inv-otherhex" "[96, 128, 96]") "6080f4"
   refused "a storage invariant over a literal that is not the run's bytes" r
   check "it is named" (contains (why r) "fresh-byte gate") (why r)
-  let r ← certify c (← invPkg "cf-inv-othercode" "[96, 128, 96]" (other := some "otherOf code")) ["check-final", "n", "n.Helper", "608060"]
+  let r ← run (← invPkg "cf-inv-othercode" "[96, 128, 96]" (other := some "otherOf code")) "608060"
   refused "a storage invariant whose shape runs other code than the scanned literal" r
   check "it is named" (contains (why r) "not the code of Certified.n.Final.runtimeBytes") (why r)
   -- Bound to the certified program: an invariant proved for another program does not count.
-  let r ← certify c (← invPkg "cf-inv-otherprog" "[96, 128, 96]" (prog := "3")) ["check-final", "n", "n.Helper", "608060"]
+  let r ← run (← invPkg "cf-inv-otherprog" "[96, 128, 96]" (prog := "3")) "608060"
   refused "a storage invariant proved for another program" r
   check "it is named" (contains (why r) "not proved invariant") (why r)
+  -- Bound to the run's deployment: refused without the run's creation code or argument words, for
+  -- creation bytes that are not the run's, for a lifecycle statement running other creation code or
+  -- other argument words, and for a lifecycle statement declared outside the library's module.
+  let d ← invPkg "cf-inv-deploy" "[96, 128, 96]"
+  let r ← run d "608060" (flags := ["--ctor-args", ""])
+  refused "a storage invariant without the run's creation code" r
+  check "it is named" (contains (why r) "needs the run's creation code (--init HEX)") (why r)
+  let r ← run d "608060" (flags := ["--init", "0102"])
+  refused "a storage invariant without the run's constructor arguments" r
+  check "it is named" (contains (why r) "needs the run's constructor arguments") (why r)
+  let r ← run d "608060" (flags := ["--init", "0103", "--ctor-args", ""])
+  refused "a storage invariant whose initBytes are not the run's creation bytes" r
+  check "it is named" (contains (why r) "is not the 2 creation bytes of this run") (why r)
+  let r ← run (← invPkg "cf-inv-otherinit" "[96, 128, 96]" (init := "otherOf initcode")) "608060"
+  refused "a lifecycle statement that runs other creation code" r
+  check "it is named" (contains (why r) "not the code of Certified.n.Final.initBytes") (why r)
+  let r ← run (← invPkg "cf-inv-otherargs" "[96, 128, 96]" (ws := "[5]")) "608060"
+  refused "a lifecycle statement with other constructor arguments" r
+  check "it is named" (contains (why r) "not the run's constructor arguments") (why r)
+  let r ← run (← invPkg "cf-inv-noncanonical" "[96, 128, 96]" (canonical := false)) "608060"
+  refused "a lifecycle statement declared outside the library's module" r
+  check "it is named" (contains (why r) "not the library's Verify.Lifecycle.Route") (why r)
 
 /-! ## The replay's memory admission and strict command lines -/
 
