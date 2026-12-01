@@ -41,8 +41,13 @@ structure DataA where
   fn : FunctionDef
   ws : List Nat
   wd : WhileData
-  /-- The loop's statement fuel: the body erases at `n + 1` and the function runs at `n + 2`. -/
+  /-- The loop's statement fuel: the body erases at `n + 1` and the function runs at `n + 2` (`n + 3` when
+  the loop is a block down). -/
   n : Nat
+  /-- Whether the loop is in a block after the body's own statements `pre0` (the front end's shape). -/
+  nested : Bool
+  pre0 : List Stmt
+  bpre0 : Br
   pre : List Stmt
   cnd : Expr
   body : Stmt
@@ -79,12 +84,25 @@ def dataA (cfg : Config) : Except String DataA := do
   let (E, fn) ← GenWhile.envOf? cfg
   let ws ← ofOption "the function's parameters are not words" (widthsOf fn.params fn.paramAbiCleanups)
   let .block ss := fn.body | throw "the function's body is not one block"
-  let (pre, cnd, body, post) ← ofOption "no while loop at the top level of the function's body"
-    (splitLoop ss)
-  if cfg.fuel < 2 then throw "the statement fuel is below 2"
-  let n := cfg.fuel - 2
-  let bpre ← ofOption "the statements before the loop do not erase (eraseStep)"
-    (eraseSeq (eraseStepA E (n + 1)) pre (initState fn).push)
+  -- The loop at the body's top level, or in a block that ends the body (the front end's shape).
+  let (nested, pre0, pre, cnd, body, post) ← match splitLoop ss with
+    | some (pre, cnd, body, post) => pure (false, [], pre, cnd, body, post)
+    | none => match ss.getLast? with
+      | some (.block inner) => match splitLoop inner with
+        | some (pre, cnd, body, post) => pure (true, ss.dropLast, pre, cnd, body, post)
+        | none => throw "no while loop at the top level of the function's body or of its last block"
+      | _ => throw "no while loop at the top level of the function's body or of its last block"
+  if cfg.fuel < 3 then throw "the statement fuel is below 3"
+  let n := if nested then cfg.fuel - 3 else cfg.fuel - 2
+  let (bpre0, S0) ← if nested then do
+      let b ← ofOption "the body's statements before the loop's block do not erase (eraseStepA)"
+        (eraseSeq (eraseStepA E (n + 2)) pre0 (initState fn).push)
+      let .leaf (.normal S0) := b
+        | throw "the body's statements before the loop's block may end other than normally: not supported yet"
+      pure (b, S0.push)
+    else pure (.leaf (.normal (initState fn).push), (initState fn).push)
+  let bpre ← ofOption "the statements before the loop do not erase (eraseStepA)"
+    (eraseSeq (eraseStepA E (n + 1)) pre S0)
   let .leaf (.normal S1) := bpre
     | throw "the statements before the loop may end other than normally (a revert or a return): not supported yet"
   let wd ← dataOfA E S1 cnd body
@@ -94,9 +112,12 @@ def dataA (cfg : Config) : Except String DataA := do
   if !(decide (wd.k + loopFuel ≤ n)) then throw "the statement fuel is below the loop's"
   let bpost ← ofOption "the statements after the loop do not erase at the header (eraseStep)"
     (eraseSeq (eraseStepA E (n + 1)) post (wd.H E))
-  let bfull ← ofOption "the branch does not join" (bpre.bind (fun _ => some bpost))
+  let bI ← ofOption "the branch does not join" (bpre.bind (fun _ => some bpost))
+  let bfull ← if nested then
+      ofOption "the outer branch does not join" (bpre0.bind (fun _ => some (bI.mapS SymState.pop)))
+    else pure bI
   let T ← ofOption "the branch has no tree (brTree)" (brTree fn (argFacts ws 0) (bfull.mapS SymState.pop))
-  pure { E, fn, ws, wd, n, pre, cnd, body, post, bpre, bpost, bfull, T }
+  pure { E, fn, ws, wd, n, nested, pre0, bpre0, pre, cnd, body, post, bpre, bpost, bfull, T }
 
 /-- The MIR's header valuations on a call, in order. -/
 def mirTrace (nargs : Nat) (le li : List (Facts × Out)) (fuel : Nat) (ρ : Val) : List Val :=
@@ -152,7 +173,7 @@ def probe (cfg : Config) : IO UInt32 := do
     | .error why => return ← Verify.LoopSource.Equiv.GenObl.refuse why
   let theta := "[" ++ String.intercalate "," (θ.map fun w => qs ((reprStr w).replace "\n" " ")) ++ "]"
   let names := "[" ++ String.intercalate "," ((GenWhile.namesOf d.wd.S1).map qs) ++ "]"
-  IO.println s!"\{\"format\":\"abstract probe 1\",\"route\":\"while-abstract\",\"base\":{d.wd.base d.E},\"len\":{d.wd.len},\"k\":{d.wd.k},\"theta\":{theta},\"names\":{names},\"pairs\":{ps.length},\"leaves\":[{le.length},{li.length}]}"
+  IO.println s!"\{\"format\":\"abstract probe 1\",\"route\":\"while-abstract\",\"nested\":{d.nested},\"base\":{d.wd.base d.E},\"len\":{d.wd.len},\"k\":{d.wd.k},\"theta\":{theta},\"names\":{names},\"pairs\":{ps.length},\"leaves\":[{le.length},{li.length}]}"
   return 0
 
 /-! ## Smoke test: `WhileSum`'s loop body erases with a compound step -/
