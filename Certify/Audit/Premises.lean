@@ -244,6 +244,11 @@ structure Pos where
   entailed : Bool := true
   /-- Below a binder or a hypothesis of the spine: no claim here is the statement's outright. -/
   bound : Bool := false
+  /-- The data binder introduced last inside the innermost certified shape or StorageInvariant claim
+  the walk is inside: the call its valid calls are about. -/
+  callBinder? : Option Expr := none
+  /-- The call binder in force where the hypothesis the walk is inside was introduced. -/
+  hypCall? : Option Expr := none
 
 /-- What the walk collects: the findings, and the statement's closed claims (the propositions
 it asserts outright, outside every binder and hypothesis), which are witnesses too. -/
@@ -849,14 +854,16 @@ def record (full? : Option Expr) (p : Pos) (c : Name) (k : Kind) (e : Expr) : Au
 
 /-- An assumed `cleanValid R lone call`: its CleanHigh conjunct, credited only where the hypothesis it
 is in is, as a term, the valid calls (of the innermost asserted certified shape, or of the
-StorageInvariant claim the walk is inside) applied to `call`, a variable: the call the shape's field
-binds and the valid calls govern. Nothing is inferred: no metavariable fills in the call. -/
+StorageInvariant claim the walk is inside) applied to `call`, and `call` is the very binder of that
+shape or claim the hypothesis is introduced under (its call binder), reached from the hypothesis
+through required conjuncts only (no disjunct or other branch). Nothing is inferred: no
+metavariable fills in the call. -/
 def recordClean (p : Pos) (e : Expr) : AuditM Unit := do
   let lone := e.getArg! 1
   let call := e.getArg! 2
   let ofValid (v : Expr) : Bool := Id.run do
     let some h := p.root? | return false
-    unless call.isFVar do return false
+    unless call.isFVar && p.hypCall? == some call && p.entailed do return false
     let h := h.consumeMData
     return h == mkApp v call || h.headBeta == (mkApp v call).headBeta
   let inClaim := match p.invClaim? with
@@ -891,7 +898,7 @@ partial def walk (full? : Option Expr) (p : Pos) (e : Expr) : AuditM Unit := do
   -- invariant, and a lifecycle claim binding its initial storage: both walked like any claim.
   let outright := p.pol && p.entailed && p.root?.isNone
   let p ← if outright && e.getAppFn.constName? == some invariantClaim && e.getAppNumArgs == 5 then
-      pure { p with invClaim? := some ((← invClaim p.binders e), e) } else pure p
+      pure { p with invClaim? := some ((← invClaim p.binders e), e), callBinder? := none, hypCall? := none } else pure p
   -- `cleanValid R lone call` assumed: `R call` walked as the hypothesis it is, and the CleanHigh conjunct
   -- recorded as the one occurrence that can be proved invariant.
   if !p.pol && e.isAppOfArity cleanValidName 3 then
@@ -904,7 +911,8 @@ partial def walk (full? : Option Expr) (p : Pos) (e : Expr) : AuditM Unit := do
     if ← isProp t then
       -- An implication (or a binder over proofs): `t` is a hypothesis.
       let root? := p.root? <|> (if p.pol then some t else none)
-      walk full? { p with pol := !p.pol, root?, path := s!"hypothesis {n}" :: p.path } t
+      let hypCall? := if p.root?.isNone then p.callBinder? else p.hypCall?
+      walk full? { p with pol := !p.pol, root?, hypCall?, path := s!"hypothesis {n}" :: p.path } t
       withLocalDecl n bi t fun h => do
         let locals := if p.root?.isNone && p.pol then p.locals.push h else p.locals
         let binders := if p.root?.isNone && p.pol then p.binders.push h else p.binders
@@ -914,7 +922,7 @@ partial def walk (full? : Option Expr) (p : Pos) (e : Expr) : AuditM Unit := do
       withLocalDecl n bi t fun x => do
         let locals := if p.root?.isNone then p.locals.push x else p.locals
         let binders := if p.root?.isNone then p.binders.push x else p.binders
-        walk full? { p with locals, binders, bound := true, path := s!"∀ {n}" :: p.path } (b.instantiate1 x)
+        walk full? { p with locals, binders, bound := true, callBinder? := some x, path := s!"∀ {n}" :: p.path } (b.instantiate1 x)
   | .letE n _ v b _ => walk full? { p with path := s!"let {n}" :: p.path } (b.instantiate1 v)
   | _ =>
     match e.getAppFn with
@@ -961,8 +969,9 @@ partial def walkInductive (full? : Option Expr) (p : Pos) (e : Expr) (iv : Induc
     -- Only where the statement asserts the shape (not one branch of a disjunction) does its
     -- inhabited field hold, so only there can it cover a premise.
     | some i => if h : i < args.size then
-        (if p.entailed then { p with shapeValid? := some args[i], inShape := true, shape? := some (e, p.binders) }
-         else { p with shapeValid? := none, inShape := true, shape? := none })
+        (if p.entailed then { p with shapeValid? := some args[i], inShape := true, shape? := some (e, p.binders),
+                                     callBinder? := none, hypCall? := none }
+         else { p with shapeValid? := none, inShape := true, shape? := none, callBinder? := none, hypCall? := none })
         else { p with inShape := true }
     | none => p
   for k in iv.ctors do
@@ -985,7 +994,7 @@ partial def walkFields (full? : Option Expr) (p : Pos) (ctor : Name) (ty : Expr)
         let locals := if p.root?.isNone then p.locals.push x else p.locals
         let binders := if p.root?.isNone && !prop then p.binders.push x else p.binders
         let p' := if prop then { p with locals }
-          else { p with locals, binders, bound := true, path := s!"∃ {n}" :: p.path }
+          else { p with locals, binders, bound := true, callBinder? := some x, path := s!"∃ {n}" :: p.path }
         intro (b.instantiate1 x) (fs.push (n, x, prop)) p'
     | _ =>
       for (n, x, prop) in fs do

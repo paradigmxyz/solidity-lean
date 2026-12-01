@@ -557,6 +557,17 @@ def iv17.S : Prop := TranslationAt 1 2 0 0 Vc 0 ∧ StorageInvariant 1 2 Vc (Cle
 open Classical in
 def iv18.S : Prop := Verify.Lifecycle.Statement 0 2 0 0 0 (fun _ => if StaticRunner 3 then 0 else 0)
 #eval expect ``iv18.S true "is a unknown"
+-- Valid calls about an outer variable, not the shape's call binder: the hypothesis is the valid
+-- calls applied to the binder, and matches after reduction, but cleanValid's call is another
+-- variable: refused.
+def iv19.S : Prop := ∀ y : Nat → Nat,
+  TranslationAt 1 2 0 0 (fun _ => cleanValid (genericValid 0 (fun _ => 0)) [(0, 160)] y) 0 ∧
+  StorageInvariant 1 2 (fun _ => cleanValid (genericValid 0 (fun _ => 0)) [(0, 160)] y) (CleanHigh [(0, 160)]) (fun _ => 0) ∧ LC
+#eval expect ``iv19.S true "not proved invariant"
+-- cleanValid in one branch of a disjunction of the valid calls: not a required conjunct, refused.
+def Vor : (Nat → Nat) → Prop := fun st => cleanValid (genericValid 0 (fun _ => 0)) [(0, 160)] st ∨ st 2 = 0
+def iv20.S : Prop := TranslationAt 1 2 0 0 Vor 0 ∧ StorageInvariant 1 2 Vor (CleanHigh [(0, 160)]) (fun _ => 0) ∧ LC
+#eval expect ``iv20.S true "not proved invariant"
 end
 
 end Certify.Tests.Premises
