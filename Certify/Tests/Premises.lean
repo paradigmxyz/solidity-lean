@@ -543,6 +543,20 @@ def iv14.S : Prop := TranslationAt 1 2 0 0 Vo 0 ∧ StorageInvariant 1 2 Vo (Cle
 -- is refused, whether or not the claim binds a shape.
 def iv15.S : Prop := StorageInvariant 9 9 (fun _ => StaticRunner 3) (fun _ => True) (fun _ => 0)
 #eval expect ``iv15.S true "runner premise Certify.Tests.Premises.Stub.StaticRunner is a hypothesis"
+-- Valid calls that ignore their call, assuming cleanValid of another bound variable: the hypothesis
+-- is not the valid calls applied to that variable, so nothing fills in the call: refused.
+def Vz : (Nat → Nat) → Prop := fun _ => ∃ y : Nat → Nat, cleanValid (genericValid 0 (fun _ => 0)) [(0, 160)] y
+def iv16.S : Prop := TranslationAt 1 2 0 0 Vz 0 ∧ StorageInvariant 1 2 Vz (CleanHigh [(0, 160)]) (fun _ => 0) ∧ LC
+#eval expect ``iv16.S true "not proved invariant"
+-- An identical claim in another scope (under a hypothesis) gets no credit from the bound one: its
+-- own valid calls' conjunct is refused.
+def iv17.S : Prop := TranslationAt 1 2 0 0 Vc 0 ∧ StorageInvariant 1 2 Vc (CleanHigh [(0, 160)]) (fun _ => 0) ∧ LC ∧
+  ∀ n : Nat, n > 7 → StorageInvariant 1 2 Vc (CleanHigh [(0, 160)]) (fun _ => 0)
+#eval expect ``iv17.S true "bound to no certified shape"
+-- A lifecycle claim's arguments are audited as data: a premise inside one is refused.
+open Classical in
+def iv18.S : Prop := Verify.Lifecycle.Statement 0 2 0 0 0 (fun _ => if StaticRunner 3 then 0 else 0)
+#eval expect ``iv18.S true "is a unknown"
 end
 
 end Certify.Tests.Premises

@@ -142,7 +142,10 @@ structure Finding where
   invExact : Bool := false
   /-- For an assumed invariant premise: the `StorageInvariant` claim whose own valid calls (its `step`
   hypothesis) it is the `cleanValid` conjunct of. -/
-  invClaimOf? : Option Expr := none
+  invClaimOf? : Option Nat := none
+  /-- For an invariant premise the statement proves: the creation code and constructor argument words
+  of the lifecycle statement that binds it, when closed (check-final binds them to the run's). -/
+  invLife? : Option (Expr × Expr) := none
   /-- For an assumed witness premise: why the statement's instance covers it (its hypothesis is a
   conjunct of the instance, or the valid calls of a shape that proves its own `inhabited`), or
   none when it does not. -/
@@ -232,8 +235,8 @@ structure Pos where
   /-- The spine's binders and hypotheses (not the proofs of sibling claims): what a claim made
   here is conditional on. -/
   binders : Array Expr := #[]
-  /-- The `StorageInvariant` claim the walk is inside. -/
-  invClaim? : Option Expr := none
+  /-- The `StorageInvariant` claim the walk is inside: its occurrence (index in `Out.invClaims`) and itself. -/
+  invClaim? : Option (Nat × Expr) := none
   path : List String := []
   fuel : Nat := 400
   /-- The statement entails what is walked: false below a disjunct (a constructor of an inductive
@@ -264,9 +267,13 @@ def fact (e : Expr) : AuditM Unit :=
 /-- The structure a statement claims to prove a restriction to reachable storage. -/
 def invariantClaim : Name := `SolidCore.Refinement.Shapes.StorageInvariant
 
-def invClaim (locals : Array Expr) (e : Expr) : AuditM Unit := do
+/-- Records a claim of `StorageInvariant`, returning its occurrence. -/
+def invClaim (locals : Array Expr) (e : Expr) : AuditM Nat := do
   let lctx ← getLCtx
-  liftM (m := StateRefT Out MetaM) (modify fun o => { o with invClaims := o.invClaims.push (lctx, locals, e) })
+  liftM (m := StateRefT Out MetaM) do
+    let o ← get
+    set { o with invClaims := o.invClaims.push (lctx, locals, e) }
+    return o.invClaims.size
 
 /-- The one form in which a statement may assume the invariant premise: `cleanValid R lone call`,
 `R call` with `CleanHigh lone` of the call's own storage (Verify/ShapeCleanHigh.lean). -/
@@ -841,27 +848,27 @@ def record (full? : Option Expr) (p : Pos) (c : Name) (k : Kind) (e : Expr) : Au
   push f
 
 /-- An assumed `cleanValid R lone call`: its CleanHigh conjunct, credited only where the hypothesis it
-is in is the valid calls (of the innermost asserted certified shape, or of the StorageInvariant claim
-the walk is inside) applied to `call` itself. -/
+is in is, as a term, the valid calls (of the innermost asserted certified shape, or of the
+StorageInvariant claim the walk is inside) applied to `call`, a variable: the call the shape's field
+binds and the valid calls govern. Nothing is inferred: no metavariable fills in the call. -/
 def recordClean (p : Pos) (e : Expr) : AuditM Unit := do
   let lone := e.getArg! 1
   let call := e.getArg! 2
-  let ofValid (v : Expr) : MetaM Bool := do
+  let ofValid (v : Expr) : Bool := Id.run do
     let some h := p.root? | return false
-    withNewMCtxDepth do
-      let m ← mkFreshExprMVar none
-      let eq (a b : Expr) : MetaM Bool := try withTransparency .default (isDefEq a b) catch _ => pure false
-      if ← eq (mkApp v m) h then eq call m else pure false
-  let inClaim ← match p.invClaim? with
-    | some c => ofValid (c.getArg! 2)
-    | none => pure false
-  let exact ← if inClaim then pure false else match p.shapeValid?, p.shape? with
+    unless call.isFVar do return false
+    let h := h.consumeMData
+    return h == mkApp v call || h.headBeta == (mkApp v call).headBeta
+  let inClaim := match p.invClaim? with
+    | some (_, c) => ofValid (c.getArg! 2)
+    | none => false
+  let exact := !inClaim && match p.shapeValid?, p.shape? with
     | some v, some _ => ofValid v
-    | _, _ => pure false
+    | _, _ => false
   push { premise := cleanHighName, kind := .invariant, position := "hypothesis", path := p.path.reverse,
          invArg? := if lone.hasFVar || lone.hasLooseBVars then none else some lone,
          invShape? := if exact then p.shape? else none, invExact := exact,
-         invClaimOf? := if inClaim then p.invClaim? else none }
+         invClaimOf? := if inClaim then p.invClaim?.map (·.1) else none }
 
 mutual
 
@@ -872,7 +879,9 @@ partial def walk (full? : Option Expr) (p : Pos) (e : Expr) : AuditM Unit := do
   -- on to it through what reaches it on the positive spine.
   if p.pol && p.entailed && p.root?.isNone && e.getAppFn.constName? == some lifecycleClaim && e.getAppNumArgs == 6 then
     lifeClaim p.binders e
-    return
+    -- Its arguments are data, audited as data; its fields are walked below like any claim's.
+    for x in e.getAppArgs do
+      if ← dataMentions x then unknown { p with path := s!"argument of {lifecycleClaim}" :: p.path } x
   unless (← mentionsE e) || (p.pol && p.entailed && p.root?.isNone && (← reachesLifeE e)) do return
   if p.fuel == 0 then return ← unknown p e
   let p := { p with fuel := p.fuel - 1 }
@@ -881,10 +890,8 @@ partial def walk (full? : Option Expr) (p : Pos) (e : Expr) : AuditM Unit := do
   -- A claim of StorageInvariant, bound later to the certified shape whose valid calls assume the
   -- invariant, and a lifecycle claim binding its initial storage: both walked like any claim.
   let outright := p.pol && p.entailed && p.root?.isNone
-  let p := if outright && e.getAppFn.constName? == some invariantClaim && e.getAppNumArgs == 5 then
-      { p with invClaim? := some e } else p
-  if outright && e.getAppFn.constName? == some invariantClaim && e.getAppNumArgs == 5 then
-    invClaim p.binders e
+  let p ← if outright && e.getAppFn.constName? == some invariantClaim && e.getAppNumArgs == 5 then
+      pure { p with invClaim? := some ((← invClaim p.binders e), e) } else pure p
   -- `cleanValid R lone call` assumed: `R call` walked as the hypothesis it is, and the CleanHigh conjunct
   -- recorded as the one occurrence that can be proved invariant.
   if !p.pol && e.isAppOfArity cleanValidName 3 then
@@ -1015,23 +1022,23 @@ asserted certified shape `sh` (spine binders `shLocals`): claimed in the shape's
 binder and hypothesis it is under, the shape is under too), of the shape's semantics, program and
 valid calls, with predicate `want`, from the constructor storage those valid calls name. -/
 def invariantBound (sh : Expr) (shLocals : Array Expr) (vi : Nat) (want : Expr) (lctx : LocalContext)
-    (cl : Array Expr) (claim : Expr) (lifes : Array (LocalContext × Array Expr × Expr)) : MetaM Bool :=
+    (cl : Array Expr) (claim : Expr) (lifes : Array (LocalContext × Array Expr × Expr)) : MetaM (Option Expr) :=
   withLCtx lctx #[] do
     for x in (← fvarsOf sh).toArray do
-      unless lctx.contains x do return false
+      unless lctx.contains x do return none
     -- Conditional on nothing the shape is not: the claim's binders and hypotheses are the shape's.
     for x in cl do
-      unless shLocals.contains x do return false
+      unless shLocals.contains x do return none
     let args := sh.getAppArgs
-    let some V := args[vi]? | return false
+    let some V := args[vi]? | return none
     let eq (a b : Expr) : MetaM Bool := try withTransparency .default (isDefEq a b) catch _ => pure false
-    unless ← eq (claim.getArg! 0) args[0]! do return false
-    unless ← eq (claim.getArg! 1) args[1]! do return false
-    unless ← eq (claim.getArg! 2) V do return false
-    unless ← eq (claim.getArg! 3) want do return false
+    unless ← eq (claim.getArg! 0) args[0]! do return none
+    unless ← eq (claim.getArg! 1) args[1]! do return none
+    unless ← eq (claim.getArg! 2) V do return none
+    unless ← eq (claim.getArg! 3) want do return none
     -- The storage the valid calls name, if any, is the claim's initial storage.
     for st in ← ctorStorages V do
-      unless ← eq (claim.getArg! 4) st do return false
+      unless ← eq (claim.getArg! 4) st do return none
     -- Deployment: a lifecycle statement of the shape's program and code, in the shape's scope,
     -- leaves exactly the claim's initial storage.
     let code := args[vi - 1]!
@@ -1039,8 +1046,8 @@ def invariantBound (sh : Expr) (shLocals : Array Expr) (vi : Nat) (want : Expr) 
       unless lb.all shLocals.contains do continue
       unless (← fvarsOf life).toArray.all lctx.contains do continue
       if (← eq (life.getArg! 1) args[1]!) && (← eq (life.getArg! 3) code) && (← eq (life.getArg! 5) (claim.getArg! 4)) then
-        return true
-    return false
+        return some life
+    return none
 
 /-- The audit of a statement: every premise occurrence, and why the statement is refused, if it
 is. An assumed witness premise is refused unless the statement's instance (`sat`, the one
@@ -1062,7 +1069,7 @@ def audit (stmt : Expr) (candidates : Array (Name × Expr)) (covered? : Option N
   -- An invariant premise is proved only as the cleanValid conjunct of a certified shape's valid
   -- calls, by a claim of StorageInvariant beside that shape and a lifecycle claim
   -- (`invariantBound`); inside such a claim's own valid calls, the same conjunct counts too.
-  let mut boundClaims : Array (LocalContext × Expr) := #[]
+  let mut boundClaims : Array Nat := #[]
   let mut fs1 : Array Finding := #[]
   for f in fs do
     let mut f := f
@@ -1070,19 +1077,23 @@ def audit (stmt : Expr) (candidates : Array (Name × Expr)) (covered? : Option N
       if let (some a, some (sh, shLocals)) := (f.invArg?, f.invShape?) then
         if let some vi := sh.getAppFn.constName?.bind (shapeValidArg.lookup ·) then
           let want := mkApp (mkConst f.premise) a
-          for (lctx, cl, claim) in out.invClaims do
-            if ← invariantBound sh shLocals vi want lctx cl claim out.lifeClaims then
+          for (lctx, cl, claim) in out.invClaims, i in [0:out.invClaims.size] do
+            if let some life ← invariantBound sh shLocals vi want lctx cl claim out.lifeClaims then
               let code := sh.getArg! (vi - 1)
+              let closed (x : Expr) := !x.hasFVar && !x.hasLooseBVars
+              let (ic, ws) := (life.getArg! 2, life.getArg! 4)
               f := { f with witness? := some invariantClaim, covered? := some "a storage invariant",
-                            invCode? := if code.hasFVar || code.hasLooseBVars then none else some code }
-              boundClaims := boundClaims.push (lctx, claim)
+                            invCode? := if closed code then some code else none,
+                            invLife? := if closed ic && closed ws then some (ic, ws) else none }
+              boundClaims := boundClaims.push i
               break
     fs1 := fs1.push f
   let fs ← fs1.mapM fun f => do
     if f.position == "hypothesis" && f.kind == .invariant then
-      if let (some c, some a) := (f.invClaimOf?, f.invArg?) then
-        for (lctx, claim) in boundClaims do
-          if claim == c then
+      -- Its own claim occurrence, bound to a shape: not an identical claim elsewhere.
+      if let (some i, some a) := (f.invClaimOf?, f.invArg?) then
+        if boundClaims.contains i then
+          if let some (lctx, _, c) := out.invClaims[i]? then
             let ok ← withLCtx lctx #[] do
               try withTransparency .default (isDefEq (c.getArg! 3) (mkApp (mkConst f.premise) a)) catch _ => pure false
             if ok then return { f with witness? := some invariantClaim, covered? := some "the valid calls of a bound storage invariant" }
