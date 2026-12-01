@@ -40,6 +40,8 @@ def main() -> int:
         problems.append(f"control rows below their minimum: {short}")
     if skipped := [f"{c.fork} {c.format} skipped {c.skipped}" for c in summary.counts if c.skipped]:
         problems.append(f"control rows with skipped cases: {skipped}")
+    if wrong := [f"{c.fork} {c.format} {c.wrong_tier}" for c in summary.counts if c.wrong_tier]:
+        problems.append(f"control rows with results of another tier: {wrong}")
     if summary.accounting:
         problems.append(f"the control run is incomplete: {summary.accounting[:5]}")
     if other:

@@ -86,7 +86,8 @@ EthLib's blockchain runner, for one, asserts on a block that does not decode bef
 An entry is stale (and fails the run) only in a run of its tier that ran state tests at its fork
 without its case; the blockchain run at the same fork and tier never makes it stale. A report
 whose test case holds more than one outcome is refused, and so is a result recorded under another
-tier than the selection's. It is empty: no selected case fails.
+tier than the selection's: it is counted in no column (passed, run or seen) but its own, and its
+row fails. It is empty: no selected case fails.
 
 Not covered by this job:
 

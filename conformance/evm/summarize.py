@@ -46,6 +46,8 @@ class Tally:
     failed: int = 0
     out_of_scope: int = 0
     skipped: int = 0
+    # Results of another tier: kept out of every other count.
+    wrong_tier: int = 0
 
     def total(self) -> int:
         return self.passed + self.failed + self.out_of_scope + self.skipped
@@ -109,10 +111,15 @@ def main() -> int:
                     failures.append(Failure(case.name, "", "", "module", case.message[:500],
                                             case.result))
                 continue
-            if case.tier != selection.tier:
-                # A result of another tier is not this run's, whatever it says.
-                wrong_tier.append(f"{case.case_id} ran under {case.tier!r}")
             tally = tallies.setdefault((case.fork, case.format), Tally())
+            if case.tier != selection.tier:
+                # A result of another tier is not this run's, whatever it says: it covers
+                # nothing (no pass, no run, not seen), and its row fails.
+                wrong_tier.append(f"{case.case_id} ran under {case.tier!r}")
+                tally.wrong_tier += 1
+                failures.append(Failure(case.case_id, case.fork, case.format, "wrong_tier",
+                                        f"ran under {case.tier!r}", case.result))
+                continue
             seen[(case.case_id, case.fork, case.format)] += 1
             if case.result == "skipped":
                 # Skipped is never passed or run, whatever else the case recorded.
@@ -178,9 +185,10 @@ def main() -> int:
             accounting.append(f"{name}: ran {ran} cases, below the minimum {minimum} "
                               f"({t.skipped} skipped)")
         ok = (pair in least and ran >= minimum and t.failed == 0 and t.skipped == 0
-              and t.total() > 0)
+              and t.wrong_tier == 0 and t.total() > 0)
         counts.append(Count(pair[0], pair[1], t.total(), t.passed, t.failed, t.out_of_scope,
-                            t.skipped, ran, minimum, "pass" if ok else "fail"))
+                            t.skipped, ran, minimum, "pass" if ok else "fail",
+                            wrong_tier=t.wrong_tier))
     if any(c.verdict != "pass" for c in counts) and not (failures or accounting):
         accounting.append("a row failed without a recorded reason")
     summary = Summary(counts, failures, accounting)
@@ -233,11 +241,12 @@ def account(rows: list[CaseRow], selection: Selection, tallies: dict[tuple[str, 
 
 
 def render(summary: Summary) -> str:
-    lines = ["| fork | format | cases | passed | failed | out of scope | skipped | ran / min | verdict |",
-             "|---|---|---:|---:|---:|---:|---:|---:|---|"]
+    header = ("| fork | format | cases | passed | failed | out of scope | skipped | wrong tier "
+              "| ran / min | verdict |")
+    lines = [header, "|---|---|---:|---:|---:|---:|---:|---:|---:|---|"]
     lines += [f"| {c.fork} | {c.format} | {c.cases} | {c.passed} | {c.failed} | "
-              f"{c.out_of_scope} | {c.skipped} | {c.ran} / {c.minimum} | {c.verdict} |"
-              for c in summary.counts]
+              f"{c.out_of_scope} | {c.skipped} | {c.wrong_tier} | {c.ran} / {c.minimum} | "
+              f"{c.verdict} |" for c in summary.counts]
     text = "\n".join(lines) + "\n"
     problems = summary.accounting + [f"{f.fork} {f.format} {f.id}: {f.kind}"
                                      for f in summary.failures]

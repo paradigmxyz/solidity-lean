@@ -184,9 +184,19 @@ other_tier() {
     "$fork" > "$tmp/one.min.toml"
   python3 "$here/summarize.py" "$tmp/other-tier.json" "$tmp/other-tier.xml" \
     --cases "$tmp/one.jsonl" --stats "$tmp/one.stats.json" --minimums "$tmp/one.min.toml" \
-    --out-of-scope "$here/out-of-scope.toml" >> "$tmp/other-tier.log" 2>&1
+    --out-of-scope "$here/out-of-scope.toml" >> "$tmp/other-tier.log" 2>&1 && return 0
+  # The result must also cover nothing and fail its row; say so in the log only if it does.
+  "$py" -I - "$here" "$tmp/other-tier.json" >> "$tmp/other-tier.log" 2>&1 <<'EOF'
+import sys
+sys.path.insert(0, sys.argv[1])
+from conformance_schema import Summary, load_json
+(row,) = load_json(Summary, sys.argv[2]).counts
+if (row.passed, row.ran, row.wrong_tier, row.verdict) == (0, 0, 1, "fail"):
+    print("other-tier row: nothing counted, row fails")
+EOF
+  return 1
 }
-expect other-tier "results not of the 'refusal' tier" other_tier
+expect other-tier "other-tier row: nothing counted, row fails" other_tier
 
 if [ "$refused" -ne "$want" ]; then
   echo "refusals checked: $refused of $want"; bad=1

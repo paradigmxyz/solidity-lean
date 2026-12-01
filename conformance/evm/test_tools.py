@@ -514,7 +514,7 @@ class Summarize(Tmp):
     def test_passes_a_clean_run(self):
         r = self.summarize([("a", "Osaka", "passed"), ("b", "Osaka", "xfail")])
         self.assertEqual(r.returncode, 0, r.stdout)
-        self.assertIn("| Osaka | state_test | 2 | 1 | 0 | 1 | 0 | 2 / 2 | pass |", r.stdout)
+        self.assertIn("| Osaka | state_test | 2 | 1 | 0 | 1 | 0 | 0 | 2 / 2 | pass |", r.stdout)
 
     def test_refuses_a_failure(self):
         self.assertEqual(self.summarize([("a", "Osaka", "failed")]).returncode, 1)
@@ -612,6 +612,32 @@ class Summarize(Tmp):
                 "--out-of-scope", self.tmp / "oos.toml", "--minimums", self.tmp / "min.toml")
         self.assertEqual(r.returncode, 1)
         self.assertIn("results not of the 't' tier: [\"a ran under 'certified'\"]", r.stdout)
+        # The reviewer's case: it covers nothing, and its row fails.
+        s = parse(Summary, json.loads((self.tmp / "s.json").read_text()))
+        (row,) = s.counts
+        self.assertEqual((row.cases, row.passed, row.ran, row.wrong_tier, row.verdict),
+                         (0, 0, 0, 1, "fail"))
+        self.assertIn("missing ['a']", r.stdout)
+        self.assertIn(("a", "wrong_tier"), [(f.id, f.kind) for f in s.failures])
+
+    def test_a_wrong_tier_result_never_fills_a_row(self):
+        # Two selected at Osaka, minimum 1: one of this tier passes, one of another tier. Even
+        # with ran at its minimum, the row fails.
+        r = self.summarize([("a", "Osaka", "passed"), ("b2", "Osaka", "passed")],
+                           minimum={"Osaka": 1})
+        self.assertEqual(r.returncode, 0, r.stdout)
+        xml = (self.tmp / "j.xml").read_text()
+        i = xml.index("test_case[b2]")
+        xml = xml[:i] + xml[i:].replace('name="tier" value="t"', 'name="tier" value="other"', 1)
+        (self.tmp / "j.xml").write_text(xml)
+        r = run("summarize.py", self.tmp / "s.json", self.tmp / "j.xml",
+                "--cases", self.tmp / "c.jsonl", "--stats", self.tmp / "c.stats.json",
+                "--out-of-scope", self.tmp / "oos.toml", "--minimums", self.tmp / "min.toml")
+        s = parse(Summary, json.loads((self.tmp / "s.json").read_text()))
+        (row,) = s.counts
+        self.assertEqual(r.returncode, 1)
+        self.assertEqual((row.passed, row.ran, row.minimum, row.wrong_tier, row.verdict),
+                         (1, 1, 1, 1, "fail"))
 
     def test_refuses_a_result_without_its_tier(self):
         self.summarize([("a", "Osaka", "passed")])
@@ -837,6 +863,14 @@ class CheckControl(Tmp):
         r = self.check(summary([(1, 5)], [("x", "unexplained")]), ["x"])
         self.assertEqual(r.returncode, 1)
         self.assertIn("cases failed without a fixture mismatch: ['x: unexplained (failure)']",
+                      r.stderr)
+
+    def test_refuses_a_control_row_with_another_tier(self):
+        rows = [Count("Osaka", "state_test", 6, 5, 1, 0, 0, 6, 6, "fail", wrong_tier=1)]
+        r = self.check(Summary(rows, [Failure("x", "Osaka", "state_test", "mismatch", "",
+                                              "failure", ["state_root"])], []), ["x"])
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("control rows with results of another tier: ['Osaka state_test 1']",
                       r.stderr)
 
     def test_refuses_a_control_with_no_rows(self):

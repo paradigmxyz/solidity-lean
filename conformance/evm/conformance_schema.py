@@ -307,8 +307,12 @@ class Count:
     # The cases that ran: every case but the skipped ones.
     ran: int
     minimum: int
-    # pass, or fail when a case did not pass, any was skipped, or ran is below minimum.
+    # pass, or fail when a case did not pass, any was skipped, any result was of another tier,
+    # or ran is below minimum.
     verdict: str
+    # Results recorded under another tier than the selection's: never counted in the columns
+    # above, and any makes the row fail.
+    wrong_tier: int = 0
 
 
 @schema(closed=True)
