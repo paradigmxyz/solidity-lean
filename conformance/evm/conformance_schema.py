@@ -345,6 +345,8 @@ class ReportCase:
     case_id: str | None
     fork: str
     format: str
+    # The tier the runner ran it under (CONFORMANCE_TIER).
+    tier: str
     out_of_scope: str | None
     # fixture_check's verdict for a state test: match, mismatch or error; None for other formats.
     verdict: str | None
@@ -361,6 +363,16 @@ FIXTURE_FAILURES = {"AssertionError", "Failed"}
 VERDICTS = {"match", "mismatch", "error"}
 MISMATCH_FIELDS = {"state_root", "logs_hash", "gas_used", "status", "exception",
                    "rejection_reason"}
+
+
+def stale_out_of_scope(keys, cases, tier: str) -> list[tuple[str, str, str]]:
+    """The out-of-scope entries (id, fork, tier) that a run should have met and did not: entries
+    of the run's tier at a fork where it ran state tests, naming no state test it ran there.
+    Entries hold for state tests only, so a run of another format (such as the blockchain tests
+    at the same fork and tier) never makes one stale. cases are (id, fork, format)."""
+    state = {(i, f) for i, f, fmt in cases if fmt == "state_test"}
+    forks = {f for _, f in state}
+    return sorted(k for k in keys if k[2] == tier and k[1] in forks and k[:2] not in state)
 
 
 def read_junit(path) -> list[ReportCase]:
@@ -388,8 +400,8 @@ def read_junit(path) -> list[ReportCase]:
         if "raised" in props and result == "passed":
             raise SchemaError(f"{path}: {case.get('name')}: passed yet raised {props['raised']!r}")
         case_id = props.pop("case_id", None)
-        if case_id is not None and not {"fork", "format"} <= set(props):
-            raise SchemaError(f"{path}: case {case_id} lacks its fork or format")
+        if case_id is not None and not {"fork", "format", "tier"} <= set(props):
+            raise SchemaError(f"{path}: case {case_id} lacks its fork, format or tier")
         verdict = props.pop("verdict", None)
         raw = props.pop("mismatch", None)
         if (verdict is None) != (raw is None) or (verdict is not None and verdict not in VERDICTS):
@@ -401,6 +413,7 @@ def read_junit(path) -> list[ReportCase]:
             raise SchemaError(f"{path}: case {case_id}: a match with mismatch fields {raw!r}")
         cases.append(ReportCase(case.get("name") or "", result, message, case_id,
                                 props.pop("fork", ""), props.pop("format", ""),
+                                props.pop("tier", ""),
                                 props.pop("out_of_scope", None), verdict,
                                 mismatch if verdict == "mismatch" else [],
                                 props.pop("raised", None)))

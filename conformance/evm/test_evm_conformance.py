@@ -32,7 +32,14 @@ sys.path.insert(0, str(ETHLIB / "bindings/python/tests"))
 sys.path.insert(0, str(HERE))
 
 import archives  # noqa: E402
-from conformance_schema import CaseRow, OutOfScopeList, Pins, load_jsonl, load_toml  # noqa: E402
+from conformance_schema import (  # noqa: E402
+    CaseRow,
+    OutOfScopeList,
+    Pins,
+    load_jsonl,
+    load_toml,
+    stale_out_of_scope,
+)
 from fixture_check import verdict  # noqa: E402
 from parity import catalogue, runners  # noqa: E402
 from transactions.test_inclusion_archive import names_in_block  # noqa: E402
@@ -101,9 +108,6 @@ def test_case(case, request, record_property) -> None:
 
 
 def test_out_of_scope_entries_are_selected() -> None:
-    """An entry of this tier and of a fork this run covers names a case it ran at that fork, or
-    no run would check it."""
-    forks = {c.fork for c in CASES}
-    selected = {(c.id, c.fork) for c in CASES}
-    stale = [k for k in OUT_OF_SCOPE if k[2] == TIER and k[1] in forks and k[:2] not in selected]
-    assert stale == []
+    """An entry of this tier, at a fork where this run ran state tests, names a state test it ran
+    there, or no run would check it."""
+    assert stale_out_of_scope(OUT_OF_SCOPE, [(c.id, c.fork, c.group) for c in CASES], TIER) == []

@@ -95,18 +95,23 @@ def main() -> int:
     tallies: dict[tuple[str, str], Tally] = {}
     failures: list[Failure] = []
     seen: Counter = Counter()
+    wrong_tier: list[str] = []
     for report in args.reports:
         for case in read_junit(report):
             if case.case_id is None and case.result == "skipped" and (
                     row := by_name.get(case.name)) is not None:
                 # A case skipped before its body ran records none of its properties; its name
                 # still says which case it is, and the cases file gives its fork and format.
-                case = replace(case, case_id=row.id, fork=row.fork, format=row.format)
+                case = replace(case, case_id=row.id, fork=row.fork, format=row.format,
+                               tier=selection.tier)
             if case.case_id is None:
                 if case.result != "passed":
                     failures.append(Failure(case.name, "", "", "module", case.message[:500],
                                             case.result))
                 continue
+            if case.tier != selection.tier:
+                # A result of another tier is not this run's, whatever it says.
+                wrong_tier.append(f"{case.case_id} ran under {case.tier!r}")
             tally = tallies.setdefault((case.fork, case.format), Tally())
             seen[(case.case_id, case.fork, case.format)] += 1
             if case.result == "skipped":
@@ -151,7 +156,13 @@ def main() -> int:
                 failures.append(Failure(case.case_id, case.fork, case.format, kind,
                                         case.message[:500], case.result, fields))
     least = load_toml(Minimums, args.minimums).of(selection.tier)
+    if wrong_tier:
+        problems_tier = f"results not of the {selection.tier!r} tier: {sorted(wrong_tier)[:5]}"
+    else:
+        problems_tier = ""
     accounting = account(rows, selection, tallies, seen)
+    if problems_tier:
+        accounting.append(problems_tier)
     # One row, with its verdict, for every fork and format selected or reported.
     counts = []
     for pair in sorted({(r.fork, r.format) for r in selection.rows} | set(tallies)):

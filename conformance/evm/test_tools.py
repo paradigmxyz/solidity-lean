@@ -170,6 +170,24 @@ class Schema(unittest.TestCase):
         self.assertEqual(set(m.of("certified")), {("Osaka", "state_test"), ("Cancun", "state_test")})
         self.assertEqual(len([p for p in m.of("all") if p[1] == "state_test"]), 15)
 
+    def test_stale_out_of_scope_only_where_state_tests_ran(self):
+        from conformance_schema import stale_out_of_scope
+        keys = {("s1", "Osaka", "all")}
+        # The reviewer's case: the all-tier blockchain run at Osaka must not call it stale.
+        self.assertEqual(stale_out_of_scope(keys, [("b1", "Osaka", "blockchain_test")], "all"), [])
+        # A state run at Osaka that did not run s1 must.
+        self.assertEqual(stale_out_of_scope(keys, [("s2", "Osaka", "state_test")], "all"),
+                         [("s1", "Osaka", "all")])
+        # One that ran s1 must not; nor another tier, nor a state run at another fork only.
+        self.assertEqual(stale_out_of_scope(keys, [("s1", "Osaka", "state_test")], "all"), [])
+        self.assertEqual(stale_out_of_scope(keys, [("s2", "Osaka", "state_test")], "certified"),
+                         [])
+        self.assertEqual(stale_out_of_scope(keys, [("s2", "Cancun", "state_test")], "all"), [])
+        # s1 run as a blockchain test at Osaka is not s1 the state test.
+        self.assertEqual(stale_out_of_scope(keys, [("s1", "Osaka", "blockchain_test"),
+                                                   ("s2", "Osaka", "state_test")], "all"),
+                         [("s1", "Osaka", "all")])
+
     def test_out_of_scope_entry_needs_its_tier(self):
         from conformance_schema import OutOfScopeList
         with self.assertRaisesRegex(SchemaError, "missing key 'tier'"):
@@ -447,7 +465,8 @@ def junit(path, cases):
             check += f'<property name="raised" value="{raised}"/>'
         props = (f'<properties><property name="case_id" value="{cid}"/>'
                  f'<property name="fork" value="{fork}"/>'
-                 f'<property name="format" value="state_test"/>{reason}{check}</properties>'
+                 f'<property name="format" value="state_test"/><property name="tier" value="t"/>'
+                 f'{reason}{check}</properties>'
                  ) if fork else ""
         result = "xfail" if result == "xfail_unmarked" else result
         name = f"test_case[{cid}]" if fork else cid
@@ -530,7 +549,7 @@ class Summarize(Tmp):
         (self.tmp / "j2.xml").write_text(
             '<testsuites><testsuite><testcase classname="m" name="test_case[b]"><properties>'
             '<property name="case_id" value="b"/><property name="fork" value="Osaka"/>'
-            '<property name="format" value="blockchain_test"/>'
+            '<property name="format" value="blockchain_test"/><property name="tier" value="t"/>'
             '<property name="out_of_scope" value="r"/><property name="raised" value="AssertionError"/>'
             "</properties><skipped type='pytest.xfail' message='x'/></testcase></testsuite></testsuites>")
         (self.tmp / "c.jsonl").write_text(json.dumps({"id": "b", "fork": "Osaka",
@@ -564,7 +583,8 @@ class Summarize(Tmp):
         (self.tmp / "j2.xml").write_text(
             '<testsuites><testsuite><testcase classname="m" name="test_case[a]"><properties>'
             '<property name="case_id" value="a"/><property name="fork" value="Osaka"/>'
-            '<property name="format" value="state_test"/><property name="verdict" value="match"/>'
+            '<property name="format" value="state_test"/><property name="tier" value="t"/>'
+            '<property name="verdict" value="match"/>'
             '<property name="mismatch" value=""/></properties>'
             "<failure message='x'/><error message='y'/></testcase></testsuite></testsuites>")
         self.summarize([("a", "Osaka", "passed")])
@@ -578,6 +598,30 @@ class Summarize(Tmp):
         r = self.summarize([("a", "Osaka", "passed", "match", "x", "AssertionError")])
         self.assertEqual(r.returncode, 1)
         self.assertIn("passed yet raised", r.stderr)
+
+    def test_refuses_a_result_of_another_tier(self):
+        # The reviewer's case: the runner records each result's tier; a report from another tier
+        # must not score as this run's.
+        r = self.summarize([("a", "Osaka", "passed")])
+        self.assertEqual(r.returncode, 0, r.stdout)
+        xml = (self.tmp / "j.xml").read_text().replace('name="tier" value="t"',
+                                                       'name="tier" value="certified"')
+        (self.tmp / "j.xml").write_text(xml)
+        r = run("summarize.py", self.tmp / "s.json", self.tmp / "j.xml",
+                "--cases", self.tmp / "c.jsonl", "--stats", self.tmp / "c.stats.json",
+                "--out-of-scope", self.tmp / "oos.toml", "--minimums", self.tmp / "min.toml")
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("results not of the 't' tier: [\"a ran under 'certified'\"]", r.stdout)
+
+    def test_refuses_a_result_without_its_tier(self):
+        self.summarize([("a", "Osaka", "passed")])
+        xml = (self.tmp / "j.xml").read_text().replace('<property name="tier" value="t"/>', "")
+        (self.tmp / "j.xml").write_text(xml)
+        r = run("summarize.py", self.tmp / "s.json", self.tmp / "j.xml",
+                "--cases", self.tmp / "c.jsonl", "--stats", self.tmp / "c.stats.json",
+                "--out-of-scope", self.tmp / "oos.toml", "--minimums", self.tmp / "min.toml")
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("lacks its fork, format or tier", r.stderr)
 
     def test_refuses_an_xfail_without_its_reason(self):
         r = self.summarize([("a", "Osaka", "passed"), ("b", "Osaka", "xfail_unmarked")])

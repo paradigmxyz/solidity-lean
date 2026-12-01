@@ -12,7 +12,7 @@ py="$ethlib/.venv/bin/python"
 tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
 bad=0
 # Each expect call below must run and refuse: a run that checked fewer refusals than this fails.
-want=17
+want=18
 refused=0
 
 # run NAME DIR CASES [ENV...]: run the module in DIR on CASES; print its exit and output.
@@ -174,6 +174,19 @@ expect oos-other-tier "AssertionError: planted" oos_scope oos-other-tier "$fork"
 rows "$cases" "$tmp/bc.jsonl" blockchain_test > /dev/null
 oos "$(printf '[[case]]\nid = "%s"\nfork = "%s"\ntier = "refusal"\nreason = "r"\nsource = "s"\n' "$one" "$fork")"
 expect oos-blockchain "out of scope only for state tests" run oos-blockchain "$tmp/c" "$tmp/bc.jsonl" ETHLIB_ARCHIVES="$ETHLIB_ARCHIVES"
+
+# A report of another tier does not score as this run's: the case run under tier "other",
+# summarized against the "refusal" selection.
+other_tier() {
+  run other-tier "$here" "$tmp/one.jsonl" ETHLIB_ARCHIVES="$ETHLIB_ARCHIVES" CONFORMANCE_TIER=other \
+    || return 0
+  printf '[[minimum]]\ntier = "refusal"\nfork = "%s"\nformat = "state_test"\ncases = 1\n' \
+    "$fork" > "$tmp/one.min.toml"
+  python3 "$here/summarize.py" "$tmp/other-tier.json" "$tmp/other-tier.xml" \
+    --cases "$tmp/one.jsonl" --stats "$tmp/one.stats.json" --minimums "$tmp/one.min.toml" \
+    --out-of-scope "$here/out-of-scope.toml" >> "$tmp/other-tier.log" 2>&1
+}
+expect other-tier "results not of the 'refusal' tier" other_tier
 
 if [ "$refused" -ne "$want" ]; then
   echo "refusals checked: $refused of $want"; bad=1
