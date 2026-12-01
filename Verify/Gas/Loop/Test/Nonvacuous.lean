@@ -4,6 +4,7 @@ import Verify.Gas.Loop.Test.BumpFinal
 import Verify.Gas.Loop.Test.Tree
 import Verify.Gas.Loop.Family
 import Verify.Gas.Loop.Test.NonvacuousCheck
+import Verify.Gas.Loop.Test.Refusals
 
 /-!
 # Non-vacuity companions of the per-call gas theorems
