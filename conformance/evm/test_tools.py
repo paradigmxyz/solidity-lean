@@ -219,6 +219,24 @@ class Admission(Tmp):
         self.assertEqual(r.returncode, 97)
         self.assertIn("lacks oom or oom_kill", r.stderr)
 
+    def test_capped_passes_the_whole_environment(self):
+        # The runner's sudo drops the environment; capped.sh must carry it to the step itself.
+        # A stub sudo drops every variable and the systemd-run options, as a strict sudo would.
+        stub = self.tmp / "sudo"
+        stub.write_text('#!/usr/bin/env bash\nwhile [ "$1" != "--" ]; do shift; done; shift\n'
+                        'exec env -i "$@"\n')
+        stub.chmod(0o755)
+        env = {**self.fixture(), "CONFORMANCE_MEMORY_MAX": "6G", "CAPPED_SUDO": str(stub),
+               "STEP_ONLY_VARIABLE": "kept"}
+        r = subprocess.run(["bash", str(HERE / "capped.sh"), "build", str(self.tmp / "out"),
+                            "bash", "-c", 'test "$STEP_ONLY_VARIABLE" = kept'],
+                           capture_output=True, text=True, env=env, check=False)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        r = subprocess.run(["bash", str(HERE / "capped.sh"), "build", str(self.tmp / "out"),
+                            "bash", "-c", 'test "$STEP_ONLY_VARIABLE" = other'],
+                           capture_output=True, text=True, env=env, check=False)
+        self.assertEqual(r.returncode, 1)
+
     def test_gate_refuses_an_empty_set(self):
         g = self.gate()
         self.assertEqual(g.returncode, 1)
