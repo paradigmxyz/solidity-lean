@@ -135,10 +135,10 @@ def blockStepM (D : List Nat) (p : Program) (c : Cert) (mx : List Nat) (kn : Lis
       ok h (none :: known.drop 1) (some false :: ty.drop 1) (k - 1)
     | _ => D.contains b && decide (1 ≤ k) && decide (1 ≤ h) && isData ty 1 &&
       ok h (none :: known.drop 1) (some false :: ty.drop 1) (k - 1)
-  | _, known, ty, _, .ret | _, known, ty, _, .revert =>
+  | h, known, ty, _, .ret | h, known, ty, _, .revert =>
     match known with
     | some o :: some s :: _ => isData ty 2 && rangeOk c o s
-    | _ => D.contains b && decide (2 ≤ ty.length) && isData ty 2
+    | _ => D.contains b && decide (2 ≤ h) && isData ty 2
   | h, known, ty, k, i => blockStepK p c mx kn b ok h known ty k i
 
 /-- `AssembleLoop.blockOkK` for `blockStepM`. -/
