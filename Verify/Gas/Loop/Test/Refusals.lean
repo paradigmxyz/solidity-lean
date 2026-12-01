@@ -40,6 +40,10 @@ theorem below_two (n : Nat) (h : n < 3) : n < 4 := Nat.lt_succ_of_lt h
 /-- A companion of the right type, proved from `extra`. -/
 theorem below_two_nonvacuous : ∃ n : Nat, n < 3 := extra
 
+/-- A theorem, not a companion, proved from `extra`: it has no hypotheses, so only its own axioms can
+fail it. -/
+theorem from_extra : ∃ n : Nat, n < 3 := extra
+
 end Verify.Gas.Loop.Test.Refused
 
 /-- error: Verify.Gas.Loop.Test.Refused.below_four | 0 explicit, 1 hidden | MISSING Verify.Gas.Loop.Test.Refused.below_four_nonvacuous -/
@@ -57,3 +61,7 @@ end Verify.Gas.Loop.Test.Refused
 /-- error: Verify.Gas.Loop.Test.Refused.below_two | 1 explicit, 0 hidden | Verify.Gas.Loop.Test.Refused.below_two_nonvacuous: MISMATCH Verify.Gas.Loop.Test.Refused.below_two_nonvacuous uses the axiom Verify.Gas.Loop.Test.Refused.extra -/
 #guard_msgs in
 #audit_one Verify.Gas.Loop.Test.Refused.below_two
+
+/-- error: Verify.Gas.Loop.Test.Refused.from_extra | uses the axiom Verify.Gas.Loop.Test.Refused.extra -/
+#guard_msgs in
+#audit_one Verify.Gas.Loop.Test.Refused.from_extra

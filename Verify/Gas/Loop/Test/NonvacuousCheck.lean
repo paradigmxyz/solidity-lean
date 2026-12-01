@@ -21,6 +21,9 @@ such, never skipped.
     walked again, without unfolding further;
   - a negation (`¬ P`) is a refutation: nothing in it can be witnessed, and nothing is collected.
 
+**The theorem.** Its own axioms must be within `propext`, `Classical.choice` and `Quot.sound`: the audit
+checks every audited theorem's axiom set, with or without hypotheses, before its companion.
+
 **The companion.** It must be a theorem (not a definition, an axiom or an opaque constant) whose axioms
 are within `propext`, `Classical.choice` and `Quot.sound`. Its type must start with the theorem's data
 binders, in order, as `∃` binders of the same types; then the explicit hypotheses, in order, as its
@@ -162,8 +165,13 @@ def covered (env : Environment) (n : Name) (ci : ConstantInfo) : Bool :=
       | some i => (`Verify.Gas.Loop).isPrefixOf env.header.moduleNames[i.toNat]!
       | none => true)
 
-/-- The audit of one theorem: whether it passes, and its line of the table. -/
+/-- The audit of one theorem: whether it passes, and its line of the table. The theorem's own axioms
+come first: any axiom beyond `propext`, `Classical.choice` and `Quot.sound` fails it, whatever its
+hypotheses. -/
 def auditLine (n : Name) : CommandElabM (Bool × String) := do
+  for a in ← collectAxioms n do
+    unless allowedAxioms.contains a do
+      return (false, s!"{n} | uses the axiom {a}")
   let (k, hs) ← liftTermElabM (hypotheses n)
   if k == 0 && hs.isEmpty then
     let neg ← liftTermElabM (refutation n)
