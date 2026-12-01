@@ -639,6 +639,19 @@ class Memory(unittest.TestCase):
             self.assertTrue(any("oom_kill is 1" in p for p in rec.problems))
             self.assertTrue(any("oom_kill '1'" in p for p in mem_gate.check(rec)))
 
+    def test_an_oom_without_a_kill_fails_the_step_and_the_gate(self):
+        # The record the gate missed: the cap was hit (oom 1) but nothing was killed (oom_kill 0).
+        with tempfile.TemporaryDirectory() as tmp:
+            code, rec, ran = self.step(Path(tmp), self.tree(Path(tmp),
+                                                            events="oom 1\noom_kill 0\n"))
+            self.assertTrue(ran)
+            self.assertNotEqual(code, 0)
+            self.assertTrue(any("oom is 1" in p for p in rec.problems))
+        self.assertTrue(any("oom '1'" in p for p in mem_gate.check(self.good(oom="1"))))
+        self.assertTrue(mem_gate.gate({"s": self.good(oom="1")}, ["s"], []))
+        self.assertTrue(any("oom 'unreadable'" in p
+                            for p in mem_gate.check(self.good(oom="unreadable"))))
+
     def test_unreadable_events_fail_the_step(self):
         with tempfile.TemporaryDirectory() as tmp:
             code, rec, _ = self.step(Path(tmp), self.tree(Path(tmp), drop=("memory.events",)))

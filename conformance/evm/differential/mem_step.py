@@ -10,7 +10,8 @@ Before it starts COMMAND it reads its own cgroup (v2) from /proc/self/cgroup and
 unless memory.max is a finite integer, memory.swap.max is 0 and /proc/meminfo's SwapTotal is 0;
 any value it cannot read is a refusal too. Then it runs COMMAND and reads the cgroup's
 memory.peak and memory.events (oom, oom_kill). It writes one record (diff_schema.StepRecord) and
-exits non-zero when it refused, when COMMAND failed, when oom_kill > 0, or when a value after
+exits non-zero when it refused, when COMMAND failed, on any OOM event (oom > 0, even without a
+kill, or oom_kill > 0), or when a value after
 the run was unreadable. The roots are DIFF_CGROUP_ROOT (default /sys/fs/cgroup) and
 DIFF_PROC_ROOT (default /proc), so tests can use fixture trees.
 """
@@ -117,6 +118,8 @@ def main(argv: list[str]) -> int:
         for name, value in (("memory.peak", peak), ("oom", oom), ("oom_kill", oom_kill)):
             if not value.isdigit():
                 problems.append(f"{name} is {value!r} after the run")
+        if oom.isdigit() and int(oom) > 0:
+            problems.append(f"oom is {oom}: the step hit its cap")
         if oom_kill.isdigit() and int(oom_kill) > 0:
             problems.append(f"oom_kill is {oom_kill}: the cap killed a process")
     record = StepRecord(step=a.step, command=command, cgroup=cgroup, memory_max=cap,

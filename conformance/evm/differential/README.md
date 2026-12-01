@@ -189,9 +189,10 @@ rebuild and control) runs through [scoped.sh](scoped.sh): a transient systemd sc
 and refuses to start unless `memory.max` is a finite integer, `memory.swap.max` is 0 and
 `/proc/meminfo`'s `SwapTotal` is 0 (an unreadable value is a refusal). It then runs the step and
 records `memory.peak` and `memory.events` (`oom`, `oom_kill`), one JSON record per step, and
-fails on a failed command, an OOM kill or an unreadable value. [mem_gate.py](mem_gate.py) loads
+fails on a failed command, any OOM event (the cap was hit, with or without a kill) or an
+unreadable value. [mem_gate.py](mem_gate.py) loads
 every record and fails when an expected step has none, the set is empty, a cap is unbounded or
-above `MemTotal`, swap is not 0, `oom_kill` is above 0, or a peak is above its cap. The workflow
+above `MemTotal`, swap is not 0, `oom` or `oom_kill` is above 0, or a peak is above its cap. The workflow
 turns swap off before anything else, runs every heavy step with a 6G cap (it fits the 8 GB
 GitHub-hosted runner, and each step runs one process at a time: the runners are single
 processes and Lake builds with the runner's few cores), uploads the records, and ends with the

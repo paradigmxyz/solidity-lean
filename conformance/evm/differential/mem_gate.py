@@ -6,7 +6,8 @@ Loads every RECORDS_DIR/*.json as a diff_schema.StepRecord (a record that does n
 failure) and fails (exit 1) when the set is empty, an expected step has no record, a record
 names a step twice, or any record: did not start, has problems, exited non-zero, has a cap that
 is not a finite integer or is above MemTotal, a memory.swap.max or SwapTotal that is not 0,
-oom_kill > 0, or a memory.peak above its cap or unreadable.
+any OOM event (oom > 0 or oom_kill > 0, or either unreadable), or a memory.peak above its cap or
+unreadable.
 """
 
 import argparse
@@ -40,6 +41,8 @@ def check(r: StepRecord) -> list[str]:
         found.append(f"{name}: memory.swap.max {r.memory_swap_max!r}, not 0")
     if r.swap_total_kb != "0":
         found.append(f"{name}: SwapTotal {r.swap_total_kb!r}, not 0")
+    if not r.oom.isdigit() or int(r.oom) > 0:
+        found.append(f"{name}: oom {r.oom!r}")
     if not r.oom_kill.isdigit() or int(r.oom_kill) > 0:
         found.append(f"{name}: oom_kill {r.oom_kill!r}")
     if not r.memory_peak.isdigit():
