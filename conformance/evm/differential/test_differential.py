@@ -7,6 +7,7 @@ a missing result or verdict, a skipped-only run, a row below its minimum, a cont
 no disagreement. The codec tests pin Keccak-256, the sender's address and the signatures.
 """
 
+import hashlib
 import json
 import random
 import subprocess
@@ -55,7 +56,7 @@ TINY = bytes.fromhex("346011575f3560e01c806326121ff014601357005b5f5ffd5b00")
 def tiny_set(*codes: bytes) -> RuntimeSet:
     import hashlib
     return RuntimeSet("test", [RuntimeCode(hashlib.sha256(c).hexdigest(), len(c), c.hex(),
-                                           ["corpus"]) for c in codes])
+                                           ["Certified/t/bytecode.hex"]) for c in codes])
 
 
 def small_config(**run) -> Config:
@@ -157,7 +158,7 @@ class Generate(unittest.TestCase):
             generate.generate(RuntimeSet("x", []), CONFIG)
 
     def test_refuses_a_digest_mismatch(self):
-        bad = RuntimeSet("x", [RuntimeCode("00" * 32, len(TINY), TINY.hex(), ["corpus"])])
+        bad = RuntimeSet("x", [RuntimeCode("00" * 32, len(TINY), TINY.hex(), ["Certified/t/bytecode.hex"])])
         with self.assertRaisesRegex(SchemaError, "digest"):
             generate.generate(bad, CONFIG)
 
@@ -499,14 +500,36 @@ class Inventory(unittest.TestCase):
 
     def test_entries_without_a_true_source_are_refused(self):
         first = self.manifest.runtimes[0]
-        for sources, message in (([], "no source"), (["corpus", "corpus"], "sorted and distinct"),
-                                 (["/etc/x"], "neither"), (["Certified/nowhere.lean"],
+        for sources, message in (([], "no source"), (first.sources * 2, "sorted and distinct"),
+                                 (["/etc/x"], "not a repository path"), (["Certified/nowhere.lean"],
                                                            "the repository binds it in")):
             bad = replace(self.manifest, runtimes=[replace(first, sources=sources)]
                           + self.manifest.runtimes[1:])
             self.assertTrue(any(message in p for p in inventory.problems(self.inv, bad)), sources)
         twice = replace(self.manifest, runtimes=self.manifest.runtimes + [first])
         self.assertTrue(any("twice" in p for p in inventory.problems(self.inv, twice)))
+
+    def test_a_corpus_source_is_refused(self):
+        first = self.manifest.runtimes[0]
+        for sources in (sorted(first.sources + [inventory.CORPUS]), [inventory.CORPUS]):
+            bad = replace(self.manifest, runtimes=[replace(first, sources=sources)]
+                          + self.manifest.runtimes[1:])
+            self.assertTrue(any("'corpus' is not a repository file" in p
+                                for p in inventory.problems(self.inv, bad)), sources)
+
+    def test_an_entry_no_repository_file_binds_is_refused(self):
+        # A runtime known only from outside the repository, whatever its sources say.
+        code = bytes.fromhex("5f5f5f5ff3")
+        self.assertNotIn(hashlib.sha256(code).hexdigest(), self.inv)
+        for sources in (["corpus"], ["README.md"], ["Certified/bank/Final.lean"]):
+            entry = RuntimeCode(hashlib.sha256(code).hexdigest(), len(code), code.hex(), sources)
+            bad = replace(self.manifest, runtimes=self.manifest.runtimes + [entry])
+            self.assertTrue(any("no repository file binds it" in p
+                                for p in inventory.problems(self.inv, bad)), sources)
+        # The checked-in manifest has no such entry, and no corpus source.
+        for r in self.manifest.runtimes:
+            self.assertIn(r.sha256, self.inv)
+            self.assertNotIn(inventory.CORPUS, r.sources)
 
     def test_literals_are_read_or_refused(self):
         self.assertEqual(inventory.literals("x", 'def runtimeHex : String :=\n  "34f3"'),

@@ -21,9 +21,11 @@ literal of its own. Each runtime is keyed by the sha256 of its bytes, with the r
 that bind it.
 
 The check refuses a manifest that misses a runtime of the inventory, lists for a runtime other
-paths than the inventory finds, has an entry with no source or an unknown source, has an entry
-whose hex is not its sha256 and size, or lists a runtime twice. An entry's sources are repository
-paths and "corpus" (the certified corpus, whose runtimes are known here by their bytes only).
+paths than the inventory finds, has an entry with no source, has an entry whose hex is not its
+sha256 and size, or lists a runtime twice. An entry's sources are the repository files that bind
+it, and nothing else: an entry the repository's files do not bind (such as a runtime known only
+from an outside corpus) is refused, and so is any source that is not such a file, "corpus"
+included. So the manifest is exactly the runtimes the checked-in certification files bind.
 """
 
 import hashlib
@@ -43,6 +45,7 @@ from conformance_schema import SchemaError, load_json  # noqa: E402
 
 from diff_schema import RuntimeCode, RuntimeSet  # noqa: E402
 
+# The source name the manifest once gave runtimes known only from the certified corpus; refused.
 CORPUS = "corpus"
 EXCLUDED = ("tests/",)
 NAMES = r"(?:runtimeHex|bytecodeHex|runtimeBytes|bytecode|runtimeNat|runtime)"
@@ -151,12 +154,18 @@ def problems(inv: dict[str, tuple[bytes, list[str]]], manifest: RuntimeSet) -> l
             found.append(f"{name} has no source")
         if len(set(r.sources)) != len(r.sources) or r.sources != sorted(r.sources):
             found.append(f"{name}: sources must be sorted and distinct")
+        if CORPUS in r.sources:
+            found.append(f"{name}: source {CORPUS!r} is not a repository file; only checked-in "
+                         f"files that bind a runtime are sources")
         paths = [s for s in r.sources if s != CORPUS]
         if any(not s.strip() or s.startswith("/") or ".." in Path(s).parts for s in paths):
-            found.append(f"{name}: a source is neither a repository path nor {CORPUS!r}")
-        want = inv[r.sha256][1] if r.sha256 in inv else []
-        if paths != want:
-            found.append(f"{name}: the manifest names {paths}, the repository binds it in {want}")
+            found.append(f"{name}: a source is not a repository path")
+        if r.sha256 not in inv:
+            found.append(f"{name}: no repository file binds it, so it has no repository source "
+                         f"(its sources {r.sources} are not files that bind it)")
+        elif paths != inv[r.sha256][1]:
+            found.append(f"{name}: the manifest names {paths}, the repository binds it in "
+                         f"{inv[r.sha256][1]}")
     for digest, (_, paths) in inv.items():
         if digest not in seen:
             found.append(f"{digest[:16]} is bound in {paths[0]} (and {len(paths) - 1} more) "
@@ -208,10 +217,8 @@ def main(argv: list[str]) -> int:
     for p in found:
         print(f"inventory: {p}", file=sys.stderr)
     if not found:
-        corpus_only = sum(1 for r in manifest.runtimes if r.sources == [CORPUS])
-        both = sum(1 for r in manifest.runtimes if CORPUS in r.sources and len(r.sources) > 1)
-        print(f"inventory: ok: {len(manifest.runtimes)} runtimes; {len(inv)} bound in the "
-              f"repository ({both} of them also in the corpus), {corpus_only} from the corpus only")
+        print(f"inventory: ok: {len(manifest.runtimes)} runtimes, each bound in the repository "
+              f"by the files it lists")
     return 1 if found else 0
 
 

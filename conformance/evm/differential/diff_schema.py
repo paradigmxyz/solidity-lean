@@ -48,8 +48,7 @@ class RuntimeCode:
     sha256: str
     bytes: int
     hex: str
-    # Where the runtime comes from: repository paths that bind it (inventory.py), and "corpus"
-    # when it is a runtime of the certified corpus.
+    # The repository files that bind the runtime (inventory.py); nothing else is a source.
     sources: list[str]
 
 
@@ -241,3 +240,4 @@ def load_cases(path) -> list[Case]:
     if not cases:
         raise SchemaError(f"{path} holds no case")
     return cases
+
