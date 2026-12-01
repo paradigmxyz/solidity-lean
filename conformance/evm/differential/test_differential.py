@@ -17,6 +17,7 @@ from dataclasses import replace
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
+REPO = HERE.parent.parent.parent
 sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(HERE.parent))
 
@@ -31,10 +32,12 @@ from conformance_schema import (  # noqa: E402
 
 import compare  # noqa: E402
 import generate  # noqa: E402
+import inventory  # noqa: E402
 import txcodec  # noqa: E402
 from diff_schema import (  # noqa: E402
     Case,
     Config,
+    Observation,
     PostAccount,
     Result,
     RuntimeCode,
@@ -51,20 +54,31 @@ TINY = bytes.fromhex("346011575f3560e01c806326121ff014601357005b5f5ffd5b00")
 
 def tiny_set(*codes: bytes) -> RuntimeSet:
     import hashlib
-    return RuntimeSet("test", [RuntimeCode(hashlib.sha256(c).hexdigest(), len(c), c.hex())
-                               for c in codes])
+    return RuntimeSet("test", [RuntimeCode(hashlib.sha256(c).hexdigest(), len(c), c.hex(),
+                                           ["corpus"]) for c in codes])
 
 
 def small_config(**run) -> Config:
     return replace(CONFIG, run=replace(CONFIG.run, **run))
 
 
-def ran(case: Case, side: str, **kw) -> Result:
+ACCOUNTS = [PostAccount("0x" + "aa" * 20, 1, "0x1", "0x", [])]
+
+
+def seen(**kw) -> Observation:
     base = {"state_root": "0x" + "11" * 32, "logs_hash": "0x" + "22" * 32, "gas_used": 21100,
-            "succeeded": True}
+            "succeeded": True, "accounts": ACCOUNTS}
     base.update(kw)
+    return Observation(**base)
+
+
+def ran(case: Case, side: str, **kw) -> Result:
     return Result(id=case.id, runtime=case.runtime, fork=case.fork, side=side, status="ran",
-                  **base)
+                  reason="", observation=seen(**kw), pcs=[])
+
+
+def not_run(r: Result, status: str = "skipped") -> Result:
+    return replace(r, status=status, reason="x", observation=None, pcs=[])
 
 
 class Codec(unittest.TestCase):
@@ -121,14 +135,15 @@ class Generate(unittest.TestCase):
         for fork in config.run.forks:
             labels = [c.label for c in first if c.fork == fork]
             self.assertGreaterEqual(len(labels), config.run.min_calls)
-            for want in ("sel:26121ff0/w0", "sel:26121ff0/w5", "sel:26121ff0/a5", "sel:26121ff0/b:max",
+            for want in ("sel:26121ff0/w0", "sel:26121ff0/w5", "sel:26121ff0/a5", "sel:26121ff0/s3",
+                         "sel:26121ff0/dyn5", "sel:26121ff0/b:max",
                          "sel:26121ff0/value", "sel:26121ff0/lowgas+0", "empty",
                          "short3:selector", "empty/lowgas+0"):
                 self.assertIn(want, labels)
-        self.assertEqual({c.storage for c in first}, {"random", "empty", "high"})
+        self.assertEqual({c.storage for c in first}, {"random", "empty", "high", "owned"})
         low = [c for c in first if c.label == "empty/lowgas+0"]
-        # Each call runs on each of three storages, at each of two forks.
-        self.assertEqual(sorted(c.gas for c in low), [21000] * 6)
+        # Each call runs on each of four storages, at each of two forks.
+        self.assertEqual(sorted(c.gas for c in low), [21000] * 8)
         self.assertEqual(len({c.id for c in first}), len(first))
 
     def test_every_certified_runtime_gets_its_minimum(self):
@@ -142,7 +157,7 @@ class Generate(unittest.TestCase):
             generate.generate(RuntimeSet("x", []), CONFIG)
 
     def test_refuses_a_digest_mismatch(self):
-        bad = RuntimeSet("x", [RuntimeCode("00" * 32, len(TINY), TINY.hex())])
+        bad = RuntimeSet("x", [RuntimeCode("00" * 32, len(TINY), TINY.hex(), ["corpus"])])
         with self.assertRaisesRegex(SchemaError, "digest"):
             generate.generate(bad, CONFIG)
 
@@ -188,7 +203,7 @@ class Compare(unittest.TestCase):
 
     def test_each_field_disagrees(self):
         for kw, field in (({"state_root": "0x" + "33" * 32}, "state_root"),
-                          ({"logs_hash": "0x00"}, "logs_hash"), ({"gas_used": 1}, "gas_used"),
+                          ({"logs_hash": "0x" + "00" * 32}, "logs_hash"), ({"gas_used": 1}, "gas_used"),
                           ({"succeeded": False}, "status")):
             s = self.summary(*self.both(**kw))
             self.assertEqual({r.verdict for r in s.rows}, {"fail"})
@@ -196,7 +211,8 @@ class Compare(unittest.TestCase):
 
     def test_accounts_disagree(self):
         model, reference = self.both()
-        model[0] = replace(model[0], accounts=[PostAccount("0x01", 0, "0x1", "0x", [])])
+        model[0] = replace(model[0], observation=seen(
+            accounts=[PostAccount("0x01", 0, "0x1", "0x", [])]))
         s = self.summary(model, reference)
         self.assertEqual([d.fields for d in s.disagreements], [["accounts"]])
 
@@ -242,19 +258,19 @@ class Compare(unittest.TestCase):
 
     def test_refuses_a_skipped_only_run(self):
         model, reference = self.both()
-        model = [replace(m, status="skipped", reason="x") for m in model]
+        model = [not_run(m) for m in model]
         s = self.summary(model, reference)
         problems = compare.check(s, self.expected, 3)
         self.assertTrue(any("every call was skipped" in p for p in problems), problems)
 
     def test_a_skip_or_rejection_fails_its_row(self):
         model, reference = self.both()
-        model[0] = replace(model[0], status="skipped", reason="x")
+        model[0] = not_run(model[0])
         s = self.summary(model, reference)
         self.assertIn("fail", {r.verdict for r in s.rows})
         model, reference = self.both()
-        model[0] = replace(model[0], status="rejected", reason="x")
-        reference[0] = replace(reference[0], status="rejected", reason="y")
+        model[0] = not_run(model[0], "rejected")
+        reference[0] = not_run(reference[0], "rejected")
         s = self.summary(model, reference)
         self.assertEqual(sum(r.rejected for r in s.rows), 1)
         self.assertIn("fail", {r.verdict for r in s.rows})
@@ -281,7 +297,7 @@ class Compare(unittest.TestCase):
 
     def test_control_bites_only_on_field_disagreements(self):
         model, reference = self.both()
-        model[0] = replace(model[0], gas_used=1)
+        model[0] = replace(model[0], observation=seen(gas_used=1))
         s = self.summary(model, reference)
         self.assertEqual(compare.control_problems(s, self.expected, 3), [])
         none = self.summary(*self.both())
@@ -291,8 +307,8 @@ class Compare(unittest.TestCase):
         self.assertTrue(any("agreed on no call" in p
                             for p in compare.control_problems(everything, self.expected, 3)))
         model, reference = self.both()
-        model[0] = replace(model[0], status="rejected", reason="x")
-        model[1] = replace(model[1], gas_used=1)
+        model[0] = not_run(model[0], "rejected")
+        model[1] = replace(model[1], observation=seen(gas_used=1))
         s = self.summary(model, reference)
         self.assertTrue(any("rejected" in p for p in compare.control_problems(s, self.expected, 3)))
 
@@ -342,6 +358,186 @@ class Compare(unittest.TestCase):
             self.assertEqual(run.returncode, 1, run.stderr)
             self.assertIn("holds no case", run.stderr)
             self.assertFalse((Path(tmp) / "out.jsonl").exists())
+
+
+
+VALID = object()
+
+
+def result_json(status: str = "ran", reason: str = "", observation=VALID, **fields) -> dict:
+    """A result document as a runner writes it: with a valid observation when it ran and none
+    when it did not, unless one is given."""
+    if observation is VALID:
+        observation = json.loads(dump_json(seen())) if status == "ran" else None
+    return {"id": "c", "runtime": "r", "fork": "Osaka", "side": "model", "status": status,
+            "reason": reason, "observation": observation, "pcs": [], **fields}
+
+
+class Observations(unittest.TestCase):
+    FIELDS = ("state_root", "logs_hash", "gas_used", "succeeded", "accounts")
+    WRONG = (("state_root", 1), ("logs_hash", ["0x"]), ("gas_used", "21000"), ("succeeded", 1),
+             ("accounts", {}))
+
+    def observation(self) -> dict:
+        return json.loads(dump_json(seen()))
+
+    def test_a_valid_result_decodes(self):
+        r = parse(Result, result_json())
+        self.assertTrue(r.ran)
+        self.assertEqual(r.observation, seen())
+
+    def test_each_field_missing_is_refused(self):
+        for name in self.FIELDS:
+            o = self.observation()
+            del o[name]
+            with self.assertRaisesRegex(SchemaError, f"missing key '{name}'"):
+                parse(Result, result_json(observation=o))
+
+    def test_each_field_null_is_refused(self):
+        for name in self.FIELDS:
+            o = self.observation()
+            o[name] = None
+            with self.assertRaisesRegex(SchemaError, "expected"):
+                parse(Result, result_json(observation=o))
+
+    def test_each_field_of_the_wrong_type_is_refused(self):
+        for name, value in self.WRONG:
+            o = self.observation()
+            o[name] = value
+            with self.assertRaises(SchemaError, msg=name):
+                parse(Result, result_json(observation=o))
+
+    def test_blank_observations_are_refused(self):
+        for name, value in (("state_root", ""), ("state_root", "0x"), ("logs_hash", ""),
+                            ("gas_used", 0), ("accounts", [])):
+            o = self.observation()
+            o[name] = value
+            with self.assertRaises(SchemaError, msg=f"{name}={value!r}"):
+                parse(Result, result_json(observation=o))
+
+    def test_a_result_that_ran_needs_its_observation(self):
+        with self.assertRaisesRegex(SchemaError, "carries no observation"):
+            parse(Result, result_json(observation=None))
+        doc = result_json()
+        del doc["observation"]
+        with self.assertRaisesRegex(SchemaError, "missing key 'observation'"):
+            parse(Result, doc)
+        with self.assertRaisesRegex(SchemaError, "carries a reason"):
+            parse(Result, result_json(reason="why"))
+
+    def test_the_old_flat_fields_are_refused(self):
+        doc = result_json()
+        doc.update(state_root="0x" + "11" * 32, gas_used=21100)
+        with self.assertRaisesRegex(SchemaError, "unknown keys"):
+            parse(Result, doc)
+
+    def test_a_result_that_did_not_run_carries_no_observation(self):
+        for status in ("skipped", "rejected"):
+            with self.assertRaisesRegex(SchemaError, "carries an observation"):
+                parse(Result, result_json(status, "why", observation=self.observation()))
+            with self.assertRaisesRegex(SchemaError, "carries no reason"):
+                parse(Result, result_json(status, " "))
+            with self.assertRaisesRegex(SchemaError, "executed instructions"):
+                parse(Result, result_json(status, "why", pcs=[0]))
+            self.assertFalse(parse(Result, result_json(status, "why")).ran)
+        with self.assertRaisesRegex(SchemaError, "status"):
+            parse(Result, result_json("agreed", "why"))
+
+    def test_a_pair_that_did_not_run_never_agrees(self):
+        cfg = small_config(min_calls=3, target_calls=3)
+        runtimes = tiny_set(TINY)
+        cases = generate.generate(runtimes, cfg)
+        expected = compare.expected_rows(runtimes, cfg)
+        for status in ("skipped", "rejected"):
+            model = [not_run(ran(c, "model"), status) for c in cases]
+            reference = [not_run(ran(c, "reference"), status) for c in cases]
+            s = compare.compare(cases, model, reference, expected, 3)
+            self.assertEqual(sum(r.agreed for r in s.rows), 0, status)
+            self.assertEqual({r.verdict for r in s.rows}, {"fail"}, status)
+            with self.assertRaises(ValueError):
+                compare.differences(model[0], reference[0])
+        # One side ran, the other did not: a disagreement, never an agreement.
+        model = [ran(c, "model") for c in cases]
+        reference = [not_run(ran(c, "reference"), "rejected") for c in cases]
+        s = compare.compare(cases, model, reference, expected, 3)
+        self.assertEqual(sum(r.agreed for r in s.rows), 0)
+        self.assertEqual({tuple(d.fields) for d in s.disagreements}, {("rejected",)})
+        with self.assertRaises(ValueError):
+            compare.differences(model[0], reference[0])
+
+
+class Inventory(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.inv = inventory.inventory(REPO)
+        cls.manifest = RUNTIMES
+
+    def test_the_manifest_is_bound_to_the_repository(self):
+        self.assertGreater(len(self.inv), 0)
+        self.assertEqual(inventory.problems(self.inv, self.manifest), [])
+        for r in self.manifest.runtimes:
+            self.assertTrue(r.sources, r.sha256)
+
+    def test_dropping_any_inventory_runtime_is_refused(self):
+        self.assertEqual(inventory.control(self.inv, self.manifest), [])
+
+    def test_the_cli_refuses_a_manifest_without_one_runtime(self):
+        digest = next(iter(self.inv))
+        dropped = replace(self.manifest,
+                          runtimes=[r for r in self.manifest.runtimes if r.sha256 != digest])
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "runtimes.json"
+            path.write_text(dump_json(dropped))
+            run = subprocess.run([sys.executable, "-I", str(HERE / "inventory.py"), str(REPO),
+                                  str(path)], capture_output=True, text=True, check=False)
+            self.assertEqual(run.returncode, 1)
+            self.assertIn("missing from the manifest", run.stderr)
+            ok = subprocess.run([sys.executable, "-I", str(HERE / "inventory.py"), str(REPO),
+                                 str(HERE / "runtimes.json")], capture_output=True, text=True,
+                                check=False)
+            self.assertEqual(ok.returncode, 0, ok.stderr)
+
+    def test_entries_without_a_true_source_are_refused(self):
+        first = self.manifest.runtimes[0]
+        for sources, message in (([], "no source"), (["corpus", "corpus"], "sorted and distinct"),
+                                 (["/etc/x"], "neither"), (["Certified/nowhere.lean"],
+                                                           "the repository binds it in")):
+            bad = replace(self.manifest, runtimes=[replace(first, sources=sources)]
+                          + self.manifest.runtimes[1:])
+            self.assertTrue(any(message in p for p in inventory.problems(self.inv, bad)), sources)
+        twice = replace(self.manifest, runtimes=self.manifest.runtimes + [first])
+        self.assertTrue(any("twice" in p for p in inventory.problems(self.inv, twice)))
+
+    def test_literals_are_read_or_refused(self):
+        self.assertEqual(inventory.literals("x", 'def runtimeHex : String :=\n  "34f3"'),
+                         [bytes.fromhex("34f3")])
+        self.assertEqual(inventory.literals("x", "def runtimeBytes : List Nat := [0x34, 243]"),
+                         [bytes([0x34, 0xF3])])
+        self.assertEqual(inventory.literals(
+            "x", "def runtimeNat : Nat := 0x01\ndef runtimeSize : Nat := 3"), [b"\0\0\1"])
+        self.assertEqual(inventory.literals(
+            "x", "def runtime : ByteArray := NatCode.ofNat 255 2"), [b"\0\xff"])
+        # A reference to another definition binds no literal of its own.
+        self.assertEqual(inventory.literals("x", "def runtimeBytes : List Nat := A.bytecode"), [])
+        for bad in ('def runtimeHex : String := "abc"', 'def runtimeHex : String := "zz"',
+                    "def runtimeBytes : List Nat := [0x100]",
+                    "def runtimeBytes : List Nat := [0x34, x]"):
+            with self.assertRaises(SchemaError, msg=bad):
+                inventory.literals("x", bad)
+
+    def test_a_tree_without_git_is_walked_and_tests_are_left_out(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            t = Path(tmp)
+            (t / "Certified/a").mkdir(parents=True)
+            (t / "tests").mkdir()
+            (t / ".hidden").mkdir()
+            (t / "Certified/a/bytecode.hex").write_text("34f3\n")
+            (t / "Certified/a/Final.lean").write_text('def runtimeHex : String := "34f3"\n')
+            (t / "tests/T.lean").write_text('def runtimeHex : String := "5f5f"\n')
+            (t / ".hidden/H.lean").write_text('def runtimeHex : String := "6000"\n')
+            inv = inventory.inventory(t)
+            self.assertEqual([paths for _, paths in inv.values()],
+                             [["Certified/a/Final.lean", "Certified/a/bytecode.hex"]])
 
 
 if __name__ == "__main__":
