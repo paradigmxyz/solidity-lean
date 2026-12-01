@@ -6,9 +6,12 @@ dependencies, each compile bounded by a timeout.
 Lean's output. With --json lean prints each message as one JSON object per line, with exactly the
 fields fileName, pos and endPos ({line, column}; endPos may be null), severity, data (the message
 text), caption, kind, isSilent and keepFullRange (Lean 4.35). Each line is parsed into a
-LeanMessage, strictly: a line that is not such an object (unparseable JSON, a missing or unknown
-field, a field of the wrong type, an unknown severity) makes the output malformed, and malformed
-output fails the control. Output on stderr fails it too. Diagnostics are matched on the parsed
+LeanMessage, strictly: a line that is not such an object (unparseable JSON, a key given twice, a
+missing or unknown field, a field of the wrong type, an unknown severity, a range whose end comes
+before its start) makes the output malformed, and malformed output fails the control. So does a
+message about the mutant's or the sibling's file whose range lies outside that file: a line past
+its last (the end of the file, its last line plus one at column 0, is a position), or a column past
+its line's end (columns count characters, as Lean's do). Output on stderr fails it too. Diagnostics are matched on the parsed
 fields (fileName, pos, endPos, severity, data), never on the text layout.
 
 Severities. Only "error" counts. "warning" and "information" (the #print axioms lines among them)
@@ -145,6 +148,16 @@ class Malformed(Exception):
     """A line of lean's output that is not a LeanMessage."""
 
 
+def _no_repeats(pairs):
+    """object_pairs_hook for json.loads: refuse a key given twice in one object."""
+    seen = {}
+    for k, v in pairs:
+        if k in seen:
+            raise Malformed(f"key {k!r} given twice")
+        seen[k] = v
+    return seen
+
+
 def _field(v, key, t, where):
     if key not in v:
         raise Malformed(f"{where}: missing field {key!r}")
@@ -190,7 +203,9 @@ class LeanMessage:
     def parse(cls, line, where="lean output"):
         import json as _json
         try:
-            v = _json.loads(line)
+            v = _json.loads(line, object_pairs_hook=_no_repeats)
+        except Malformed as e:
+            raise Malformed(f"{where}: {e}") from None
         except ValueError as e:
             raise Malformed(f"{where}: not JSON ({e})") from None
         if not isinstance(v, dict):
@@ -203,11 +218,16 @@ class LeanMessage:
             raise Malformed(f"{where}: unknown severity {sev!r}")
         if "endPos" not in v:
             raise Malformed(f"{where}: missing field 'endPos'")
-        return cls(fileName=_field(v, "fileName", str, where), pos=Position.parse(_field(v, "pos", dict, where), f"{where}.pos"),
+        m = cls(fileName=_field(v, "fileName", str, where), pos=Position.parse(_field(v, "pos", dict, where), f"{where}.pos"),
                    endPos=None if v["endPos"] is None else Position.parse(v["endPos"], f"{where}.endPos"),
                    severity=sev, data=_field(v, "data", str, where), caption=_field(v, "caption", str, where),
                    kind=_field(v, "kind", str, where), isSilent=_field(v, "isSilent", bool, where),
                    keepFullRange=_field(v, "keepFullRange", bool, where))
+        if m.pos.line < 1 or m.pos.column < 0:
+            raise Malformed(f"{where}: pos {m.pos.line}:{m.pos.column} is no position")
+        if m.endPos is not None and (m.endPos.line, m.endPos.column) < (m.pos.line, m.pos.column):
+            raise Malformed(f"{where}: endPos {m.endPos.line}:{m.endPos.column} comes before pos {m.pos.line}:{m.pos.column}")
+        return m
 
 
 @dataclasses.dataclass(frozen=True)
@@ -284,6 +304,26 @@ class Result:
     passed: bool
 
 
+def range_problem(m, files, texts, cwd):
+    """Why message m's range lies outside the known file it names (the mutant's or the
+    sibling's), or None."""
+    f = resolved(m.fileName, cwd)
+    for where in WHERE:
+        if files.get(where) is not None and f == files[where] and texts.get(where) is not None:
+            lines = texts[where].split("\n")
+            n = len(lines) - 1 if texts[where].endswith("\n") else len(lines)
+            for name, q in (("pos", m.pos), ("endPos", m.endPos)):
+                if q is None:
+                    continue
+                if q.line == n + 1 and q.column == 0:
+                    continue  # the end of the file
+                if q.line > n:
+                    return f"{m.fileName}: {name} line {q.line} is past the file's {n} lines"
+                if q.column > len(lines[q.line - 1]):
+                    return f"{m.fileName}: {name} {q.line}:{q.column} is past the line's {len(lines[q.line - 1])} characters"
+    return None
+
+
 def errors_of(stdout):
     """The messages of a counting severity in lean's --json output (malformed lines skipped:
     parse_output reports them)."""
@@ -358,12 +398,14 @@ def judge(control, text, compiled, mutant, cwd, sibling=None, sibling_text=None,
         credited = credited or credited_in(sibling.log, control.refusal, files, texts, cwd)
     own_out = parse_output(compiled.log)
     sib_out = parse_output(sibling.log) if sibling is not None else None
+    bad_ranges = [why for out_ in (own_out, sib_out) if out_ is not None for m in out_.messages
+                  if (why := range_problem(m, files, texts, cwd))]
     sib = None
     if control.sibling is not None and sibling is not None:
         sib = explain(sibling.log, control.sibling_expected(), control.sibling_allowed, files, texts, cwd)
     if compiled.exit is None:
         outcome = "timeout"
-    elif own_out.malformed or compiled.stderr.strip():
+    elif own_out.malformed or compiled.stderr.strip() or bad_ranges:
         outcome = "malformed-output"
     elif sib_out is not None and (sib_out.malformed or sibling.stderr.strip()):
         outcome = "malformed-output"
@@ -388,7 +430,7 @@ def judge(control, text, compiled, mutant, cwd, sibling=None, sibling_text=None,
                   sibling_unexplained=list(sib.unexplained) if sib else [],
                   sibling_missing=list(sib.missing) if sib else [],
                   sibling_matched=list(sib.matched) if sib else [],
-                  malformed=list(own_out.malformed) + list(sib_out.malformed if sib_out else ()),
+                  malformed=list(own_out.malformed) + list(sib_out.malformed if sib_out else ()) + bad_ranges,
                   stderr=(compiled.stderr + (sibling.stderr if sibling else ""))[:400],
                   mutant=str(files["mutant"]), first_error=errs[0].data[:400] if errs else None,
                   outcome=outcome, passed=outcome == control.expect)

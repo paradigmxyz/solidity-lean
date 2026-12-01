@@ -37,8 +37,8 @@ def log(line, msg, file=MUTANT, kind="error", end=None):
     """One message of lean --json, then the information message #print axioms gives."""
     sev = {"warning": "warning", "info": "information"}.get(kind, "error")
     code = kind[len("error("):-1] + "._namedError" if kind.startswith("error(") else "[anonymous]"
-    m = {"caption": "", "data": msg, "endPos": {"column": 9, "line": end or line}, "fileName": file,
-         "isSilent": False, "keepFullRange": False, "kind": code, "pos": {"column": 4, "line": line},
+    m = {"caption": "", "data": msg, "endPos": {"column": 6, "line": end or line}, "fileName": file,
+         "isSilent": False, "keepFullRange": False, "kind": code, "pos": {"column": 2, "line": line},
          "severity": sev}
     info = dict(m, data="'later' depends on axioms: []", severity="information", kind="[anonymous]",
                 pos={"column": 0, "line": 7}, endPos={"column": 6, "line": 7})
@@ -314,6 +314,54 @@ class Messages(unittest.TestCase):
     def test_the_range_must_lie_in_the_declaration(self):
         # A message starting in the declaration but ending past it is not in it.
         self.assertEqual(judge(CONTROL, 1, log(5, FALSE, end=7)).outcome, "unexplained")
+
+
+class Ranges(unittest.TestCase):
+    OK = Messages.OK
+
+    def line(self, **kw):
+        return json.dumps(dict(self.OK, **kw)) + "\n"
+
+    def test_a_key_given_twice_is_refused(self):
+        line = json.dumps(self.OK)[:-1] + ', "severity": "warning"}'
+        with self.assertRaisesRegex(h.Malformed, "key 'severity' given twice"):
+            h.LeanMessage.parse(line)
+        dup_pos = json.dumps(self.OK).replace('"pos": {"column": 2, "line": 5}', '"pos": {"column": 2, "line": 5, "line": 6}')
+        with self.assertRaisesRegex(h.Malformed, "key 'line' given twice"):
+            h.LeanMessage.parse(dup_pos)
+        r = judge(CONTROL, 1, line + log(5, FALSE))
+        self.assertEqual((r.outcome, r.passed), ("malformed-output", False))
+
+    def test_an_end_before_its_start_is_refused(self):
+        for end in ({"line": 4, "column": 9}, {"line": 5, "column": 1}):
+            with self.assertRaisesRegex(h.Malformed, "comes before pos"):
+                h.LeanMessage.parse(self.line(endPos=end))
+        self.assertEqual(h.LeanMessage.parse(self.line(endPos={"line": 5, "column": 2})).endPos.column, 2)
+        with self.assertRaisesRegex(h.Malformed, "no position"):
+            h.LeanMessage.parse(self.line(pos={"line": 0, "column": 0}))
+        r = judge(CONTROL, 1, log(5, FALSE) + self.line(endPos={"line": 4, "column": 0}))
+        self.assertEqual(r.outcome, "malformed-output")
+
+    def test_a_position_past_the_file_fails(self):
+        # TEXT has 7 lines; line 2 is "  decide" (8 characters).
+        r = judge(CONTROL, 1, log(5, FALSE) + self.line(pos={"line": 9, "column": 0}, endPos={"line": 9, "column": 1}))
+        self.assertEqual(r.outcome, "malformed-output")
+        self.assertIn("past the file's 7 lines", r.malformed[0])
+        r = judge(CONTROL, 1, log(5, FALSE) + self.line(pos={"line": 2, "column": 2}, endPos={"line": 2, "column": 9}))
+        self.assertEqual(r.outcome, "malformed-output")
+        self.assertIn("past the line's 8 characters", r.malformed[0])
+        # Past the sibling's file too.
+        sib = h.Compile(1, log(5, FALSE, SIB) + json.dumps(dict(self.OK, fileName=SIB, pos={"line": 40, "column": 0},
+                                                                 endPos=None)) + "\n")
+        self.assertEqual(judge(Sibling.SIBM, 1, Sibling.OWN, sib).outcome, "malformed-output")
+
+    def test_the_end_of_the_file_is_a_position(self):
+        eof = self.line(severity="warning", pos={"line": 8, "column": 0}, endPos={"line": 8, "column": 0})
+        self.assertEqual(judge(CONTROL, 1, log(5, FALSE) + eof).outcome, "refused")
+
+    def test_an_unknown_file_is_checked_for_order_only(self):
+        far = self.line(severity="warning", fileName="/elsewhere/X.lean", pos={"line": 900, "column": 50}, endPos=None)
+        self.assertEqual(judge(CONTROL, 1, log(5, FALSE) + far).outcome, "refused")
 
 
 class WellFormed(unittest.TestCase):
