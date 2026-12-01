@@ -54,8 +54,22 @@ jobs:
         with:
           persist-credentials: false
 
+      # Record the run without swap: runner_memory.py writes MemTotal, SwapTotal and the
+      # cgroup limits at the end.
+      - name: No swap
+        run: |
+          sudo swapoff -a
+          free -b
+
       - name: Refusing controls of the scripts
         run: python3 -m unittest conformance/evm/differential/test_differential.py
+
+      # Every runtime literal the repository binds must be in the manifest, with its paths; and
+      # a manifest missing any one of them must be refused.
+      - name: Bind the runtimes to the repository
+        run: |
+          python3 conformance/evm/differential/inventory.py . conformance/evm/differential/runtimes.json
+          python3 conformance/evm/differential/inventory.py . conformance/evm/differential/runtimes.json --control
 
       - name: Check the pins
         id: pins
@@ -136,6 +150,12 @@ jobs:
             git -C .ethlib apply -R "$patch"
           done
 
+      - name: Record the runner's memory and swap
+        if: always()
+        run: |
+          mkdir -p out
+          python3 conformance/evm/differential/runner_memory.py out/runner-memory.json
+
       - name: Upload the reports
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
@@ -143,4 +163,5 @@ jobs:
           name: evm-differential
           path: |
             out/summary.json
+            out/runner-memory.json
             control/*/summary.json
