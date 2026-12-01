@@ -303,4 +303,30 @@ def b3 : Prop := ∀ l : List Nat, ∀ x ∈ l, x > 0 → True
 def l1 : Prop := ∀ e : Nat × (Nat → Prop), ∃ n, e.2 n ∧ (n > 3 → True)
 #eval expectSat ``l1 "∃ e n, e.snd n ∧ n > 3"
 
+-- Coverage by construction: a premise inside an atom the instance does not open (an Iff) is not
+-- covered by a conjunct about another value (Sep 0), and the instance is not built at all.
+namespace cv1
+def S : Prop := (FootSeparated 0 → True) ∧ ∀ x : Nat, (True ↔ (FootSeparated x → True))
+theorem inst : FootSeparated 0 := (by decide : 0 < 3)
+end cv1
+#eval expect ``cv1.S true "the statement's instance does not cover it"
+-- Its twin: the same premise where the instance opens it.
+namespace cv2
+def S : Prop := (FootSeparated 0 → True) ∧ ∀ x : Nat, (FootSeparated x → True)
+theorem inst : FootSeparated 0 ∧ ∃ x, FootSeparated x := ⟨(by decide : 0 < 3), 0, (by decide : 0 < 3)⟩
+end cv2
+#eval expect ``cv2.S false "proved by Certify.Tests.Premises.cv2.inst"
+-- A bounded quantifier over a closed list that does not reduce to a literal is not read as one
+-- witness: the instance is refused.
+def expectSatThrows (n : Name) (needle : String) : MetaM Unit := do
+  let some (.defnInfo d) := (← getEnv).find? n | throwError "no definition {n}"
+  let r ← try let i ← instanceOfStatement d.value; pure (some (toString (← ppExpr i))) catch e => do
+    let m ← e.toMessageData.toString
+    unless (m.splitOn needle).length > 1 do throwError "{n}: refused, but not for {needle}: {m}"
+    pure none
+  if let some i := r then throwError "{n}: expected a refusal, got {i}"
+opaque OL : List Nat
+def bo : Prop := ∀ x ∈ OL, x > 0 → True
+#eval expectSatThrows ``bo "does not reduce to a list literal"
+
 end Certify.Tests.Premises

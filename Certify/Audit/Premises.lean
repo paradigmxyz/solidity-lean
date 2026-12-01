@@ -17,8 +17,9 @@ registered premise:
   such as `CallEnvOk`) may be assumed only when the statement's instance covers it and is
   witnessed. The instance (`sat`, also the non-vacuity obligation of Certify/Audit/NonVacuity.lean)
   is one assignment satisfying every hypothesis of the statement together, with the constraints
-  beside them. It covers the premise when the hypothesis the premise sits in is one of its
-  conjuncts, or is the valid calls of a certified shape, whose own `inhabited` field proves them
+  beside them. The instance is built only where every hypothesis it reaches is opened: across an
+  atom whose arguments reach a premise it refuses, so a built instance holds the hypothesis every
+  such premise sits in. A certified shape's valid calls are the exception, proved
   satisfiable. It is witnessed by a theorem among the candidates the caller passes (the run's own
   modules), by a claim the statement entails outright, or by the checked non-vacuity companion.
   Otherwise the statement is refused, and the refusal prints the instance to prove.
@@ -367,36 +368,6 @@ def witnessFor (inst : Expr) (candidates : Array (Name × Expr)) (facts : Array 
       if ok then return some c
   return none
 
-/-- Opens an instance into its existential binders and its conjuncts: `∃` and `∧` are read
-through (an existential over a proof is both a binder and a conjunct), `True` is dropped. `k`
-runs with them in scope. -/
-partial def openPrenex (e : Expr) (bs cs : Array Expr) (k : Array Expr → Array Expr → MetaM Bool) :
-    MetaM Bool := do
-  let e := e.consumeMData
-  if e.isAppOfArity ``Exists 2 then
-    let ty := e.getArg! 0
-    let p := e.getArg! 1
-    let prop ← isProp ty
-    withLocalDecl `x .default ty fun x =>
-      openPrenex (mkApp p x).headBeta (bs.push x) (if prop then cs.push ty else cs) k
-  else if e.isAppOfArity ``And 2 then
-    openPrenex (e.getArg! 0) bs cs fun bs cs => openPrenex (e.getArg! 1) bs cs k
-  else if e.isConstOf ``True then k bs cs
-  else k bs (cs.push e)
-
-/-- Whether hypothesis `h` (free in `locals`) is, for some values of `locals`, one of the
-conjuncts of the closed instance `full`. -/
-def coveredBy (full h : Expr) (locals : Array Expr) : MetaM Bool :=
-  openPrenex full #[] #[] fun _ cs => do
-    for c in cs do
-      let ok ← withNewMCtxDepth do
-        let mut ms : Array Expr := #[]
-        for x in locals do
-          ms := ms.push (← mkFreshExprMVar ((← inferType x).replaceFVars (locals.extract 0 ms.size) ms))
-        try withTransparency .default (isDefEq (h.replaceFVars locals ms) c) catch _ => pure false
-      if ok then return true
-    return false
-
 def record (full? : Option Expr) (p : Pos) (c : Name) (k : Kind) : AuditM Unit := do
   let position := if p.pol then "claim" else "hypothesis"
   let mut f : Finding := { premise := c, kind := k, position, path := p.path.reverse }
@@ -411,10 +382,10 @@ def record (full? : Option Expr) (p : Pos) (c : Name) (k : Kind) : AuditM Unit :
           let m ← mkFreshExprMVar none
           try withTransparency .default (isDefEq (mkApp v m) h) catch _ => pure false
         if ok then f := { f with covered? := some "the shape's inhabited field" }
-      if f.covered?.isNone then
-        if let some full := full? then
-          if ← (try coveredBy full h p.locals catch _ => pure false) then
-            f := { f with covered? := some "a conjunct of the statement's instance" }
+      -- Elsewhere the instance covers it by construction: `sat` includes every hypothesis it
+      -- meets and refuses to build across an atom that reaches a premise.
+      if f.covered?.isNone && full?.isSome then
+        f := { f with covered? := some "the statement's instance, which holds every hypothesis it reaches" }
   push f
 
 def unknown (p : Pos) (e : Expr) : AuditM Unit := do
@@ -479,11 +450,19 @@ partial def desugarFields (ty : Expr) : MetaM Expr := do
       else mkExistsFVar x rest
   | _ => return mkConst ``True
 
+/-- Refuses to build an instance across an atom (a term the instance does not open) whose
+arguments reach a premise: a hypothesis there would be missing from the instance, so coverage
+holds by construction wherever an instance is built. -/
+def opaqueAtom (what : String) (args : Array Expr) : AuditM Unit := do
+  for a in args do
+    if ← mentionsE a then
+      throwError "a premise inside {what}, which the instance does not open: its hypotheses would be missing from the instance"
+
 mutual
 
 /-- The instance of `e`'s hypotheses, or none when it has none. Throws where the walk cannot tell
 (a disjunction with a hypothesis inside, the unfolding budget). -/
-partial def sat (e : Expr) (fuel : Nat := 1024) : MetaM (Option Expr) := do
+partial def sat (e : Expr) (fuel : Nat := 1024) : AuditM (Option Expr) := do
   if fuel == 0 then throwError "the unfolding budget ran out"
   let e := e.consumeMData
   match e with
@@ -507,14 +486,18 @@ partial def sat (e : Expr) (fuel : Nat := 1024) : MetaM (Option Expr) := do
     let some c := e.getAppFn.constName? | do
       -- A projection or an applied lambda is read through, as the main walk reads it; a local
       -- predicate applied to data is an atom.
-      if e.getAppFn.isFVar then return none
+      if e.getAppFn.isFVar then
+        opaqueAtom "a local predicate" e.getAppArgs
+        return none
       match ← step e with
       | some e' => return ← sat e' (fuel - 1)
       | none =>
         -- A field of a local applied to data (an entry's predicate `e.2 ctx call` in
         -- `Spec.Covered`) is a local predicate too: an atom.
         if let .proj _ _ st := e.getAppFn then
-          if st.consumeMData.getAppFn.isFVar then return none
+          if st.consumeMData.getAppFn.isFVar then
+            opaqueAtom "a field of a local" e.getAppArgs
+            return none
         throwError "cannot read {e}: the walk cannot establish its hypotheses"
     if c == ``And && e.getAppNumArgs == 2 then
       -- A side with no hypothesis is kept beside the other when it names a variable: it
@@ -533,11 +516,28 @@ partial def sat (e : Expr) (fuel : Nat := 1024) : MetaM (Option Expr) := do
       if (← sat (e.getArg! 0) (fuel - 1)).isSome || (← sat (e.getArg! 1) (fuel - 1)).isSome then
         throwError "a disjunction has a hypothesis inside: which branch must be satisfiable is unknown"
       return none
-    if atomLogic.contains c || atomShapes.contains c || (← isPremise c) then return none
+    -- Atoms. Their own hypotheses are not opened, so none may reach a premise: a premise in a
+    -- hypothesis there would be missing from the instance. A certified shape's valid calls are the
+    -- exception: its `inhabited` field proves them satisfiable.
+    if c == ``True || c == ``False then return none
+    if (← kindOf c).isSome then
+      opaqueAtom s!"the arguments of the premise {c}" e.getAppArgs
+      return none
+    if atomLogic.contains c then
+      opaqueAtom s!"{c}" e.getAppArgs
+      return none
+    if atomShapes.contains c then
+      let v? := shapeValidArg.lookup c
+      let args := e.getAppArgs
+      opaqueAtom s!"the shape {c} (outside its valid calls)"
+        ((List.range args.size).filter (some · != v?) |>.toArray.map (args[·]!))
+      return none
     match (← getEnv).find? c with
     | some (.inductInfo iv) =>
       let args := e.getAppArgs
       if iv.isRec || iv.numIndices > 0 || args.size != iv.numParams || iv.ctors.length != 1 then
+        if iv.isRec || iv.numIndices > 0 || args.size != iv.numParams then
+          opaqueAtom s!"the inductive family {c}" (args.push (mkConst c))
         if iv.ctors.length > 1 && !iv.isRec && iv.numIndices == 0 then
           -- Several constructors: a disjunction of their fields.
           for k in iv.ctors do
@@ -554,13 +554,15 @@ partial def sat (e : Expr) (fuel : Nat := 1024) : MetaM (Option Expr) := do
     | _ =>
       match ← step e with
       | some e' => sat e' (fuel - 1)
-      | none => return none
+      | none =>
+        opaqueAtom s!"{c}, which does not unfold" #[e]
+        return none
 
 /-- `b` is the body of `∀ x, b`. When it is `x ∈ l → B x` (`Membership.mem` or `List.Mem`), with
 `l` closed and reducing to a list literal and `B` not using the membership proof: the instance of
 the conjunction of `B a` over `l`'s members (`some none` when none has a hypothesis, as for the
 empty list). None when the pattern does not apply. -/
-partial def satBounded (b : Expr) (fuel : Nat) : MetaM (Option (Option Expr)) := do
+partial def satBounded (b : Expr) (fuel : Nat) : AuditM (Option (Option Expr)) := do
   let .forallE _ t2 b2 _ := b.consumeMData | return none
   let t2 := t2.consumeMData
   let l? : Option Expr :=
@@ -570,6 +572,7 @@ partial def satBounded (b : Expr) (fuel : Nat) : MetaM (Option (Option Expr)) :=
       some (t2.getArg! 2)
     else none
   let some l := l? | return none
+  -- Over a list an outer binder fixes, the bound reads as an existential, as every binder does.
   if l.hasLooseBVars || l.hasFVar || b2.hasLooseBVar 0 then return none
   -- The members of the literal, read by whnf, at most 4096.
   let mut xs : Array Expr := #[]
@@ -591,11 +594,14 @@ partial def satBounded (b : Expr) (fuel : Nat) : MetaM (Option (Option Expr)) :=
     else if c.isAppOfArity ``List.cons 3 then
       xs := xs.push (c.getArg! 1)
       cur := c.getArg! 2
-    else return none
-  return none
+    else
+      -- A closed list the statement fixes must be read member by member; one witness is not its
+      -- coverage.
+      throwError "a bounded quantifier over {l}, which does not reduce to a list literal: its members cannot all be read"
+  throwError "a bounded quantifier over {l}, longer than 4096 members"
 
 /-- `∃ x : ty, p x`: the instance below, with the conjuncts that pin `x`. -/
-partial def satExists (ty p : Expr) (fuel : Nat) : MetaM (Option Expr) := do
+partial def satExists (ty p : Expr) (fuel : Nat) : AuditM (Option Expr) := do
   withLocalDecl `x .default ty fun x => do
     let body := (mkApp p x).headBeta
     let some r ← sat body fuel | return none
@@ -612,7 +618,8 @@ end
 
 /-- The instance of a statement's hypotheses: `True` when it has none. -/
 def instanceOfStatement (stmt : Expr) : MetaM Expr := do
-  return (← instantiateMVars ((← sat stmt).getD (mkConst ``True)))
+  let ((r, _), _) ← ((sat stmt).run {}).run {}
+  return (← instantiateMVars (r.getD (mkConst ``True)))
 
 mutual
 
