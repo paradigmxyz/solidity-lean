@@ -109,6 +109,14 @@ jobs:
           path: .ethlib/.lake
           key: evm-conformance-ethlib-${{ steps.pins.outputs.ethlib }}-${{ hashFiles('lean-toolchain') }}
 
+      # Every run records its resource admission: no swap, and the job cgroup's memory limit and
+      # peak, written into the uploaded reports.
+      - name: Turn swap off and record the admission
+        run: |
+          sudo swapoff -a
+          mkdir -p out
+          conformance/evm/record_admission.sh start out/admission.json
+
       - name: Restore the fixtures archive
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -148,6 +156,10 @@ jobs:
           python3 conformance/evm/check_control.py control/certified-state_test.json \
             conformance/evm/controls/add-overflow.expect
           git -C .ethlib apply -R "$PWD/conformance/evm/controls/add-overflow.patch"
+
+      - name: Record the peak memory
+        if: always()
+        run: conformance/evm/record_admission.sh end out/admission.json
 
       - name: Upload the reports
         if: always()

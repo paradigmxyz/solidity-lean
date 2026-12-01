@@ -157,6 +157,14 @@ pytest's JUnit reports) is decoded once into a dataclass by
 [conformance_schema.py](conformance_schema.py), which refuses a missing key, a value of the wrong
 type and, in the job's own files, an unknown key. No script reads raw JSON, TOML or XML fields.
 
+## Resource admission
+
+CI turns swap off and records the run's admission in `out/admission.json` (in the uploaded
+reports) with [record_admission.sh](record_admission.sh): MemTotal and SwapTotal of the machine,
+and the job cgroup's `memory.max`, `memory.swap.max` and, at the end, `memory.peak`. It fails
+when swap is on at the start or comes back on, and when the end has no start record. On a
+GitHub-hosted runner the cgroup's `memory.max` can read `max`; the bound is then MemTotal.
+
 ## Running it
 
 ```

@@ -126,6 +126,56 @@ class CheckPins(Tmp):
         self.refuses("fixtures sha256", self.repo(rev=head, lake_rev=head), e)
 
 
+class RecordAdmission(Tmp):
+    """record_admission.sh refuses swap, refuses an end without a start, and records the peak."""
+
+    def run_it(self, mode, swap_kb, out):
+        cg = sed_cgroup()
+        root = self.tmp / "cg"
+        (root / cg.lstrip("/")).mkdir(parents=True, exist_ok=True)
+        for name, value in (("memory.max", "17179869184"), ("memory.swap.max", "0"),
+                            ("memory.peak", "123456")):
+            (root / cg.lstrip("/") / name).write_text(value + "\n")
+        (self.tmp / "meminfo").write_text(f"MemTotal: 16000000 kB\nSwapTotal: {swap_kb} kB\n")
+        env = {**os.environ, "RECORD_ADMISSION_MEMINFO": str(self.tmp / "meminfo"),
+               "RECORD_ADMISSION_CGROUP_ROOT": str(root)}
+        return subprocess.run(["bash", str(HERE / "record_admission.sh"), mode, str(out)],
+                              capture_output=True, text=True, env=env, check=False)
+
+    def test_refuses_swap_on(self):
+        r = self.run_it("start", 8388604, self.tmp / "a.json")
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("swap is on", r.stderr)
+
+    def test_refuses_an_end_without_a_start(self):
+        r = self.run_it("end", 0, self.tmp / "none.json")
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("no start record", r.stderr)
+
+    def test_records_limit_and_peak(self):
+        out = self.tmp / "a.json"
+        self.assertEqual(self.run_it("start", 0, out).returncode, 0)
+        self.assertEqual(self.run_it("end", 0, out).returncode, 0)
+        record = json.loads(out.read_text())
+        self.assertEqual((record["swap_total"], record["memory_max"], record["memory_swap_max"],
+                          record["memory_peak"], record["swap_total_end"]),
+                         (0, "17179869184", "0", "123456", 0))
+
+    def test_refuses_swap_back_on_at_the_end(self):
+        out = self.tmp / "a.json"
+        self.assertEqual(self.run_it("start", 0, out).returncode, 0)
+        r = self.run_it("end", 1024, out)
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("swap came back on", r.stderr)
+
+
+def sed_cgroup():
+    for line in Path("/proc/self/cgroup").read_text().splitlines():
+        if line.startswith("0::"):
+            return line[3:] or "/"
+    return "/"
+
+
 def push(n):
     return f"{0x5F + n:02x}" + "00" * n
 
