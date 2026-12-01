@@ -212,6 +212,20 @@ def precheck (d : DataA) (nargs : Nat) (θs : List WExpr) (Is X : List F) (μ : 
     throw s!"source sequent {i} has a concrete counterexample"
   pure (cs, ss)
 
+/-- A fact the kernel decided on the run's data holds of the data. -/
+theorem field_of_map {cfg : Config} {α : Type} {P : DataA → α} {v : α}
+    (h : (dataA cfg).toOption.map P = some v) {d : DataA} (hd : dataA cfg = .ok d) : P d = v := by
+  simp only [hd, Except.toOption, Option.map_some, Option.some.injEq] at h
+  exact h
+
+/-- Two projections the kernel found equal on the run's data are equal on it. -/
+theorem fields_of_map {cfg : Config} {α : Type} {P Q : DataA → α}
+    (h : (dataA cfg).toOption.map P = (dataA cfg).toOption.map Q) {d : DataA} (hd : dataA cfg = .ok d) :
+    P d = Q d := by
+  simp only [hd, Except.toOption, Option.map_some, Option.some.injEq] at h
+  exact h
+
+
 /-! ## The source side from the data -/
 
 /-- The body the data describes: the outer statements, then the loop's block. -/
@@ -343,6 +357,19 @@ theorem allSeqsOf_sound {cfg : Config} {Is : List F} {μs : WExpr} {θs : List W
   exact ⟨oblA_of_whileSeqsA hss fun s hs => hv s (List.mem_append_right _ hs),
     coupledValid_of_seqs fun s hs => hv s (List.mem_append_left _ hs)⟩
 
+/-- The emitted sequents exist only for data the route computed. -/
+theorem exists_data {cfg : Config} {Is : List F} {μs : WExpr} {θs : List WExpr} {X : List F}
+    {all : List Seq} (h : allSeqsOf cfg Is μs θs X = some all) :
+    ∃ d, dataA cfg = .ok d ∧ ∃ le li, cfg.cut.check .off cfg.stage0 cfg.sel cfg.nargs = some (le, li) := by
+  unfold allSeqsOf at h
+  cases hd : dataA cfg with
+  | error e => simp [hd, Except.toOption] at h
+  | ok d =>
+    refine ⟨d, rfl, ?_⟩
+    cases hc : cfg.cut.check .off cfg.stage0 cfg.sel cfg.nargs with
+    | none => simp [hd, hc, Except.toOption] at h
+    | some p => exact ⟨p.1, p.2, rfl⟩
+
 /-! ## Emission of the sequent module -/
 
 /-- **Emit** the module stating every coupled and source sequent, each with its `wordnormW` proof, and the
@@ -392,6 +419,18 @@ def emit (cfg : Config) (Is : List F) (μs : WExpr) (cfgText path : String) : IO
     "      CoupledValid d.E d.wd cfg.nargs (fun j => θs.getD j (.lit 0)) Is X cfg.cut.cases d.T le li :=\n" ++
     "  allSeqsOf_sound all_eq valid hd hc\n\n" ++
     "#print axioms obls\n\n" ++
+    "def bodyV : Option SolidCore.Solidity.Source.Stmt := (dataA cfg).toOption.map (·.fn.body)\n\n" ++
+    "kernel_rfl body_eq bodyV ((dataA cfg).toOption.map rebuild)\n\n" ++
+    "def factsV : Option Bool := (dataA cfg).toOption.map factsB\n\n" ++
+    "kernel_rfl facts_eq factsV (some true)\n\n" ++
+    "/-- **The source side**: on every valid call the source shows the data's tree at its loop's own exit. -/\n" ++
+    "theorem src : ∃ d, dataA cfg = .ok d ∧ ∃ c, cfg.contract? = .ok c ∧\n" ++
+    "    Verify.LoopSource.Multi.SrcShows (d.n + 3) c cfg.sel d.fn d.ws\n" ++
+    "      (fun ρ => (d.T.eval (Verify.LoopSource.Multi.srcVal d.E d.wd (fun _ => True) ρ)).obs) := by\n" ++
+    "  obtain ⟨d, hd, le, li, hc⟩ := exists_data all_eq\n" ++
+    "  exact ⟨d, hd, srcShows_of_data (by decide) hd (fields_of_map body_eq hd) (field_of_map facts_eq hd)\n" ++
+    "    (obls hd hc).1⟩\n\n" ++
+    "#print axioms src\n\n" ++
     s!"end {cfg.ns}.Abs\n"
   IO.FS.writeFile path text
   IO.println s!"\{\"format\":\"abstract emit 1\",\"path\":{qs path},\"coupled\":{cs.length},\"source\":{ss.length},\"X\":{X.length}}"
