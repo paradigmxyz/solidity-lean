@@ -1,11 +1,18 @@
 #!/usr/bin/env python3
 """The control harness for Verify/Gas/Path: each control is one textual change to a module (or
-none, for a positive control), compiled alone with "lake env lean" against the unmutated
+none, for a positive control), compiled alone with "lake env lean --json" against the unmutated
 dependencies, each compile bounded by a timeout.
 
-Severities. Only errors count: a message lean prints as "error" (with or without a code, such as
-"error(lean.unknownIdentifier)"). Warnings and info messages ("warning", "info", the #print axioms
-lines among them) are neither expected nor unexplained.
+Lean's output. With --json lean prints each message as one JSON object per line, with exactly the
+fields fileName, pos and endPos ({line, column}; endPos may be null), severity, data (the message
+text), caption, kind, isSilent and keepFullRange (Lean 4.35). Each line is parsed into a
+LeanMessage, strictly: a line that is not such an object (unparseable JSON, a missing or unknown
+field, a field of the wrong type, an unknown severity) makes the output malformed, and malformed
+output fails the control. Output on stderr fails it too. Diagnostics are matched on the parsed
+fields (fileName, pos, endPos, severity, data), never on the text layout.
+
+Severities. Only "error" counts. "warning" and "information" (the #print axioms lines among them)
+are neither expected nor unexplained.
 
 Every log is explained, error by error. A control names the diagnostics its log must show
 (expected) and the others it tolerates (allowed). Each names its file (the mutant's own file or the
@@ -42,11 +49,10 @@ import subprocess
 import sys
 
 OUTCOMES = ("accepted", "refused", "not-credited")
-SEVERITIES = ("error",)  # the severities that count; warning and info do not
+SEVERITIES = ("error",)  # the severities that count
+ALL_SEVERITIES = ("error", "warning", "information")
 WHERE = ("mutant", "sibling")
 TIMEOUT = 1800  # seconds per compile
-_HEAD = re.compile(r"^(?P<file>[^\s:][^:\n]*\.lean):(?P<line>\d+):(?P<col>\d+): "
-                   r"(?P<kind>error|warning|info)(?:\([^)\n]*\))?:", re.M)
 _DECL = re.compile(r"^\s*(?:@\[[^\]]*\]\s*)?(?:private\s+|protected\s+|noncomputable\s+)*"
                    r"(?:theorem|lemma|def|abbrev|instance|example|inductive|structure)\s+([^\s:(]+)")
 
@@ -135,20 +141,104 @@ class Control:
         return (Diagnostic("sibling", self.decl, self.diagnostic, "the refusal, in the sibling"),)
 
 
+class Malformed(Exception):
+    """A line of lean's output that is not a LeanMessage."""
+
+
+def _field(v, key, t, where):
+    if key not in v:
+        raise Malformed(f"{where}: missing field {key!r}")
+    x = v[key]
+    ok = type(x) is t if t in (int, bool) else isinstance(x, t)
+    if not ok:
+        raise Malformed(f"{where}: field {key!r} has type {type(x).__name__}, not {t.__name__}")
+    return x
+
+
 @dataclasses.dataclass(frozen=True)
-class ErrorBlock:
-    file: str
+class Position:
     line: int
+    column: int
+
+    @classmethod
+    def parse(cls, v, where):
+        if not isinstance(v, dict):
+            raise Malformed(f"{where}: expected an object")
+        extra = set(v) - {"line", "column"}
+        if extra:
+            raise Malformed(f"{where}: unknown field {sorted(extra)[0]!r}")
+        return cls(_field(v, "line", int, where), _field(v, "column", int, where))
+
+
+@dataclasses.dataclass(frozen=True)
+class LeanMessage:
+    """One message of lean --json (Lean 4.35's SerialMessage)."""
+
+    fileName: str
+    pos: Position
+    endPos: Position | None
+    severity: str
+    data: str
+    caption: str
     kind: str
-    message: str
+    isSilent: bool
+    keepFullRange: bool
+
+    FIELDS = ("caption", "data", "endPos", "fileName", "isSilent", "keepFullRange", "kind", "pos", "severity")
+
+    @classmethod
+    def parse(cls, line, where="lean output"):
+        import json as _json
+        try:
+            v = _json.loads(line)
+        except ValueError as e:
+            raise Malformed(f"{where}: not JSON ({e})") from None
+        if not isinstance(v, dict):
+            raise Malformed(f"{where}: not a JSON object")
+        extra = set(v) - set(cls.FIELDS)
+        if extra:
+            raise Malformed(f"{where}: unknown field {sorted(extra)[0]!r}")
+        sev = _field(v, "severity", str, where)
+        if sev not in ALL_SEVERITIES:
+            raise Malformed(f"{where}: unknown severity {sev!r}")
+        if "endPos" not in v:
+            raise Malformed(f"{where}: missing field 'endPos'")
+        return cls(fileName=_field(v, "fileName", str, where), pos=Position.parse(_field(v, "pos", dict, where), f"{where}.pos"),
+                   endPos=None if v["endPos"] is None else Position.parse(v["endPos"], f"{where}.endPos"),
+                   severity=sev, data=_field(v, "data", str, where), caption=_field(v, "caption", str, where),
+                   kind=_field(v, "kind", str, where), isSilent=_field(v, "isSilent", bool, where),
+                   keepFullRange=_field(v, "keepFullRange", bool, where))
 
 
 @dataclasses.dataclass(frozen=True)
 class Compile:
-    """One compile: its exit code (None when it timed out) and its log."""
+    """One compile: its exit code (None when it timed out), its stdout (lean --json, one message
+    per line) and its stderr."""
 
     exit: int | None
     log: str
+    stderr: str = ""
+
+
+@dataclasses.dataclass(frozen=True)
+class Parsed:
+    """A compile's output parsed: its messages and the lines that were not messages."""
+
+    messages: tuple[LeanMessage, ...]
+    malformed: tuple[str, ...]
+
+
+def parse_output(stdout):
+    """Each non-empty line of stdout as a LeanMessage; the others as malformed."""
+    msgs, bad = [], []
+    for i, line in enumerate(stdout.splitlines()):
+        if not line.strip():
+            continue
+        try:
+            msgs.append(LeanMessage.parse(line, f"line {i + 1}"))
+        except Malformed as e:
+            bad.append(f"{e}: {line[:200]}")
+    return Parsed(tuple(msgs), tuple(bad))
 
 
 @dataclasses.dataclass(frozen=True)
@@ -186,23 +276,18 @@ class Result:
     sibling_unexplained: list
     sibling_missing: list
     sibling_matched: list
+    malformed: list
+    stderr: str
     mutant: str | None
     first_error: str | None
     outcome: str
     passed: bool
 
 
-def error_blocks(log):
-    """Each message of a counting severity in a lean log: its file as lean printed it, its line,
-    its severity and its whole message (to the next message header)."""
-    heads = list(_HEAD.finditer(log))
-    out = []
-    for i, m in enumerate(heads):
-        if m.group("kind") not in SEVERITIES:
-            continue
-        end = heads[i + 1].start() if i + 1 < len(heads) else len(log)
-        out.append(ErrorBlock(m.group("file"), int(m.group("line")), m.group("kind"), log[m.start():end]))
-    return out
+def errors_of(stdout):
+    """The messages of a counting severity in lean's --json output (malformed lines skipped:
+    parse_output reports them)."""
+    return [m for m in parse_output(stdout).messages if m.severity in SEVERITIES]
 
 
 def decl_span(text, decl):
@@ -225,18 +310,20 @@ def resolved(file, cwd):
 def matches(d, b, files, texts, cwd):
     """Whether diagnostic d explains error b: the same file (by resolved path), inside d's
     declaration when it names one, and the message."""
-    if resolved(b.file, cwd) != files[d.where]:
+    if resolved(b.fileName, cwd) != files[d.where]:
         return False
     if d.decl is not None:
         span = decl_span(texts[d.where], d.decl)
-        if span is None or not span[0] <= b.line <= span[1]:
+        if span is None or not span[0] <= b.pos.line <= span[1]:
             return False
-    return re.search(d.message, b.message, re.S) is not None
+        if b.endPos is not None and not span[0] <= b.endPos.line <= span[1]:
+            return False
+    return re.search(d.message, b.data, re.S) is not None
 
 
 def explain(log, expected, allowed, files, texts, cwd):
     """Explained of one log against its expected and allowed diagnostics."""
-    errs = error_blocks(log)
+    errs = errors_of(log)
     unexplained, hit = [], set()
     for b in errs:
         ok = False
@@ -247,7 +334,7 @@ def explain(log, expected, allowed, files, texts, cwd):
         if not ok and any(matches(d, b, files, texts, cwd) for d in allowed):
             ok = True
         if not ok:
-            unexplained.append(f"{b.file}:{b.line}: {b.message[:300]}")
+            unexplained.append(f"{b.fileName}:{b.pos.line}:{b.pos.column}: {b.data[:300]}")
     missing = [f"{d.where} {d.decl}: {d.message}" for k, d in enumerate(expected) if k not in hit]
     matched = [f"{d.where} {d.decl}: {d.message}" for k, d in enumerate(expected) if k in hit]
     return Explained(len(errs), tuple(unexplained), tuple(missing), tuple(matched))
@@ -255,7 +342,7 @@ def explain(log, expected, allowed, files, texts, cwd):
 
 def credited_in(log, refusal, files, texts, cwd):
     """Whether the refusal is credited in LOG: an error matching it in the mutant's own file."""
-    return any(matches(refusal, b, files, texts, cwd) for b in error_blocks(log))
+    return any(matches(refusal, b, files, texts, cwd) for b in errors_of(log))
 
 
 def judge(control, text, compiled, mutant, cwd, sibling=None, sibling_text=None, sibling_path=None):
@@ -269,11 +356,17 @@ def judge(control, text, compiled, mutant, cwd, sibling=None, sibling_text=None,
     credited = credited_in(compiled.log, control.refusal, files, texts, cwd) if control.decl else False
     if control.expect == "not-credited" and sibling is not None:
         credited = credited or credited_in(sibling.log, control.refusal, files, texts, cwd)
+    own_out = parse_output(compiled.log)
+    sib_out = parse_output(sibling.log) if sibling is not None else None
     sib = None
     if control.sibling is not None and sibling is not None:
         sib = explain(sibling.log, control.sibling_expected(), control.sibling_allowed, files, texts, cwd)
     if compiled.exit is None:
         outcome = "timeout"
+    elif own_out.malformed or compiled.stderr.strip():
+        outcome = "malformed-output"
+    elif sib_out is not None and (sib_out.malformed or sibling.stderr.strip()):
+        outcome = "malformed-output"
     elif compiled.exit != control.expected_exit:
         outcome = f"exit-{compiled.exit}"
     elif control.sibling is not None and (sibling is None or sibling.exit != control.sibling_exit
@@ -285,7 +378,7 @@ def judge(control, text, compiled, mutant, cwd, sibling=None, sibling_text=None,
         outcome = "unexplained"
     else:
         outcome = control.expect
-    errs = error_blocks(compiled.log)
+    errs = errors_of(compiled.log)
     return Result(name=control.name, file=control.file, expect=control.expect, why=control.why,
                   decl=control.decl, diagnostic=control.diagnostic, reason=control.reason,
                   expected_exit=control.expected_exit, exit=compiled.exit, errors=own.errors,
@@ -295,7 +388,9 @@ def judge(control, text, compiled, mutant, cwd, sibling=None, sibling_text=None,
                   sibling_unexplained=list(sib.unexplained) if sib else [],
                   sibling_missing=list(sib.missing) if sib else [],
                   sibling_matched=list(sib.matched) if sib else [],
-                  mutant=str(files["mutant"]), first_error=errs[0].message[:400] if errs else None,
+                  malformed=list(own_out.malformed) + list(sib_out.malformed if sib_out else ()),
+                  stderr=(compiled.stderr + (sibling.stderr if sibling else ""))[:400],
+                  mutant=str(files["mutant"]), first_error=errs[0].data[:400] if errs else None,
                   outcome=outcome, passed=outcome == control.expect)
 
 
@@ -304,22 +399,23 @@ def compile_one(lean, path, cwd, timeout):
     try:
         p = subprocess.run([*lean, str(path.resolve())], cwd=cwd, capture_output=True, text=True,
                            timeout=timeout)
-        return Compile(p.returncode, p.stdout + p.stderr)
+        return Compile(p.returncode, p.stdout, p.stderr)
     except subprocess.TimeoutExpired as e:
         part = (e.stdout or b"") + (e.stderr or b"")
         part = part.decode(errors="replace") if isinstance(part, bytes) else part
-        return Compile(None, part + f"\n[harness: no exit within {timeout} s]\n")
+        return Compile(None, part, f"[harness: no exit within {timeout} s]\n")
 
 
 def not_run(c, why):
     return Result(name=c.name, file=c.file, expect=c.expect, why=c.why, decl=c.decl,
                   diagnostic=c.diagnostic, reason=c.reason, expected_exit=c.expected_exit, exit=None,
                   errors=0, credited=False, unexplained=[], missing=[], matched=[], sibling_exit=None,
-                  sibling_unexplained=[], sibling_missing=[], sibling_matched=[], mutant=None,
+                  sibling_unexplained=[], sibling_missing=[], sibling_matched=[], malformed=[], stderr="",
+                  mutant=None,
                   first_error=why, outcome="not-run", passed=False)
 
 
-def run(controls, root, out, lean=("lake", "env", "lean"), timeout=TIMEOUT):
+def run(controls, root, out, lean=("lake", "env", "lean", "--json"), timeout=TIMEOUT):
     """Run CONTROLS in ROOT, writing each mutant, its log and summary.json to OUT. Returns the exit
     status: 1 for an empty set or any control without its expected outcome."""
     out = pathlib.Path(out)
@@ -352,14 +448,16 @@ def run(controls, root, out, lean=("lake", "env", "lean"), timeout=TIMEOUT):
             sib_text = base.replace(*c.sibling)
             sib_path.write_text(sib_text)
             sib = compile_one(lean, sib_path, root, timeout)
-            (out / f"{c.name}.sibling.log").write_text(sib.log)
+            (out / f"{c.name}.sibling.jsonl").write_text(sib.log)
+            (out / f"{c.name}.sibling.stderr").write_text(sib.stderr)
         src = out / f"{c.name}.lean"
         src.write_text(text)
         own = compile_one(lean, src, root, timeout)
-        (out / f"{c.name}.log").write_text(own.log)
+        (out / f"{c.name}.jsonl").write_text(own.log)
+        (out / f"{c.name}.stderr").write_text(own.stderr)
         r = judge(c, text, own, src, root, sib, sib_text, sib_path)
         results.append(r)
-        extra = (r.unexplained + r.sibling_unexplained + r.missing + r.sibling_missing)
+        extra = (r.malformed + r.unexplained + r.sibling_unexplained + r.missing + r.sibling_missing)
         shown = extra[0] if extra and not r.passed else (r.matched[0] if r.matched else "")
         print(c.name, r.outcome, "PASS" if r.passed else "FAIL", shown.splitlines()[0][:160] if shown else "")
     passed = sum(r.passed for r in results)

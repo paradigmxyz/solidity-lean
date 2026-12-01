@@ -1,5 +1,5 @@
-"""Tests of the control harness (harness.py), with no Lean: lean's logs are given, or a fake lean
-prints them.
+"""Tests of the control harness (harness.py), with no Lean: lean's --json output is given, one
+message per line as Lean 4.35 prints it, or a fake lean prints it.
 
   python3 Verify/Gas/Path/Controls/test_harness.py
 """
@@ -33,8 +33,16 @@ MUTANT = "/work/out/M.lean"
 SIB = "/work/out/m.sibling.lean"
 
 
-def log(line, msg, file=MUTANT, kind="error"):
-    return f"{file}:{line}:4: {kind}: {msg}\n'later' depends on axioms: []\n"
+def log(line, msg, file=MUTANT, kind="error", end=None):
+    """One message of lean --json, then the information message #print axioms gives."""
+    sev = {"warning": "warning", "info": "information"}.get(kind, "error")
+    code = kind[len("error("):-1] + "._namedError" if kind.startswith("error(") else "[anonymous]"
+    m = {"caption": "", "data": msg, "endPos": {"column": 9, "line": end or line}, "fileName": file,
+         "isSilent": False, "keepFullRange": False, "kind": code, "pos": {"column": 4, "line": line},
+         "severity": sev}
+    info = dict(m, data="'later' depends on axioms: []", severity="information", kind="[anonymous]",
+                pos={"column": 0, "line": 7}, endPos={"column": 6, "line": 7})
+    return json.dumps(m) + "\n" + json.dumps(info) + "\n"
 
 
 def judge(control, exit_code, text_log, sibling=None):
@@ -172,21 +180,34 @@ class Sibling(unittest.TestCase):
         self.assertEqual(judge(self.SIBM, 1, self.OWN, None).outcome, "sibling-unexplained")
 
 
-FAKE = """import sys, time
-f = sys.argv[1]
+FAKE = """import json, sys, time
+f = sys.argv[-1]
 mode = open(sys.argv[0] + '.mode').read().strip()
+def say(line, data, sev='error'):
+    print(json.dumps({'caption': '', 'data': data, 'endPos': {'column': 9, 'line': line}, 'fileName': f,
+                      'isSilent': False, 'keepFullRange': False, 'kind': '[anonymous]',
+                      'pos': {'column': 4, 'line': line}, 'severity': sev}))
 if mode == 'sleep':
     time.sleep(30)
+say(7, 'unused variable', 'warning')
 if f.endswith('.sibling.lean'):
-    print(f + ':5:4: error: Tactic `decide` proved that the proposition\\n  2 ^ 256 ≤ 22177\\nis false')
+    say(5, 'Tactic `decide` proved that the proposition\\n  2 ^ 256 ≤ 22177\\nis false')
 elif mode == 'wrong':
-    print(f + ':5:4: error: Unknown identifier `noSuchGas`')
+    say(5, 'Unknown identifier `noSuchGas`')
+elif mode == 'text':
+    print(f + ':5:4: error: ' + REASON)
+elif mode == 'garbled':
+    say(5, REASON)
+    print('{"caption": "", "data": "truncated')
+elif mode == 'stderr':
+    say(5, REASON)
+    print('uncaught exception', file=sys.stderr)
 else:
-    print(f + ':5:4: error: ' + %r)
+    say(5, REASON)
     if mode == 'extra':
-        print(f + ':7:4: error: Application type mismatch')
+        say(7, 'Application type mismatch')
 sys.exit(1)
-""" % SYNTAX
+""".replace("REASON", repr(SYNTAX))
 
 
 class Run(unittest.TestCase):
@@ -205,7 +226,7 @@ class Run(unittest.TestCase):
 
     def go(self, mode, controls, timeout=20):
         pathlib.Path(str(self.fake) + ".mode").write_text(mode)
-        rc = h.run(controls, self.d, self.d / "out", lean=("python3", str(self.fake)), timeout=timeout)
+        rc = h.run(controls, self.d, self.d / "out", lean=("python3", str(self.fake), "--json"), timeout=timeout)
         return rc, json.loads((self.d / "out" / "summary.json").read_text())["results"]
 
     def test_a_meta_control_with_its_reason_passes(self):
@@ -223,6 +244,20 @@ class Run(unittest.TestCase):
         rc, rs = self.go("sleep", [self.meta], timeout=1)
         self.assertEqual((rc, rs[0]["outcome"], rs[0]["exit"]), (1, "timeout", None))
 
+    def test_a_malformed_json_line_fails_the_run(self):
+        rc, rs = self.go("garbled", [self.meta])
+        self.assertEqual((rc, rs[0]["outcome"], rs[0]["passed"]), (1, "malformed-output", False))
+        self.assertIn("not JSON", rs[0]["malformed"][0])
+
+    def test_lean_text_output_fails_the_run(self):
+        # The text layout is no fallback: a line that is no JSON message fails the control.
+        rc, rs = self.go("text", [self.meta])
+        self.assertEqual((rc, rs[0]["outcome"]), (1, "malformed-output"))
+
+    def test_output_on_stderr_fails_the_run(self):
+        rc, rs = self.go("stderr", [self.meta])
+        self.assertEqual((rc, rs[0]["outcome"]), (1, "malformed-output"))
+
     def test_a_sibling_run(self):
         sib = h.Control("s", "M.lean", "theorem a_theorem", "theorem a_theorem ", "not-credited", "t",
                         "claim_nonvacuous", DIAG, sibling=("⟨22177", "⟨22177 "),
@@ -236,6 +271,49 @@ class Run(unittest.TestCase):
     def test_a_missing_site_fails(self):
         c = h.Control("c", "M.lean", "absent text", "y", "refused", "t", "claim_nonvacuous", DIAG)
         self.assertEqual(self.go("syntax", [c])[1][0]["outcome"], "not-run")
+
+
+class Messages(unittest.TestCase):
+    OK = json.loads(log(5, "m").splitlines()[0])
+
+    def parse(self, v):
+        return h.LeanMessage.parse(json.dumps(v))
+
+    def test_a_message_parses(self):
+        m = self.parse(self.OK)
+        self.assertEqual((m.fileName, m.pos.line, m.endPos.line, m.severity, m.data), (MUTANT, 5, 5, "error", "m"))
+        self.assertIsNone(self.parse(dict(self.OK, endPos=None)).endPos)
+
+    def test_unknown_missing_and_mistyped_fields_are_refused(self):
+        bad = [dict(self.OK, extra=1), {k: v for k, v in self.OK.items() if k != "kind"},
+               {k: v for k, v in self.OK.items() if k != "endPos"},
+               dict(self.OK, pos={"line": "5", "column": 4}), dict(self.OK, pos={"line": 5}),
+               dict(self.OK, pos={"line": 5, "column": 4, "offset": 0}), dict(self.OK, severity="fatal"),
+               dict(self.OK, isSilent=0), dict(self.OK, data=None)]
+        for v in bad:
+            with self.assertRaises(h.Malformed, msg=v):
+                self.parse(v)
+        for line in ["not json", "[]", '{"caption": ""']:
+            with self.assertRaises(h.Malformed):
+                h.LeanMessage.parse(line)
+
+    def test_a_malformed_line_fails_the_control(self):
+        r = judge(CONTROL, 1, log(5, FALSE) + "garbage\n")
+        self.assertEqual((r.outcome, r.passed), ("malformed-output", False))
+        r = judge(META, 1, log(5, SYNTAX) + '{"severity": "error"}\n')
+        self.assertEqual((r.outcome, r.passed), ("malformed-output", False))
+
+    def test_a_malformed_sibling_line_fails_the_control(self):
+        sib = h.Compile(1, log(5, FALSE, SIB) + "garbage\n")
+        self.assertEqual(judge(Sibling.SIBM, 1, Sibling.OWN, sib).outcome, "malformed-output")
+
+    def test_stderr_fails_the_control(self):
+        r = h.judge(CONTROL, TEXT, h.Compile(1, log(5, FALSE), "PANIC\n"), MUTANT, CWD)
+        self.assertEqual(r.outcome, "malformed-output")
+
+    def test_the_range_must_lie_in_the_declaration(self):
+        # A message starting in the declaration but ending past it is not in it.
+        self.assertEqual(judge(CONTROL, 1, log(5, FALSE, end=7)).outcome, "unexplained")
 
 
 class WellFormed(unittest.TestCase):
