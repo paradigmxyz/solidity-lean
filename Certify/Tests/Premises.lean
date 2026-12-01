@@ -389,4 +389,25 @@ theorem inst : FootSeparated 0 := (by decide : 0 < 3)
 end pb2
 #eval expect ``pb2.S false "proved by Certify.Tests.Premises.pb2.inst"
 
+-- Inside a hypothesis, an existential's proof binder type is opened too: a witness with x = 0
+-- satisfies ∃ (_ : x > 5 → Sep x), True without Sep, so it is refused.
+namespace hb1
+def S : Prop := ∀ x : Nat, (∃ (_ : x > 5 → FootSeparated x), True) → True
+theorem inst : ∃ x : Nat, ∃ (_ : x > 5 → FootSeparated x), True := ⟨0, fun h => absurd h (by decide), trivial⟩
+end hb1
+#eval expect ``hb1.S true "the statement's instance does not cover it"
+-- Its twin: a proof binder type that opens.
+namespace hb2
+def S : Prop := ∀ x : Nat, (∃ (_ : x < 2 ∧ FootSeparated x), True) → True
+theorem inst : ∃ x : Nat, (x < 2 ∧ FootSeparated x) ∧ ∃ (_ : x < 2 ∧ FootSeparated x), True :=
+  ⟨0, ⟨by decide, (by decide : 0 < 3)⟩, ⟨by decide, (by decide : 0 < 3)⟩, trivial⟩
+end hb2
+#eval expect ``hb2.S false "proved by Certify.Tests.Premises.hb2.inst"
+-- A shape that is one branch of a disjunction is not asserted: its inhabited field covers nothing.
+namespace so1
+def S : Prop := SolidCore.Refinement.Shapes.Compiled 0 0 0 (fun x => x < 2 ∧ FootSeparated x) ∨ True
+theorem inst : True := trivial
+end so1
+#eval expect ``so1.S true "the statement's instance does not cover it"
+
 end Certify.Tests.Premises

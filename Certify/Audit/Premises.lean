@@ -183,6 +183,8 @@ structure Pos where
   /-- The valid calls of the innermost certified shape the walk is inside, which carries its own
   `inhabited` field. -/
   shapeValid? : Option Expr := none
+  /-- Inside a certified shape (an atom of the instance), asserted or not. -/
+  inShape : Bool := false
   path : List String := []
   fuel : Nat := 400
   /-- The statement entails what is walked: false below a disjunct (a constructor of an inductive
@@ -558,8 +560,15 @@ partial def satHyp (t : Expr) (fuel : Nat) : AuditM Expr := do
     let ty := t.getArg! 0
     let p := t.getArg! 1
     let n := match p.consumeMData with | .lam n .. => n | _ => `x
-    return ← withLocalDecl n .default ty fun x => do
+    -- A proof binder's type is a conjunct, opened like any other; a data binder's type is an atom.
+    let tyOpened? ← if ← isProp ty then
+        if ← mentionsE ty then pure (some (← satHyp ty (fuel - 1))) else pure none
+      else do
+        opaqueAtom "the type of an existential binder inside a hypothesis" #[ty]
+        pure none
+    let ex ← withLocalDecl n .default ty fun x => do
       mkExistsFVar x (← satHyp (mkApp p x).headBeta (fuel - 1))
+    return match tyOpened? with | some a => mkAnd' a ex | none => ex
   match t.getAppFn with
   | .const c _ =>
     if (← kindOf c).isSome then
@@ -690,7 +699,7 @@ def record (full? : Option Expr) (p : Pos) (c : Name) (k : Kind) : AuditM Unit :
       -- meets and refuses to build across an atom that reaches a premise.
       -- Inside a shape's valid calls the instance holds nothing (the shape is an atom of it): only
       -- the shape's inhabited field can cover the premise there.
-      if f.covered?.isNone && full?.isSome && p.shapeValid?.isNone then
+      if f.covered?.isNone && full?.isSome && !p.inShape then
         f := { f with covered? := some "the statement's instance, which holds every hypothesis it reaches" }
   push f
 
@@ -761,7 +770,12 @@ partial def walkInductive (full? : Option Expr) (p : Pos) (e : Expr) (iv : Induc
   let p := if iv.ctors.length == 1 then p else { p with entailed := false }
   -- A certified shape's valid calls: its `inhabited` field proves them satisfiable.
   let p := match shapeValidArg.lookup iv.name with
-    | some i => if h : i < args.size then { p with shapeValid? := some args[i] } else p
+    -- Only where the statement asserts the shape (not one branch of a disjunction) does its
+    -- inhabited field hold, so only there can it cover a premise.
+    | some i => if h : i < args.size then
+        (if p.entailed then { p with shapeValid? := some args[i], inShape := true }
+         else { p with shapeValid? := none, inShape := true })
+        else { p with inShape := true }
     | none => p
   for k in iv.ctors do
     let some (.ctorInfo cv) := (← getEnv).find? k | continue
