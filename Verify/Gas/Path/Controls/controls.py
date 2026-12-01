@@ -133,7 +133,8 @@ CONTROLS = [
             "required (slot0 σ) v ≤ gas ∧ gas < 2 ^ 64 ∧ gas = 22177",
             "required (slot0 σ) v ≤ gas ∧ ∧ gas < 2 ^ 64 ∧ gas = 22177",
             "not-credited", "a syntax error in runWith_high_nonvacuous is no refusal of its claim",
-            "runWith_high_nonvacuous", DECIDE_FALSE + r"2 \^ 256 ≤ 22177\s+is false"),
+            "runWith_high_nonvacuous", DECIDE_FALSE + r"2 \^ 256 ≤ 22177\s+is false",
+            reason=r"unexpected token '∧'; expected term", reason_decl="runWith_high_nonvacuous"),
     Control("meta-imported-sibling-error", NONVAC,
             "import Verify.Gas.Path.W4Value\n",
             "import Verify.Gas.Path.W4Value\nimport Verify.Gas.Path.Controls.MetaSibling\n",
@@ -142,12 +143,15 @@ CONTROLS = [
             "refusal (same lines, same message) under the sibling's path: no refusal of the mutant's claim",
             "runWith_high_nonvacuous", DECIDE_FALSE + r"2 \^ 256 ≤ 22177\s+is false",
             sibling=("required (slot0 σ) v ≤ gas ∧ gas < 2 ^ 64 ∧ gas = 22177",
-                     "2 ^ 256 ≤ gas ∧ gas < 2 ^ 64 ∧ gas = 22177")),
+                     "2 ^ 256 ≤ gas ∧ gas < 2 ^ 64 ∧ gas = 22177"),
+            reason=r"object file '[^']*/Verify/Gas/Path/Controls/MetaSibling\.olean' of module "
+                   r"Verify\.Gas\.Path\.Controls\.MetaSibling does not exist"),
     Control("meta-unknown-identifier", NONVAC,
             "⟨BitVec.ofNat 256 1, [], 22177, by decide +kernel, by decide, rfl, by decide +kernel⟩",
             "⟨BitVec.ofNat 256 1, [], noSuchGas, by decide +kernel, by decide, rfl, by decide +kernel⟩",
             "not-credited", "an unknown identifier in runWith_high_nonvacuous's witness is no refusal of its claim",
-            "runWith_high_nonvacuous", DECIDE_FALSE + r"2 \^ 256 ≤ 22177\s+is false"),
+            "runWith_high_nonvacuous", DECIDE_FALSE + r"2 \^ 256 ≤ 22177\s+is false",
+            reason=r"Unknown identifier .noSuchGas.", reason_decl="runWith_high_nonvacuous"),
 ]
 
 if __name__ == "__main__":
