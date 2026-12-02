@@ -105,13 +105,15 @@ def natLit? (e : Expr) : Option Nat :=
       | _, _, _ => none
     else none
 
-/-- The numbers of a `List Nat` literal: a chain of `List.cons` ending in `List.nil`, with the
-local definitions a long literal elaborates to (`have y := [..]; a :: .. :: y`) substituted. -/
+/-- The numbers of a `List Nat` literal: a chain of `List.cons` ending in `List.nil`, each of
+`Nat`, with the local definitions a long literal elaborates to (`have y := [..]; a :: .. :: y`)
+substituted. -/
 partial def natList? (e : Expr) : Option (List Nat) :=
   let e := e.consumeMData
+  let ofNat (e : Expr) : Bool := (e.getArg! 0).consumeMData.isConstOf ``Nat
   if let .letE _ _ v b _ := e then natList? (b.instantiate1 v)
-  else if e.isAppOfArity ``List.nil 1 then some []
-  else if e.isAppOfArity ``List.cons 3 then do
+  else if e.isAppOfArity ``List.nil 1 && ofNat e then some []
+  else if e.isAppOfArity ``List.cons 3 && ofNat e then do
     let h ← natLit? (e.getArg! 1)
     let t ← natList? (e.getArg! 2)
     pure (h :: t)

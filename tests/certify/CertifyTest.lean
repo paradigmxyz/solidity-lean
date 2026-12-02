@@ -1018,7 +1018,7 @@ def invariantTests (c : Ctx) : T Unit := do
   -- declared outside the library's module.
   let invPkg (name bytes : String) (other : Option String := none) (prog := "2") (init := "initcode")
       (ws := "[]") (canonical := true) (deploy : Option String := none) (rebuilt := false)
-      (modLife : Option String := none) : IO FilePath :=
+      (modLife : Option String := none) (initLit := "[1, 2]") : IO FilePath :=
     fixture c name ((deploy.map (fun src => [("SolidCore.Refinement.Deploy", src)])).getD [] ++
       [("Verify.ShapeCleanHigh", cleanMod ++ (if rebuilt then "theorem rebuilt : True := trivial\n" else "")), ("Verify.ShapeGeneric", genericMod),
         ("Verify.Generic.Expected", expectedMod)] ++
@@ -1031,7 +1031,7 @@ def invariantTests (c : Ctx) : T Unit := do
       ("n.Helper", "import ShapesStub\n" ++ helperClean),
       ("n.Statement", "import ShapesStub\nnamespace Certified.n.Final\ndef runtimeBytes : List Nat := " ++ bytes ++ "\n" ++
         "def code : ByteArray := ⟨(runtimeBytes.map UInt8.ofNat).toArray⟩\n" ++
-        "def initBytes : List Nat := [1, 2]\n" ++
+        s!"def initBytes : List Nat := {initLit}\n" ++
         "def initcode : ByteArray := ⟨(initBytes.map UInt8.ofNat).toArray⟩\n" ++
         "def otherOf (_ : ByteArray) : ByteArray := ⟨#[96, 128, 97]⟩\n" ++
         "def plain : (Nat → Nat) → Prop := SolidCore.Refinement.Shapes.genericValid 0 (fun _ => 0)\n" ++
@@ -1197,6 +1197,14 @@ def invariantTests (c : Ctx) : T Unit := do
   let r ← run tcDir "608060" (pins := some tcPins)
   refused "the toolchain's Init shadowed by links and Init.Core's own .olean.private" r
   check "it is named" (contains (why r) "imports Init" && contains (why r) "which is not a module of the pinned library") (why r)
+  -- The byte literals check-final reads are the values Lean has: a byte under an OfNat instance other
+  -- than instOfNatNat shows one number and is another, so it is no literal.
+  let r ← run (← invPkg "cf-inv-ofnat" "[96, 128, @OfNat.ofNat Nat 96 ⟨97⟩]") "608060"
+  refused "runtime bytes with a byte whose OfNat instance is not instOfNatNat" r
+  check "it is named" (contains (why r) "runtimeBytes is not a list literal") (why r)
+  let r ← run (← invPkg "cf-inv-ofnat-init" "[96, 128, 96]" (initLit := "[1, @OfNat.ofNat Nat 2 ⟨3⟩]")) "608060"
+  refused "creation bytes with a byte whose OfNat instance is not instOfNatNat" r
+  check "it is named" (contains (why r) "initBytes is not a list literal") (why r)
 
 /-! ## A storage invariant over the real pinned library
 
