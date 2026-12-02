@@ -568,6 +568,15 @@ def iv19.S : Prop := ∀ y : Nat → Nat,
 def Vor : (Nat → Nat) → Prop := fun st => cleanValid (genericValid 0 (fun _ => 0)) [(0, 160)] st ∨ st 2 = 0
 def iv20.S : Prop := TranslationAt 1 2 0 0 Vor 0 ∧ StorageInvariant 1 2 Vor (CleanHigh [(0, 160)]) (fun _ => 0) ∧ LC
 #eval expect ``iv20.S true "not proved invariant"
+-- cleanValid as the consequent of an implication inside the valid calls: the hypothesis asserts
+-- neither side, so storage need not be clean: refused.
+def Vimp : (Nat → Nat) → Prop := fun st => False → cleanValid (genericValid 0 (fun _ => 0)) [(0, 160)] st
+def iv21.S : Prop := TranslationAt 1 2 0 0 Vimp 0 ∧ StorageInvariant 1 2 Vimp (CleanHigh [(0, 160)]) (fun _ => 0) ∧ LC
+#eval expect ``iv21.S true "not proved invariant"
+-- cleanValid under a binder inside the valid calls, over an empty type: not asserted, refused.
+def Vall : (Nat → Nat) → Prop := fun st => ∀ _ : Empty, cleanValid (genericValid 0 (fun _ => 0)) [(0, 160)] st
+def iv22.S : Prop := TranslationAt 1 2 0 0 Vall 0 ∧ StorageInvariant 1 2 Vall (CleanHigh [(0, 160)]) (fun _ => 0) ∧ LC
+#eval expect ``iv22.S true "not proved invariant"
 end
 
 end Certify.Tests.Premises

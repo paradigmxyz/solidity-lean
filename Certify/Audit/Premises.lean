@@ -249,6 +249,9 @@ structure Pos where
   callBinder? : Option Expr := none
   /-- The call binder in force where the hypothesis the walk is inside was introduced. -/
   hypCall? : Option Expr := none
+  /-- Inside the hypothesis the walk is in, reached through its conjuncts only: under no implication
+  or binder of the hypothesis itself, whose consequent the hypothesis does not assert. -/
+  required : Bool := true
 
 /-- What the walk collects: the findings, and the statement's closed claims (the propositions
 it asserts outright, outside every binder and hypothesis), which are witnesses too. -/
@@ -856,14 +859,15 @@ def record (full? : Option Expr) (p : Pos) (c : Name) (k : Kind) (e : Expr) : Au
 is in is, as a term, the valid calls (of the innermost asserted certified shape, or of the
 StorageInvariant claim the walk is inside) applied to `call`, and `call` is the very binder of that
 shape or claim the hypothesis is introduced under (its call binder), reached from the hypothesis
-through required conjuncts only (no disjunct or other branch). Nothing is inferred: no
+through required conjuncts only (no disjunct or other branch, and no implication or binder inside the
+hypothesis, as in `False → cleanValid …`). Nothing is inferred: no
 metavariable fills in the call. -/
 def recordClean (p : Pos) (e : Expr) : AuditM Unit := do
   let lone := e.getArg! 1
   let call := e.getArg! 2
   let ofValid (v : Expr) : Bool := Id.run do
     let some h := p.root? | return false
-    unless call.isFVar && p.hypCall? == some call && p.entailed do return false
+    unless call.isFVar && p.hypCall? == some call && p.entailed && p.required do return false
     let h := h.consumeMData
     return h == mkApp v call || h.headBeta == (mkApp v call).headBeta
   let inClaim := match p.invClaim? with
@@ -912,17 +916,22 @@ partial def walk (full? : Option Expr) (p : Pos) (e : Expr) : AuditM Unit := do
       -- An implication (or a binder over proofs): `t` is a hypothesis.
       let root? := p.root? <|> (if p.pol then some t else none)
       let hypCall? := if p.root?.isNone then p.callBinder? else p.hypCall?
-      walk full? { p with pol := !p.pol, root?, hypCall?, path := s!"hypothesis {n}" :: p.path } t
+      -- A hypothesis the statement introduces starts required; an implication inside one asserts
+      -- neither side, so nothing below it is.
+      let required := p.root?.isNone
+      walk full? { p with pol := !p.pol, root?, hypCall?, required, path := s!"hypothesis {n}" :: p.path } t
       withLocalDecl n bi t fun h => do
         let locals := if p.root?.isNone && p.pol then p.locals.push h else p.locals
         let binders := if p.root?.isNone && p.pol then p.binders.push h else p.binders
-        walk full? { p with locals, binders, bound := true } (b.instantiate1 h)
+        walk full? { p with locals, binders, bound := true, required := p.required && p.root?.isNone } (b.instantiate1 h)
     else
       if ← dataMentions t then unknown { p with path := s!"type of {n}" :: p.path } t
       withLocalDecl n bi t fun x => do
         let locals := if p.root?.isNone then p.locals.push x else p.locals
         let binders := if p.root?.isNone then p.binders.push x else p.binders
-        walk full? { p with locals, binders, bound := true, callBinder? := some x, path := s!"∀ {n}" :: p.path } (b.instantiate1 x)
+        let required := p.required && p.root?.isNone
+        walk full? { p with locals, binders, bound := true, callBinder? := some x, required, path := s!"∀ {n}" :: p.path }
+          (b.instantiate1 x)
   | .letE n _ v b _ => walk full? { p with path := s!"let {n}" :: p.path } (b.instantiate1 v)
   | _ =>
     match e.getAppFn with
