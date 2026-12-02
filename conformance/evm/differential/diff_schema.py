@@ -252,6 +252,8 @@ class StepRecord:
     # memory.max, memory.swap.max of the step's own cgroup, in bytes as read; SwapTotal and
     # MemTotal in kB as read.
     memory_max: str
+    # memory.high, where the kernel starts reclaiming page cache; finite and below memory_max.
+    memory_high: str
     memory_swap_max: str
     swap_total_kb: str
     mem_total_kb: str

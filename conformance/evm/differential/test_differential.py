@@ -574,13 +574,14 @@ class Memory(unittest.TestCase):
     MEMINFO = "MemTotal:       16000000 kB\nSwapTotal:             0 kB\n"
 
     def tree(self, tmp: Path, *, cap="6442450944", swap_max="0", meminfo=None,
-             events="oom 0\noom_kill 0\n", peak="1000", drop=()):
+             events="oom 0\noom_kill 0\n", peak="1000", drop=(), high="5368709120"):
         cg = tmp / "cg/steps/x.scope"
         cg.mkdir(parents=True)
         (tmp / "proc/self").mkdir(parents=True)
         (tmp / "proc/self/cgroup").write_text("0::/steps/x.scope\n")
         (tmp / "proc/meminfo").write_text(self.MEMINFO if meminfo is None else meminfo)
-        for name, value in (("memory.max", cap), ("memory.swap.max", swap_max),
+        for name, value in (("memory.max", cap), ("memory.high", high),
+                            ("memory.swap.max", swap_max),
                             ("memory.events", events), ("memory.peak", peak)):
             if name not in drop:
                 (cg / name).write_text(value + "\n")
@@ -615,6 +616,15 @@ class Memory(unittest.TestCase):
 
     def test_an_unbounded_cap_is_refused(self):
         self.refused("not a finite cap", cap="max")
+
+    def test_an_unbounded_or_unreadable_high_is_refused(self):
+        self.refused("memory.high is 'max'", high="max")
+        self.refused("memory.high is 'unreadable'", drop=("memory.high",))
+
+    def test_a_high_not_below_the_cap_is_refused(self):
+        self.refused("not a finite value below memory.max", high="6442450944")
+        self.refused("not a finite value below memory.max", high="7000000000")
+        self.refused("not a finite value below memory.max", high="0")
 
     def test_an_unreadable_cap_is_refused(self):
         self.refused("not a finite cap", drop=("memory.max",))
@@ -668,6 +678,7 @@ class Memory(unittest.TestCase):
 
     def good(self, **kw) -> StepRecord:
         base = {"step": "s", "command": ["true"], "cgroup": "/x", "memory_max": "6442450944",
+                "memory_high": "5368709120",
                 "memory_swap_max": "0", "swap_total_kb": "0", "mem_total_kb": "8000000",
                 "started": True, "exit_code": 0, "memory_peak": "1000", "oom": "0",
                 "oom_kill": "0", "problems": [], "began": "t", "ended": "t"}
@@ -694,9 +705,17 @@ class Memory(unittest.TestCase):
         self.assertEqual(sorted(caps), ["BUILD_MEMORY_CAP", "MEMORY_CAP"])
         for name, gib in caps.items():
             self.assertLess(int(gib) * 2**30, 8122092 * 1024, name)
-        self.assertIn('scoped.sh build-ethlib "$BUILD_MEMORY_CAP"', text)
+        self.assertIn('scoped.sh build-ethlib "$BUILD_MEMORY_CAP" "$BUILD_MEMORY_HIGH"', text)
         used = set(re.findall(r'scoped\.sh \S+ "\$([A-Z_]+)"', text))
         self.assertTrue(used and used <= set(caps), used)
+        # Each step's MemoryHigh is set 1G under its cap, so its peak keeps headroom.
+        highs = dict(re.findall(r"^ +([A-Z_]*MEMORY_HIGH): (\d+)G$", text, re.MULTILINE))
+        self.assertEqual(highs, {"MEMORY_HIGH": str(int(caps["MEMORY_CAP"]) - 1),
+                                 "BUILD_MEMORY_HIGH": str(int(caps["BUILD_MEMORY_CAP"]) - 1)})
+        pairs = re.findall(r'scoped\.sh \S+ "\$([A-Z_]+)" "\$([A-Z_]+)"', text)
+        self.assertEqual(len(pairs), 5)
+        for cap, high in pairs:
+            self.assertEqual(high, cap.replace("CAP", "HIGH"))
 
     def test_the_gate_refuses_a_peak_above_the_cap(self):
         self.assertTrue(any("above its cap" in p
@@ -705,6 +724,8 @@ class Memory(unittest.TestCase):
     def test_the_gate_refuses_unbounded_or_oversized_caps_and_swap(self):
         for kw, message in (({"memory_max": "max"}, "not finite"),
                             ({"memory_max": "9000000000"}, "above MemTotal"),
+                            ({"memory_high": "max"}, "memory.high"),
+                            ({"memory_high": "6442450944"}, "memory.high"),
                             ({"memory_swap_max": "max"}, "memory.swap.max"),
                             ({"swap_total_kb": "4"}, "SwapTotal"),
                             ({"oom_kill": "unreadable"}, "oom_kill"),

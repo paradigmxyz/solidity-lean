@@ -70,13 +70,17 @@ def events(text: str, key: str) -> str:
     return UNREADABLE
 
 
-def admission(cap: str, swap_max: str, swap_total: str, mem_total: str, cgroup: str) -> list[str]:
+def admission(cap: str, high: str, swap_max: str, swap_total: str, mem_total: str,
+              cgroup: str) -> list[str]:
     """Why the step must not start, or []."""
     found = []
     if cgroup == UNREADABLE:
         found.append("own cgroup unreadable")
     if not cap.isdigit() or int(cap) == 0:
         found.append(f"memory.max is {cap!r}, not a finite cap")
+    elif not high.isdigit() or not 0 < int(high) < int(cap):
+        # The kernel reclaims page cache at memory.high, so the peak keeps headroom under the cap.
+        found.append(f"memory.high is {high!r}, not a finite value below memory.max {cap}")
     if swap_max != "0":
         found.append(f"memory.swap.max is {swap_max!r}, not 0")
     if swap_total != "0":
@@ -103,8 +107,9 @@ def main(argv: list[str]) -> int:
     cgroup = own_cgroup(proc)
     d = cg_root / cgroup.lstrip("/") if cgroup != UNREADABLE else cg_root / "unreadable"
     cap, swap_max = read(d / "memory.max"), read(d / "memory.swap.max")
+    high = read(d / "memory.high")
     swap_total, mem_total = meminfo(proc, "SwapTotal"), meminfo(proc, "MemTotal")
-    problems = admission(cap, swap_max, swap_total, mem_total, cgroup)
+    problems = admission(cap, high, swap_max, swap_total, mem_total, cgroup)
     started, code, peak, oom, oom_kill = False, -1, UNREADABLE, UNREADABLE, UNREADABLE
     begun = now()
     if not problems:
@@ -123,7 +128,7 @@ def main(argv: list[str]) -> int:
         if oom_kill.isdigit() and int(oom_kill) > 0:
             problems.append(f"oom_kill is {oom_kill}: the cap killed a process")
     record = StepRecord(step=a.step, command=command, cgroup=cgroup, memory_max=cap,
-                        memory_swap_max=swap_max, swap_total_kb=swap_total,
+                        memory_high=high, memory_swap_max=swap_max, swap_total_kb=swap_total,
                         mem_total_kb=mem_total, started=started, exit_code=code,
                         memory_peak=peak, oom=oom, oom_kill=oom_kill, problems=problems,
                         began=begun, ended=now())
@@ -131,7 +136,7 @@ def main(argv: list[str]) -> int:
     Path(a.record).write_text(dump_json(record))
     for problem in problems:
         print(f"mem_step {a.step}: {problem}", file=sys.stderr)
-    print(f"mem_step {a.step}: cap {cap} swap.max {swap_max} SwapTotal {swap_total} "
+    print(f"mem_step {a.step}: cap {cap} high {high} swap.max {swap_max} SwapTotal {swap_total} "
           f"peak {peak} oom {oom} oom_kill {oom_kill} exit {code}", file=sys.stderr)
     if problems:
         return code if code > 0 else 1

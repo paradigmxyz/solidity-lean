@@ -37,6 +37,9 @@ def check(r: StepRecord) -> list[str]:
     elif int(r.memory_max) > int(r.mem_total_kb) * 1024:
         found.append(f"{name}: cap {r.memory_max} is above MemTotal "
                      f"{int(r.mem_total_kb) * 1024}")
+    if not r.memory_high.isdigit() or not (
+            r.memory_max.isdigit() and 0 < int(r.memory_high) < int(r.memory_max)):
+        found.append(f"{name}: memory.high {r.memory_high!r} is not below its cap {r.memory_max!r}")
     if r.memory_swap_max != "0":
         found.append(f"{name}: memory.swap.max {r.memory_swap_max!r}, not 0")
     if r.swap_total_kb != "0":
@@ -91,7 +94,7 @@ def main(argv: list[str]) -> int:
     records, bad = load(Path(a.records))
     problems = gate(records, expected, bad)
     for r in records.values():
-        print(f"mem_gate: {r.step}: cap {r.memory_max} peak {r.memory_peak} oom {r.oom} "
+        print(f"mem_gate: {r.step}: cap {r.memory_max} high {r.memory_high} peak {r.memory_peak} oom {r.oom} "
               f"oom_kill {r.oom_kill} swap.max {r.memory_swap_max} SwapTotal {r.swap_total_kb} "
               f"MemTotal {r.mem_total_kb} kB exit {r.exit_code}")
     for problem in problems:

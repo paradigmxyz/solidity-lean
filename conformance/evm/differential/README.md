@@ -185,16 +185,20 @@ python3 -m unittest conformance/evm/differential/test_differential.py
 
 Every heavy step (the EthLib build, the reference install, the differential, and each mutant
 rebuild and control) runs through [scoped.sh](scoped.sh): a transient systemd scope with
-`MemoryMax` and `MemorySwapMax=0`, in which [mem_step.py](mem_step.py) reads its own cgroup (v2)
-and refuses to start unless `memory.max` is a finite integer, `memory.swap.max` is 0 and
+`MemoryMax`, `MemoryHigh` (1G under the cap, where the kernel reclaims page cache, so the peak,
+which counts page cache, keeps headroom: without it the EthLib build's peak sat exactly on its cap)
+and `MemorySwapMax=0`, in which [mem_step.py](mem_step.py) reads its own cgroup (v2) and refuses
+to start unless `memory.max` is a finite integer, `memory.high` is finite and below it,
+`memory.swap.max` is 0 and
 `/proc/meminfo`'s `SwapTotal` is 0 (an unreadable value is a refusal). It then runs the step and
 records `memory.peak` and `memory.events` (`oom`, `oom_kill`), one JSON record per step, and
 fails on a failed command, any OOM event (the cap was hit, with or without a kill) or an
 unreadable value. [mem_gate.py](mem_gate.py) loads
 every record and fails when an expected step has none, the set is empty, a cap is unbounded or
-above `MemTotal`, swap is not 0, `oom` or `oom_kill` is above 0, or a peak is above its cap. The workflow
+above `MemTotal`, a `memory.high` is not below its cap, swap is not 0, `oom` or `oom_kill` is above 0, or a peak is above its cap. The workflow
 turns swap off before anything else, runs the EthLib build with a 7G cap and every other heavy step
-with a 6G cap (the build's peak, page cache included, once went 92 KiB over 6G) (it fits the 8 GB
+with a 6G cap, each with `MemoryHigh` 1G lower (measured cold on 4 CPUs with a 7G cap, the build
+peaked at 7516192768 without it and 6446518272 with a 6G high) (it fits the 8 GB
 GitHub-hosted runner, and each step runs one process at a time: the runners are single
 processes and Lake builds with the runner's few cores), uploads the records, and ends with the
 gate; it also records the runner's MemTotal and SwapTotal ([runner_memory.py](runner_memory.py)).

@@ -49,6 +49,10 @@ jobs:
       # The EthLib build (Mathlib cache unpack and Lake) peaks at the 6G cap, page cache included,
       # and once ran 92 KiB over it; it gets 7G, still under the runner's 7.75 GiB MemTotal.
       BUILD_MEMORY_CAP: 7G
+      # Each scope reclaims page cache 1G under its cap (MemoryHigh), so a step's peak keeps
+      # headroom; without it the build's peak sat exactly on its cap.
+      MEMORY_HIGH: 5G
+      BUILD_MEMORY_HIGH: 6G
       MEMORY_RECORDS: ${{ github.workspace }}/out/memory
     steps:
       # Swap goes first, before anything is built, so no step can page.
@@ -125,7 +129,7 @@ jobs:
         env:
           UV_PYTHON_PREFERENCE: only-managed
         run: |
-          conformance/evm/differential/scoped.sh build-ethlib "$BUILD_MEMORY_CAP" "$MEMORY_RECORDS" \
+          conformance/evm/differential/scoped.sh build-ethlib "$BUILD_MEMORY_CAP" "$BUILD_MEMORY_HIGH" "$MEMORY_RECORDS" \
             bash -c 'cd .ethlib && lake exe cache get && lake build --wfail EthLib Exports &&
               uv sync --frozen --extra test --python 3.12'
 
@@ -140,12 +144,12 @@ jobs:
         env:
           UV_PYTHON_PREFERENCE: only-managed
         run: |
-          conformance/evm/differential/scoped.sh install-reference "$MEMORY_CAP" "$MEMORY_RECORDS" \
+          conformance/evm/differential/scoped.sh install-reference "$MEMORY_CAP" "$MEMORY_HIGH" "$MEMORY_RECORDS" \
             bash -c 'cd .execution-specs && uv sync --frozen --no-dev --python 3.12'
 
       - name: Differential (every row must agree)
         run: |
-          conformance/evm/differential/scoped.sh differential "$MEMORY_CAP" "$MEMORY_RECORDS" \
+          conformance/evm/differential/scoped.sh differential "$MEMORY_CAP" "$MEMORY_HIGH" "$MEMORY_RECORDS" \
             conformance/evm/differential/run.sh .ethlib .execution-specs out
 
       # Each control: with one mutation of EthLib, the model must disagree with the reference.
@@ -156,10 +160,10 @@ jobs:
           for name in add-overflow sstore-set-price calldataload-tail; do
             patch="$PWD/conformance/evm/controls/$name.patch"
             git -C .ethlib apply "$patch"
-            conformance/evm/differential/scoped.sh "build-$name" "$MEMORY_CAP" "$MEMORY_RECORDS" \
+            conformance/evm/differential/scoped.sh "build-$name" "$MEMORY_CAP" "$MEMORY_HIGH" "$MEMORY_RECORDS" \
               bash -c 'cd .ethlib && lake build --wfail EthLib Exports &&
                 uv sync --frozen --extra test --python 3.12 --reinstall-package ethlib --no-cache'
-            conformance/evm/differential/scoped.sh "control-$name" "$MEMORY_CAP" "$MEMORY_RECORDS" \
+            conformance/evm/differential/scoped.sh "control-$name" "$MEMORY_CAP" "$MEMORY_HIGH" "$MEMORY_RECORDS" \
               conformance/evm/differential/control.sh .ethlib "$patch" out "control/$name"
             git -C .ethlib apply -R "$patch"
           done
