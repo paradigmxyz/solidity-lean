@@ -70,8 +70,8 @@ open Certify.Tests.Footprint.FreshByte in
 Certified.TokNested.Final 01: refused: Certified.TokNested.Final.runtimeBytes (1 bytes) is not the 1 bytes this run emitted
 Certified.TokFlat.Final other bytes: refused: a certified shape in the claim is applied to Certified.TokNested.Final.runtimeBytes, not Certified.TokFlat.Final.runtimeBytes
 Certified.TokNested.Final other bytes: refused: a certified shape in the claim is applied to Certified.TokFlat.Final.runtimeBytes, not Certified.TokNested.Final.runtimeBytes
-Certified.TokFlat.Final no shape: refused: the claim applies no certified shape (Shapes.Certified, Functional, Compiled, OpenFunctional, Generic.Expected or ExpectedUnder) to the bytes
-Certified.TokNested.Final no shape: refused: the claim applies no certified shape (Shapes.Certified, Functional, Compiled, OpenFunctional, Generic.Expected or ExpectedUnder) to the bytes -/
+Certified.TokFlat.Final no shape: refused: the claim applies no certified shape (Shapes.Certified, Functional, Compiled, OpenFunctional, Generic.TranslationAt, CertifiedAt, Expected or ExpectedUnder) to the bytes
+Certified.TokNested.Final no shape: refused: the claim applies no certified shape (Shapes.Certified, Functional, Compiled, OpenFunctional, Generic.TranslationAt, CertifiedAt, Expected or ExpectedUnder) to the bytes -/
 #guard_msgs in
 #eval show Lean.Meta.MetaM Unit from do
   for ns in [`Certified.TokFlat.Final, `Certified.TokNested.Final] do

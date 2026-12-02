@@ -1063,7 +1063,8 @@ def invariantTests (c : Ctx) : T Unit := do
   check "it is named" (contains (why r) "fresh-byte gate") (why r)
   let r ← run (← invPkg "cf-inv-othercode" "[96, 128, 96]" (other := some "otherOf code")) "608060"
   refused "a storage invariant whose shape runs other code than the scanned literal" r
-  check "it is named" (contains (why r) "not the code of Certified.n.Final.runtimeBytes") (why r)
+  -- The fresh-byte gate reads the second shape too (TranslationAt is a certified shape of the bytes).
+  check "it is named" (contains (why r) "fresh-byte gate: a certified shape in the claim is applied to") (why r)
   -- Bound to the certified program: an invariant proved for another program does not count.
   let r ← run (← invPkg "cf-inv-otherprog" "[96, 128, 96]" (prog := "3")) "608060"
   refused "a storage invariant proved for another program" r

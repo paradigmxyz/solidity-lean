@@ -52,8 +52,9 @@ reaches it. It refuses (exit 1) unless:
   of a `List Nat` with that constant, and its second conjunct names `runtimeBytes` or `code`;
   `code` is the statement module's own, built from `runtimeBytes` or read back by the first
   conjunct, and every certified shape the claim applies (Shapes.Certified, Functional, Compiled,
-  OpenFunctional, Generic.Expected, and ExpectedUnder: Expected under each call's footprint premise)
-  takes `code` (Expected and ExpectedUnder: `runtimeBytes`) as its bytecode;
+  OpenFunctional, Generic.TranslationAt and CertifiedAt in a context, Generic.Expected, and
+  ExpectedUnder: Expected under each call's footprint premise) takes `code` (Expected and
+  ExpectedUnder: `runtimeBytes`) as its bytecode;
 * the published theorem's checks against a hostile proof module (`Certify.Negative.Final.check`):
   only the statement's and the final theorem's modules declare names under the statement's
   namespace (and, of the run's other modules, only the non-vacuity companion's `Satisfiable` and
@@ -165,6 +166,8 @@ def shapeCodeArg : List (Name × Nat × Bool) :=
    (`SolidCore.Refinement.Shapes.Functional, 2, false),
    (`SolidCore.Refinement.Shapes.Compiled, 2, false),
    (`SolidCore.Refinement.Shapes.OpenFunctional, 2, false),
+   (`SolidCore.Verify.Generic.TranslationAt, 3, false),
+   (`SolidCore.Verify.Generic.CertifiedAt, 3, false),
    (`SolidCore.Verify.Generic.Expected, 3, true),
    (`Certify.Generic.ExpectedUnder, 4, true)]
 
@@ -237,7 +240,7 @@ def freshByteVerdict (senv : Environment) (ns stmtMod : Name) (sval : Expr) (hex
     return some (false, s!"{codeC} is neither built from {rb} nor read back by the first conjunct")
   let args := shapeArgs (v.getArg! 1)
   if args.isEmpty then
-    return some (false, "the claim applies no certified shape (Shapes.Certified, Functional, Compiled, OpenFunctional, Generic.Expected or ExpectedUnder) to the bytes")
+    return some (false, "the claim applies no certified shape (Shapes.Certified, Functional, Compiled, OpenFunctional, Generic.TranslationAt, CertifiedAt, Expected or ExpectedUnder) to the bytes")
   for (isBytes, a) in args do
     let want := if isBytes then rb else codeC
     unless a.consumeMData.isConstOf want do
