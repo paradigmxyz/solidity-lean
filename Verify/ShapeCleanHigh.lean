@@ -19,7 +19,8 @@ deploys (Certify/Audit/Premises.lean). check-final binds that deployment to the 
 code is the statement module's `initBytes`, which must be the run's creation bytes (`--init`), and
 its argument words the run's (`--ctor-args`, or the request's); and it requires the declarations
 the invariant rests on (this module's, the lifecycle statement and the shape), their modules and
-every module those import to be oleans of the pinned library (Certify/Audit/LibraryTrust.lean).
+every module those import to be the pinned library's oleans byte for byte, as `certify pin-library`
+pinned them (`CERTIFY_LIBRARY_PINS`, Certify/Audit/LibraryTrust.lean).
 
 **What it covers.** `step` is over the shape's valid calls in the semantics the shape certifies: a
 storage reached only through calls outside them (a call the valid calls exclude that still

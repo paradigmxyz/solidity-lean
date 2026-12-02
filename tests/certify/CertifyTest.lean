@@ -995,11 +995,11 @@ def invariantTests (c : Ctx) : T Unit := do
   -- OTHER's code, which the lifecycle installs. Without CANONICAL the lifecycle statement is
   -- declared outside the library's module.
   let invPkg (name bytes : String) (other : Option String := none) (prog := "2") (init := "initcode")
-      (ws := "[]") (canonical := true) (shadow := false) : IO FilePath :=
-    fixture c name ((if shadow then [("SolidCore.Refinement.Deploy", "def shadowed : Nat := 0\n")] else []) ++
-      [("Verify.ShapeCleanHigh", cleanMod), ("Verify.ShapeGeneric", genericMod),
+      (ws := "[]") (canonical := true) (deploy : Option String := none) (rebuilt := false) : IO FilePath :=
+    fixture c name ((deploy.map (fun src => [("SolidCore.Refinement.Deploy", src)])).getD [] ++
+      [("Verify.ShapeCleanHigh", cleanMod ++ (if rebuilt then "theorem rebuilt : True := trivial\n" else "")), ("Verify.ShapeGeneric", genericMod),
         ("Verify.Generic.Expected", expectedMod)] ++
-      (if canonical then [("Verify.Lifecycle.Route", (if shadow then "import SolidCore.Refinement.Deploy\n" else "") ++ lifeMod)] else []) ++
+      (if canonical then [("Verify.Lifecycle.Route", (if deploy.isSome then "import SolidCore.Refinement.Deploy\n" else "") ++ lifeMod)] else []) ++
       [("ShapesStub", "import Verify.ShapeCleanHigh\nimport Verify.ShapeGeneric\nimport Verify.Generic.Expected\n" ++
           (if canonical then "import Verify.Lifecycle.Route\n" else "") ++ shapesStub ++ (if canonical then "" else lifeMod)),
       ("n.Helper", "import ShapesStub\n" ++ helperClean),
@@ -1020,20 +1020,32 @@ def invariantTests (c : Ctx) : T Unit := do
       ("n.Final", finalSrc (s!"theorem satisfiable : Satisfiable := ⟨⟨fun _ => 0, Nat.zero_le _, {cz}⟩, True, trivial⟩\n" ++
         s!"theorem final : Statement := ⟨rfl, {if other.isSome then plainPf else cleanPf}, " ++ (other.map (fun _ => s!"{cleanPf}, ")).getD "" ++
         s!"⟨{cz}, fun _ h => And.right h⟩, ⟨rfl⟩, fun p => Classical.em p⟩"))])
-  -- The run's creation inputs: the creation bytes 0x0102 and no argument words. The fixture's
-  -- `Verify` modules stand for the pinned library (CERTIFY_TRUSTED_ROOTS), unless UNTRUSTED.
-  let run (d : FilePath) (hex : String) (flags := ["--init", "0102", "--ctor-args", ""]) (untrusted := false) :
-      IO Result := do
-    let rd ← IO.FS.realPath d
-    let roots := if untrusted then [] else [("CERTIFY_TRUSTED_ROOTS", some s!"{rd}=Verify")]
-    certify c d (["check-final", "n", "n.Helper", hex] ++ flags) (env := roots.toArray)
-  let r ← run (← invPkg "cf-inv-clean" "[96, 128, 96]") "608060"
+  -- The pins of a fixture's `Verify` modules (certify pin-library), which stand for the pinned
+  -- library: written to D/pins.json.
+  let pin (d : FilePath) : IO FilePath := do
+    let _ ← certify c d ["pin-library", "Verify.ShapeCleanHigh", "Verify.ShapeGeneric", "Verify.Generic.Expected",
+      "Verify.Lifecycle.Route", "--out", (d / "pins.json").toString]
+    return d / "pins.json"
+  -- The run's creation inputs: the creation bytes 0x0102 and no argument words. The pinned library is
+  -- the fixture's own `Verify` modules unless PINS names another pins file, and none when UNPINNED.
+  let run (d : FilePath) (hex : String) (flags := ["--init", "0102", "--ctor-args", ""]) (unpinned := false)
+      (pins : Option FilePath := none) : IO Result := do
+    let env ← if unpinned then pure #[] else do
+      let f ← match pins with
+        | some p => pure p
+        | none => pin d
+      pure #[("CERTIFY_LIBRARY_PINS", some f.toString)]
+    certify c d (["check-final", "n", "n.Helper", hex] ++ flags) (env := env)
+  let cleanDir ← invPkg "cf-inv-clean" "[96, 128, 96]"
+  let r ← run cleanDir "608060"
   check "check-final accepts a storage invariant the statement claims beside its shape and the run's deployment, for the run's bytes without foreign writers"
     ((verdict r).ok && (rows r).any (·.witness == some "SolidCore.Refinement.Shapes.StorageInvariant")) s!"{r.out}{r.err}"
   let dep := (r.json.getObjValAs? Certify.Audit.CheckFinal.InvariantDeployment "invariant_deployment").toOption
-  check "it reports the deployment it bound: the creation bytes' digest, the argument words and the library's oleans"
+  let pinsSha := Certify.Sha256.hexDigest (← IO.FS.readBinFile (cleanDir / "pins.json"))
+  check "it reports the deployment it bound: the creation bytes' digest, the argument words, the pinned oleans and the pins"
     (dep.any fun x => x.init_sha256 == Certify.Sha256.hexDigest ⟨#[1, 2]⟩ && x.init_bytes == 2 && x.ctor_args.isEmpty &&
-      x.library.size == 5 && x.library.all (·.olean.endsWith ".olean")) (toString (r.json.getObjValD "invariant_deployment"))
+      x.library.size == 5 && x.library.all (·.olean_sha256.length == 64) && x.library_pins_sha256 == pinsSha)
+    (toString (r.json.getObjValD "invariant_deployment"))
   let r ← run (← invPkg "cf-inv-pushdata" "[96, 244, 96]") "60f460"
   check "it reads 0xf4 inside PUSH1 data as data" (verdict r).ok s!"{r.out}{r.err}"
   for (b, h, op) in [("[96, 128, 244]", "6080f4", "DELEGATECALL"), ("[96, 128, 242]", "6080f2", "CALLCODE"),

@@ -48,6 +48,8 @@ def commands (self : List String := []) (rt : Certify.Audit.Runtime := .producti
     run := (Certify.Audit.catching "replay-shard" <| Certify.Audit.Replay.runWorker rt ·) },
   { name := "check-final", usage := Certify.Audit.CheckFinal.usageText,
     run := (Certify.Audit.catching "check-final" <| Certify.Audit.CheckFinal.run rt ·) },
+  { name := "pin-library", usage := "MODULE... [--out FILE]",
+    run := (Certify.Audit.catching "pin-library" <| Certify.Audit.LibraryTrust.runPin ·) },
   { name := "axioms", usage := "ROOT MODULE... [--report FILE]",
     run := (Certify.Audit.catching "axioms" <| Certify.Audit.Axioms.run ·) },
   { name := "source",
