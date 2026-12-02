@@ -147,6 +147,10 @@ class WorkflowCaps(unittest.TestCase):
         text = (REPO / ".github/workflows/evm-conformance.yml").read_text()
         caps = [int(g) for g in re.findall(r"^ +CONFORMANCE_MEMORY_MAX: (\d+)G$", text, re.MULTILINE)]
         self.assertEqual(sorted(caps), [6, 7])
+        highs = [int(g) for g in re.findall(r"^ +CONFORMANCE_MEMORY_HIGH: (\d+)G$", text,
+                                           re.MULTILINE)]
+        # Each scope reclaims page cache 1G under its cap, so its peak keeps headroom.
+        self.assertEqual(sorted(highs), [5, 6])
         for gib in caps:
             # 8122092 kB is the GitHub-hosted runner's MemTotal, recorded by admission.py.
             self.assertLess(gib * 2**30, 8122092 * 1024)
@@ -154,6 +158,7 @@ class WorkflowCaps(unittest.TestCase):
         step = text[text.index("- name: Build EthLib and its Python bindings"):]
         step = step[:step.index("\n      - ")]
         self.assertIn("CONFORMANCE_MEMORY_MAX: 7G", step)
+        self.assertIn("CONFORMANCE_MEMORY_HIGH: 6G", step)
         self.assertIn("capped.sh\" ethlib-build", step)
         self.assertEqual(text.count("CONFORMANCE_MEMORY_MAX: 7G"), 1)
 
@@ -161,10 +166,12 @@ class WorkflowCaps(unittest.TestCase):
 class Admission(Tmp):
     """admission.py runs a step only under a finite cap with no swap, and its gate refuses the rest."""
 
-    def fixture(self, cap="6442450944", swap_max="0", swap_kb=0, peak="1000", oom=0, oom_kill=0):
+    def fixture(self, cap="6442450944", swap_max="0", swap_kb=0, peak="1000", oom=0, oom_kill=0,
+                high="5368709120"):
         cg = self.tmp / "cg" / "scope"
         cg.mkdir(parents=True, exist_ok=True)
-        for name, value in (("memory.max", cap), ("memory.swap.max", swap_max),
+        for name, value in (("memory.max", cap), ("memory.high", high),
+                            ("memory.swap.max", swap_max),
                             ("memory.peak", peak),
                             ("memory.events", f"low 0\nhigh 0\nmax 0\noom {oom}\noom_kill {oom_kill}")):
             if value is None:
@@ -192,8 +199,9 @@ class Admission(Tmp):
         self.assertEqual(r.returncode, 0, r.stderr)
         from admission import Record
         rec = load_json(Record, self.tmp / "out" / "build.json")
-        self.assertEqual((rec.memory_max, rec.memory_swap_max, rec.memory_peak, rec.oom_kill,
-                          rec.swap_total, rec.exit), (6442450944, 0, 1000, 0, 0, 0))
+        self.assertEqual((rec.memory_max, rec.memory_high, rec.memory_swap_max, rec.memory_peak,
+                          rec.oom_kill, rec.swap_total, rec.exit),
+                         (6442450944, 5368709120, 0, 1000, 0, 0, 0))
         self.assertEqual(self.gate().returncode, 0)
 
     def refused(self, env, needle):
@@ -204,6 +212,14 @@ class Admission(Tmp):
 
     def test_refuses_an_unbounded_cap(self):
         self.refused(self.fixture(cap="max"), "not a finite byte count")
+
+    def test_refuses_a_missing_or_unbounded_high(self):
+        self.refused(self.fixture(high="max"), "not a finite byte count")
+        self.refused(self.fixture(high=None), "cannot read")
+
+    def test_refuses_a_high_not_below_the_cap(self):
+        self.refused(self.fixture(high="6442450944"), "is not below memory.max")
+        self.refused(self.fixture(high="7000000000"), "is not below memory.max")
 
     def test_refuses_an_unreadable_cap(self):
         self.refused(self.fixture(cap=None), "cannot read")
@@ -254,7 +270,8 @@ class Admission(Tmp):
         stub.write_text('#!/usr/bin/env bash\nwhile [ "$1" != "--" ]; do shift; done; shift\n'
                         'exec env -i "$@"\n')
         stub.chmod(0o755)
-        env = {**self.fixture(), "CONFORMANCE_MEMORY_MAX": "6G", "CAPPED_SUDO": str(stub),
+        env = {**self.fixture(), "CONFORMANCE_MEMORY_MAX": "6G", "CONFORMANCE_MEMORY_HIGH": "5G",
+               "CAPPED_SUDO": str(stub),
                "STEP_ONLY_VARIABLE": "kept"}
         r = subprocess.run(["bash", str(HERE / "capped.sh"), "build", str(self.tmp / "out"),
                             "bash", "-c", 'test "$STEP_ONLY_VARIABLE" = kept'],
@@ -283,12 +300,13 @@ class Admission(Tmp):
         out = self.tmp / "out"
         out.mkdir()
         base = {"name": "build", "cgroup": "/s", "mem_total": 8 * 2**30, "swap_total": 0,
-                "memory_max": 6 * 2**30, "memory_swap_max": 0, "memory_peak": 1, "oom": 0,
+                "memory_max": 6 * 2**30, "memory_high": 5 * 2**30, "memory_swap_max": 0, "memory_peak": 1, "oom": 0,
                 "oom_kill": 0, "exit": 0, "started": "t", "ended": "t"}
         for change, needle in (({"memory_peak": 7 * 2**30}, "above cap"),
                                ({"memory_max": 9 * 2**30}, "not a cap within MemTotal"),
                                ({"swap_total": 1}, "swap allowed"),
-                               ({"oom_kill": 1}, "OOM events")):
+                               ({"oom_kill": 1}, "OOM events"),
+                               ({"memory_high": 6 * 2**30}, "is not below memory.max")):
             (out / "build.json").write_text(dump_json(Record(**{**base, **change})))
             g = self.gate()
             self.assertEqual(g.returncode, 1, change)

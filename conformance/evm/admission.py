@@ -3,8 +3,9 @@
     python3 admission.py run NAME OUTDIR -- CMD...    # inside a capped scope (capped.sh)
     python3 admission.py check OUTDIR --expect A,B,C  # the gate, after every step
 
-run refuses to start the command unless its own cgroup v2 has a finite memory.max, a
-memory.swap.max of 0, and the machine has no swap (SwapTotal 0); any value it cannot read is a
+run refuses to start the command unless its own cgroup v2 has a finite memory.max, a finite
+memory.high below it (the kernel reclaims page cache there, so the peak keeps headroom under the
+cap), a memory.swap.max of 0, and the machine has no swap (SwapTotal 0); any value it cannot read is a
 refusal. It runs the command, then reads memory.peak and memory.events (oom, oom_kill), and writes
 OUTDIR/NAME.json. It exits non-zero when the command failed, the scope saw an OOM kill, the peak
 exceeded the cap, or anything was unreadable.
@@ -36,6 +37,7 @@ class Record:
     mem_total: int
     swap_total: int
     memory_max: int
+    memory_high: int
     memory_swap_max: int
     memory_peak: int
     oom: int
@@ -112,6 +114,7 @@ def run(name: str, out: Path, command: list[str]) -> int:
         cgroup = own_cgroup()
         directory = root / cgroup.lstrip("/")
         cap = integer(directory / "memory.max")
+        high = integer(directory / "memory.high")
         swap_cap = integer(directory / "memory.swap.max")
         swap_total = meminfo("SwapTotal")
         mem_total = meminfo("MemTotal")
@@ -121,6 +124,8 @@ def run(name: str, out: Path, command: list[str]) -> int:
             raise Refusal(f"swap is on ({swap_total} bytes)")
         if cap > mem_total:
             raise Refusal(f"memory.max {cap} is above MemTotal {mem_total}")
+        if not 0 < high < cap:
+            raise Refusal(f"memory.high {high} is not below memory.max {cap}")
     except Refusal as e:
         print(f"admission: refused {name}: {e}", file=sys.stderr)
         return 97
@@ -132,11 +137,11 @@ def run(name: str, out: Path, command: list[str]) -> int:
     except Refusal as e:
         print(f"admission: {name}: {e}", file=sys.stderr)
         return 97
-    record = Record(name, cgroup, mem_total, swap_end, cap, swap_cap, peak, counted.oom,
+    record = Record(name, cgroup, mem_total, swap_end, cap, high, swap_cap, peak, counted.oom,
                     counted.oom_kill, exit_code, started, now())
     out.mkdir(parents=True, exist_ok=True)
     (out / f"{name}.json").write_text(dump_json(record))
-    print(f"admission: {name}: cap {cap}, peak {peak}, oom_kill {counted.oom_kill}, "
+    print(f"admission: {name}: cap {cap}, high {high}, peak {peak}, oom_kill {counted.oom_kill}, "
           f"swap {swap_end}, exit {exit_code}")
     if exit_code != 0:
         return exit_code
@@ -150,6 +155,8 @@ def problems_of(r: Record) -> list[str]:
     found = []
     if not 0 < r.memory_max <= r.mem_total:
         found.append(f"memory.max {r.memory_max} is not a cap within MemTotal {r.mem_total}")
+    if not 0 < r.memory_high < r.memory_max:
+        found.append(f"memory.high {r.memory_high} is not below memory.max {r.memory_max}")
     if r.memory_swap_max != 0 or r.swap_total != 0:
         found.append(f"swap allowed ({r.memory_swap_max}) or on ({r.swap_total})")
     if r.oom_kill or r.oom:
@@ -187,7 +194,8 @@ def check(out: Path, expect: list[str]) -> int:
         print(f"admission: {p}", file=sys.stderr)
     if not problems:
         for r in records.values():
-            print(f"admission: ok: {r.name}: cap {r.memory_max}, peak {r.memory_peak}, "
+            print(f"admission: ok: {r.name}: cap {r.memory_max}, high {r.memory_high}, "
+                  f"peak {r.memory_peak}, "
                   f"oom_kill {r.oom_kill}, swap {r.swap_total}")
     return 1 if problems else 0
 
