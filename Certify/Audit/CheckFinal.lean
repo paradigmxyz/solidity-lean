@@ -288,15 +288,17 @@ structure InvariantDeployment where
   deriving ToJson, FromJson
 
 /-- What the storage-invariant gate decided (`invariantGate`): its refusal, as what it says and its
-class, or the deployment it bound (`InvariantDeployment` as JSON; null when the statement assumes no
-storage invariant). Detached, so that it outlives the statement module's environment. -/
+class, with whether the fresh-byte gate made it (so that the refusal record names that check), or
+the deployment it bound (`InvariantDeployment` as JSON; null when the statement assumes no storage
+invariant). Detached, so that it outlives the statement module's environment. -/
 structure InvariantVerdict where
   refusal? : Option (String × Certify.Class) := none
+  byFreshGate : Bool := false
   deployment : JVal := .null
   deriving Inhabited
 
 instance : Detach InvariantVerdict where
-  detach v := InvariantVerdict.mk (Detach.detach v.refusal?) (Detach.detach v.deployment)
+  detach v := InvariantVerdict.mk (Detach.detach v.refusal?) v.byFreshGate (Detach.detach v.deployment)
 
 /-- The storage-invariant gate, in the statement module's environment SENV, on the statement value
 SVAL and the premise audit's findings PFS: what binds an assumed `CleanHigh` to the run's bytes, its
@@ -317,7 +319,7 @@ def invariantGate (senv : Environment) (ns stmtMod : Name) (sval : Expr) (pfs : 
   let some hex := hex?
     | return ← refuse s!"premises: a storage invariant is assumed, so check-final needs the run's bytes (HEX): the bytes it scans for DELEGATECALL, CALLCODE and SELFDESTRUCT must be the certified runtime" .bytecodeBound
   if let some why := freshByteGate senv ns stmtMod sval hex then
-    return ← refuse s!"fresh-byte gate: {why}" .bytecodeBound
+    return { refusal? := some (s!"fresh-byte gate: {why}", .bytecodeBound), byFreshGate := true }
   let some (.defnInfo d) := senv.find? rb
     | return ← refuse s!"premises: a storage invariant is assumed, but {stmtMod} defines no {rb} to check for DELEGATECALL, CALLCODE and SELFDESTRUCT"
   let some bytes := natList? d.value
@@ -583,8 +585,11 @@ def check (name proofMod : String) (hex? : Option String) (modRoot : String := n
     if let some why := perr? then
       return ← no s!"premises: {why}" svalJ
     -- The storage-invariant gate (`invariantGate`), which ran in the statement module's environment.
+    -- Its record names the fresh-byte gate on runtimeBytes when that gate refused, as below; the
+    -- gate's other refusals are the premise audit's, and name no check a negative is made for.
     if let some (why, cls) := facts.invariant.refusal? then
       return ← no why svalJ cls
+        (if facts.invariant.byFreshGate then (.freshByteGate, ns ++ `runtimeBytes) else (.other, .anonymous))
     let invDep := facts.invariant.deployment
     -- Every declaration of every module this run generated that the final reaches (the modules
     -- under NAME's root: the statement, the proofs, the stages, the joins and their obligations),
