@@ -1068,8 +1068,15 @@ def invariantTests (c : Ctx) : T Unit := do
   let pinsSha := Certify.Sha256.hexDigest (← IO.FS.readBinFile (cleanDir / "pins.json"))
   check "it reports the deployment it bound: the creation bytes' digest, the argument words, the pinned oleans and the pins"
     (dep.any fun x => x.init_sha256 == Certify.Sha256.hexDigest ⟨#[1, 2]⟩ && x.init_bytes == 2 && x.ctor_args.isEmpty &&
-      x.library.size == 5 && x.library.all (·.olean_sha256.length == 64) && x.library_pins_sha256 == pinsSha)
+      x.library.size == 5 && x.library.all (fun row => row.files.any (·.part == "olean") && row.files.all (·.sha256.length == 64)) &&
+      x.library_pins_sha256 == pinsSha)
     (toString (r.json.getObjValD "invariant_deployment"))
+  -- The report check-final writes carries it too.
+  let rep := c.tmp / "cf-inv-clean.report.json"
+  let r ← run cleanDir "608060" (flags := ["--init", "0102", "--ctor-args", "", "--report", rep.toString])
+  let repText ← IO.FS.readFile rep
+  check "its written report carries the deployment it bound"
+    ((verdict r).ok && contains repText "\"invariant_deployment\"" && contains repText pinsSha) repText
   let r ← run (← invPkg "cf-inv-pushdata" "[96, 244, 96]") "60f460"
   check "it reads 0xf4 inside PUSH1 data as data" (verdict r).ok s!"{r.out}{r.err}"
   for (b, h, op) in [("[96, 128, 244]", "6080f4", "DELEGATECALL"), ("[96, 128, 242]", "6080f2", "CALLCODE"),

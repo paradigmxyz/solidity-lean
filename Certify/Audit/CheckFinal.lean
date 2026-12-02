@@ -635,7 +635,8 @@ def companionRow (headline : String) (r : NonVacuity.Row) : Certify.Schema.Theor
 /-- The result as a `lean_report` (tool `check_final`): the final theorem, checked or failed
 with why, its axioms and statement, the non-vacuity companion's row once check-final reached it,
 and the checker's probes (the statement's value and digest, the companion, the premises, the
-module-wide guard, the fresh-byte gate, the modules of the closure). -/
+module-wide guard, the fresh-byte gate, the deployment an assumed storage invariant was bound to,
+the modules of the closure). -/
 def report (name : String) (code : UInt32) (fs : Array (String × JVal)) (modRoot : String := name)
     (documents : Option (Array Certify.Schema.DocumentRef) := none) : Certify.Schema.LeanReport :=
   let axioms := match field fs "axioms" with
@@ -649,7 +650,7 @@ def report (name : String) (code : UInt32) (fs : Array (String × JVal)) (modRoo
     failureClass := if code == 0 then none else
       some (match field fs "class" with | .str k => k | _ => Certify.Class.checkerRefused.name) }
   let probes := ["statement_value", "statement_sha256", "nonvacuity", "premises", "module_axioms", "fresh",
-    "modules"].filterMap fun k =>
+    "invariant_deployment", "modules"].filterMap fun k =>
     match field fs k with
     | .null => none
     | v => some (k, v.toJson)
