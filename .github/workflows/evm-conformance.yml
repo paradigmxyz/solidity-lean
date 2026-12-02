@@ -108,6 +108,9 @@ jobs:
         working-directory: .ethlib
         env:
           UV_PYTHON_PREFERENCE: only-managed
+          # The build (Mathlib cache unpack and Lake, page cache included) peaks at 6G and once
+          # went 56 KiB over it; it alone gets 7G, under the runner's 7.75 GiB MemTotal.
+          CONFORMANCE_MEMORY_MAX: 7G
         run: |
           "$GITHUB_WORKSPACE/conformance/evm/capped.sh" ethlib-build "$ADMISSION" bash -c \
             'lake exe cache get && lake build --wfail EthLib Exports && uv sync --frozen --extra test --python 3.12'

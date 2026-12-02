@@ -8,6 +8,7 @@ check_refusals.sh, which CI runs after the build.
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -137,6 +138,24 @@ class ShellScripts(unittest.TestCase):
             r = subprocess.run(["bash", "-n", str(script)], capture_output=True, text=True,
                                check=False)
             self.assertEqual(r.returncode, 0, f"{script.name}: {r.stderr}")
+
+
+class WorkflowCaps(unittest.TestCase):
+    """Every memory cap the workflow sets is finite and under the hosted runner's MemTotal."""
+
+    def test_caps_fit_the_runner(self):
+        text = (REPO / ".github/workflows/evm-conformance.yml").read_text()
+        caps = [int(g) for g in re.findall(r"^ +CONFORMANCE_MEMORY_MAX: (\d+)G$", text, re.MULTILINE)]
+        self.assertEqual(sorted(caps), [6, 7])
+        for gib in caps:
+            # 8122092 kB is the GitHub-hosted runner's MemTotal, recorded by admission.py.
+            self.assertLess(gib * 2**30, 8122092 * 1024)
+        # The 7G cap belongs to the EthLib build's step and to no other.
+        step = text[text.index("- name: Build EthLib and its Python bindings"):]
+        step = step[:step.index("\n      - ")]
+        self.assertIn("CONFORMANCE_MEMORY_MAX: 7G", step)
+        self.assertIn("capped.sh\" ethlib-build", step)
+        self.assertEqual(text.count("CONFORMANCE_MEMORY_MAX: 7G"), 1)
 
 
 class Admission(Tmp):
