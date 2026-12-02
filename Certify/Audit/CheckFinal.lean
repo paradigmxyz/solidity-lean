@@ -274,8 +274,8 @@ instance : Detach Certify.Negative.Final.Refusal := ⟨fun
   | .notReplayable n w => .notReplayable (Detach.detach n) (Detach.detach w)⟩
 /-- The deployment check-final bound an assumed storage invariant to (the `invariant_deployment` field
 of its result): the run's creation bytes and constructor argument words, the lifecycle statements
-that use them, the library declarations with the SHA-256 of the pinned olean each comes from, and the
-SHA-256 of the pins file that pins them (Certify/Audit/LibraryTrust.lean). -/
+that use them, the library declarations with the SHA-256 of each pinned file of the module each
+comes from, and the SHA-256 of the pins file that pins them (Certify/Audit/LibraryTrust.lean). -/
 structure InvariantDeployment where
   init_sha256 : String
   init_bytes : Nat

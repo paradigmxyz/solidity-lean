@@ -963,6 +963,26 @@ def checkFinalTests (c : Ctx) : T Unit := do
   guarded "unsafe" "unsafe def n_unsafe : Nat := 0\n" "is unsafe"
   nonVacuityTests c
 
+/-- PINS (`certify pin-library`'s) with the SHA-256 of module M's file PART changed in its first
+digit, written to OUT; whether the pins have that file. -/
+def tamperPin (pins out : FilePath) (m part : String) : IO Bool := do
+  let some p := ((Json.parse (← IO.FS.readFile pins)) >>= fromJson? (α := Certify.Audit.LibraryTrust.Pins)).toOption
+    | return false
+  let flip (h : String) : String := (if h.startsWith "0" then "1" else "0") ++ (h.drop 1).toString
+  let modules := p.modules.map fun pin => if pin.module != m then pin else
+    { pin with files := pin.files.map fun f => if f.part == part then { f with sha256 := flip f.sha256 } else f }
+  IO.FS.writeFile out (toJson { p with modules }).compress
+  return p.modules.any fun pin => pin.module == m && pin.files.any (·.part == part)
+
+/-- PINS with module M's file PART left out, written to OUT; whether the pins had that file. -/
+def dropPin (pins out : FilePath) (m part : String) : IO Bool := do
+  let some p := ((Json.parse (← IO.FS.readFile pins)) >>= fromJson? (α := Certify.Audit.LibraryTrust.Pins)).toOption
+    | return false
+  let modules := p.modules.map fun pin => if pin.module != m then pin else
+    { pin with files := pin.files.filter (·.part != part) }
+  IO.FS.writeFile out (toJson { p with modules }).compress
+  return p.modules.any fun pin => pin.module == m && pin.files.any (·.part == part)
+
 /-- Storage invariants (Verify/ShapeCleanHigh.lean): an assumed CleanHigh, as the cleanValid conjunct
 of a certified shape's valid calls, proved by the claim of StorageInvariant of that shape's
 semantics, program and valid calls from the storage a lifecycle statement deploys, and only for the
@@ -995,11 +1015,15 @@ def invariantTests (c : Ctx) : T Unit := do
   -- OTHER's code, which the lifecycle installs. Without CANONICAL the lifecycle statement is
   -- declared outside the library's module.
   let invPkg (name bytes : String) (other : Option String := none) (prog := "2") (init := "initcode")
-      (ws := "[]") (canonical := true) (deploy : Option String := none) (rebuilt := false) : IO FilePath :=
+      (ws := "[]") (canonical := true) (deploy : Option String := none) (rebuilt := false)
+      (modLife : Option String := none) : IO FilePath :=
     fixture c name ((deploy.map (fun src => [("SolidCore.Refinement.Deploy", src)])).getD [] ++
       [("Verify.ShapeCleanHigh", cleanMod ++ (if rebuilt then "theorem rebuilt : True := trivial\n" else "")), ("Verify.ShapeGeneric", genericMod),
         ("Verify.Generic.Expected", expectedMod)] ++
-      (if canonical then [("Verify.Lifecycle.Route", (if deploy.isSome then "import SolidCore.Refinement.Deploy\n" else "") ++ lifeMod)] else []) ++
+      (if canonical then [("Verify.Lifecycle.Route", match modLife with
+        | some body => "module\nnamespace Verify.Lifecycle\npublic structure Statement (fuel c : Nat) (initcode code : ByteArray) (ws : List Nat) (s : Nat → Nat) : Prop where\n  ok : c = c\n" ++
+            s!"def aux : Nat := {body}\nend Verify.Lifecycle\n"
+        | none => (if deploy.isSome then "import SolidCore.Refinement.Deploy\n" else "") ++ lifeMod)] else []) ++
       [("ShapesStub", "import Verify.ShapeCleanHigh\nimport Verify.ShapeGeneric\nimport Verify.Generic.Expected\n" ++
           (if canonical then "import Verify.Lifecycle.Route\n" else "") ++ shapesStub ++ (if canonical then "" else lifeMod)),
       ("n.Helper", "import ShapesStub\n" ++ helperClean),
@@ -1111,13 +1135,39 @@ def invariantTests (c : Ctx) : T Unit := do
   refused "the library's module rebuilt from other sources in place" r
   check "it is named" (contains (why r) "Verify.ShapeCleanHigh, which is not the pinned library's") (why r)
   let tampered := c.tmp / "cf-inv-tampered-pins.json"
-  let pinsText ← IO.FS.readFile cleanPins
-  let some (pre, post) := (match pinsText.splitOn "\"module\":\"Verify.Lifecycle.Route\",\"sha256\":\"" with
-    | [a, b] => some (a, b) | _ => none) | check "the pins name Verify.Lifecycle.Route" false pinsText
-  IO.FS.writeFile tampered (pre ++ "\"module\":\"Verify.Lifecycle.Route\",\"sha256\":\"" ++ "0" ++ (post.drop 1).toString)
+  check "the pins name Verify.Lifecycle.Route's olean" (← tamperPin cleanPins tampered "Verify.Lifecycle.Route" "olean")
   let r ← run cleanDir "608060" (pins := some tampered)
   refused "pins whose digest of the lifecycle module is not its olean's" r
   check "it is named" (contains (why r) "Verify.Lifecycle.Route, which is not the pinned library's") (why r)
+  -- A module of the module system: Lean also loads its .olean.server and .olean.private, and its
+  -- private part alone carries a non-exposed definition's body, so two builds that differ only there
+  -- have the same .olean.
+  let modDir ← invPkg "cf-inv-modsys" "[96, 128, 96]" (modLife := some "1")
+  let modPins ← pin modDir
+  let r ← run modDir "608060" (pins := some modPins)
+  check "check-final accepts the library with a lifecycle module of the module system" (verdict r).ok s!"{r.out}{r.err}"
+  let dep := (r.json.getObjValAs? Certify.Audit.CheckFinal.InvariantDeployment "invariant_deployment").toOption
+  check "it binds the lifecycle module's .olean.server and .olean.private"
+    (dep.any fun x => x.library.any fun row => row.module == "Verify.Lifecycle.Route" &&
+      row.files.any (·.part == "olean.private") && row.files.any (·.part == "olean.server"))
+    (toString (r.json.getObjValD "invariant_deployment"))
+  let otherDir ← invPkg "cf-inv-modsys2" "[96, 128, 96]" (modLife := some "2")
+  let rel := "Verify/Lifecycle/Route"
+  let bytes (d : FilePath) (ext : String) : IO (Array UInt8) := do return (← IO.FS.readBinFile (d / s!"{rel}.{ext}")).data
+  check "the two builds differ in .olean.private only, not in .olean"
+    ((← bytes modDir "olean") == (← bytes otherDir "olean") && (← bytes modDir "olean.private") != (← bytes otherDir "olean.private"))
+  IO.FS.writeBinFile (modDir / s!"{rel}.olean.private") (← IO.FS.readBinFile (otherDir / s!"{rel}.olean.private"))
+  let r ← run modDir "608060" (pins := some modPins)
+  refused "the lifecycle module with only its .olean.private replaced by another build's" r
+  check "it is named" (contains (why r) "Verify.Lifecycle.Route, which is not the pinned library's: its olean.private") (why r)
+  -- Pins that leave out a file the module has: refused, though every pinned file matches.
+  let modDir2 ← invPkg "cf-inv-modsys3" "[96, 128, 96]" (modLife := some "1")
+  let fullPins ← pin modDir2
+  let partPins := c.tmp / "cf-inv-modsys-partial-pins.json"
+  check "the pins name Verify.Lifecycle.Route's olean.private" (← dropPin fullPins partPins "Verify.Lifecycle.Route" "olean.private")
+  let r ← run modDir2 "608060" (pins := some partPins)
+  refused "pins that leave out the lifecycle module's .olean.private" r
+  check "it is named" (contains (why r) "Verify.Lifecycle.Route, which is not the pinned library's: it has the files") (why r)
 
 /-! ## A storage invariant over the real pinned library
 
@@ -1215,15 +1265,26 @@ def libraryTests (c : Ctx) : T Unit := do
       x.library.any (·.module == "Verify.Lifecycle.Route")) (toString (r.json.getObjValD "invariant_deployment"))
   -- The same run against pins that are not this build's: one digest altered, and pins of a part of
   -- the library only.
-  let text ← IO.FS.readFile pins
-  let key := "\"module\":\"Verify.ShapeCleanHigh\",\"sha256\":\""
   let tampered := d / "pins-tampered.json"
-  match text.splitOn key with
-  | [a, b] => IO.FS.writeFile tampered (a ++ key ++ (if b.startsWith "0" then "1" else "0") ++ (b.drop 1).toString)
-  | _ => check "the pins name Verify.ShapeCleanHigh" false text
+  check "the pins name Verify.ShapeCleanHigh's olean" (← tamperPin pins tampered "Verify.ShapeCleanHigh" "olean")
   let r ← run tampered
   refused "the real-library run against pins with Verify.ShapeCleanHigh's digest altered" r
   check "it is named" (contains ((verdict r).error.getD "") "Verify.ShapeCleanHigh, which is not the pinned library's") ((verdict r).error.getD r.out)
+  -- The library's own modules are not of the module system; the modules of its closure that are
+  -- (Mathlib's, Batteries') are pinned with their .olean.server and .olean.private, and a changed
+  -- .olean.private digest of one is refused for the declarations that import it.
+  let some pinsV := ((Json.parse (← IO.FS.readFile pins)) >>= fromJson? (α := Certify.Audit.LibraryTrust.Pins)).toOption
+    | check "the pins decode" false (← IO.FS.readFile pins)
+  let privMods := pinsV.modules.filter (·.files.any (·.part == "olean.private"))
+  check "the closure's module-system modules are pinned with their .olean.server and .olean.private"
+    (privMods.size > 0 && privMods.all (·.files.any (·.part == "olean.server"))) s!"{privMods.size} of {pinsV.modules.size}"
+  if let some pm := privMods[0]? then
+    let tamperedPriv := d / "pins-tampered-private.json"
+    let _ ← tamperPin pins tamperedPriv pm.module "olean.private"
+    let r ← run tamperedPriv
+    refused s!"the real-library run against pins with {pm.module}'s .olean.private digest altered" r
+    check "it is named" (contains ((verdict r).error.getD "") s!"imports {pm.module}, which is not the pinned library's: its olean.private")
+      ((verdict r).error.getD r.out)
   let part := d / "pins-part.json"
   let p ← runCmd c c.self d ["--certify", "pin-library", "Verify.ShapeCleanHigh", "--out", part.toString] #[("LEAN_PATH", some lp)]
   check "certify pin-library pins one module's closure" (p.code == 0) s!"{p.out}{p.err}"

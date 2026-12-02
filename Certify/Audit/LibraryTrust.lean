@@ -11,65 +11,101 @@ the library's name that declares, under the same names, a lifecycle statement th
 deployment, put a module of the name of one the library imports earlier on the search path, or
 rebuild the library's own modules from other sources in place.
 
-So the pinned library is named by content. `certify pin-library MODULE...`, run against the pinned
-library's build, writes its pins: the SHA-256 of the olean of each module in the import closure of
-MODULE... (the toolchain's own modules aside, see below). check-final reads the pins from the file
+So the pinned library is named by content, of every file Lean loads for a module: `.olean`, and for
+a module of the module system `.olean.server` and `.olean.private` (`readModuleDataPartsOfMod` in
+Lean's Environment.lean, which loads them whenever they exist, and whose private part carries the
+bodies of non-exposed definitions: replacing it alone changes a loaded definition while `.olean` stays
+byte for byte the same), and `.ir.sig` and `.ir` (`readIRPartsOfMod`). `certify pin-library MODULE...`, run against the pinned
+library's build, writes its pins: for each module in the import closure of MODULE... (the toolchain's own modules
+aside, see below), which of those files it has and the SHA-256 of each. check-final reads the pins from the file
 `CERTIFY_LIBRARY_PINS` names, and requires the module that declares each declaration the invariant
-rests on, and every module it imports, directly or not, to be pinned with its olean's exact bytes.
+rests on, and every module it imports, directly or not, to be pinned, with exactly the pinned files
+and each file's exact bytes: a file the pins lack, a pinned file that is missing, or any changed byte
+is refused.
 Without the variable no library is pinned and the invariant is refused. The result reports the pins
 file's own SHA-256, so a reader can match it to the pins published with the library.
 
 The toolchain's modules (`Init`, `Std`, `Lean`, `Lake` under the sysroot's `lib/lean`) are not
 pinned: they are the checker's own, the ones it runs with, and the same rule every other check here
-uses. -/
+uses.
+
+NOTE: the files are hashed after check-final imported them, from the paths Lean derives from the
+search path. A run that swaps a file and restores it while check-final runs is not caught: the
+machine check-final runs on is trusted, as it is for every other check here. -/
 
 namespace Certify.Audit.LibraryTrust
 
 open Lean
 
-/-- One pinned module: its name and the SHA-256 of its olean. -/
+/-- The kind of the pins this version writes and reads. -/
+def pinsKind : String := "certify_library_pins_v2"
+
+/-- One file Lean loads for a module: its part (`olean`, `olean.server`, `olean.private`, `ir.sig`,
+`ir`) and its SHA-256. -/
+structure File where
+  part : String
+  sha256 : String
+  deriving ToJson, FromJson, BEq
+
+/-- One pinned module: its name and its files, in `parts` order. -/
 structure Pin where
   module : String
-  sha256 : String
+  files : Array File
   deriving ToJson, FromJson
 
-/-- The pins `certify pin-library` writes. -/
+/-- The pins `certify pin-library` writes (kind `certify_library_pins_v2`: version 1 pinned the
+`.olean` alone). -/
 structure Pins where
-  kind : String := "certify_library_pins"
+  kind : String := pinsKind
   modules : Array Pin
   deriving ToJson, FromJson
 
-/-- One declaration bound to the pinned library: its module and that module's olean's SHA-256. -/
+/-- One declaration bound to the pinned library: its module and that module's files. -/
 structure Row where
   name : String
   module : String
-  olean_sha256 : String
+  files : Array File
   deriving ToJson, FromJson
+
+/-- The files Lean may load for a module whose `.olean` is OLEAN, by part, in this order. -/
+def parts (olean : System.FilePath) : Array (String × System.FilePath) :=
+  #[("olean", olean), ("olean.server", olean.addExtension "server"),
+    ("olean.private", olean.addExtension "private"), ("ir.sig", olean.withExtension "ir.sig"),
+    ("ir", olean.withExtension "ir")]
+
+/-- The files a module has, among `parts`, with their SHA-256. -/
+def filesOf (olean : System.FilePath) : IO (Array File) := do
+  let mut out := #[]
+  for (part, f) in parts olean do
+    if ← f.pathExists then
+      out := out.push { part, sha256 := ← sha256File f }
+  return out
 
 /-- The toolchain's modules: those whose olean is under the sysroot's `lib/lean`. -/
 def toolchainLib : IO String := do
   return (← IO.FS.realPath ((← findSysroot) / "lib" / "lean")).toString ++ "/"
 
-/-- The modules of ENV outside the toolchain, imports first, each with its olean's path. -/
-def libraryModules (env : Environment) : IO (Array (Name × String × List Name)) := do
+/-- The modules of ENV outside the toolchain, imports first, each with the path of its `.olean` as
+Lean finds it (the other parts are named from it, as Lean names them). -/
+def libraryModules (env : Environment) : IO (Array (Name × System.FilePath × List Name)) := do
   let sys ← toolchainLib
   let mut out := #[]
   for m in env.header.moduleNames, d in env.header.moduleData do
-    let path ← realPathStr (← findOLean m)
-    unless path.startsWith sys do
-      out := out.push (m, path, d.imports.toList.map (·.module))
+    let olean ← findOLean m
+    unless (← realPathStr olean).startsWith sys do
+      out := out.push (m, olean, d.imports.toList.map (·.module))
   return out
 
 /-- The pins of every module of ENV outside the toolchain (`certify pin-library`). -/
 def pinsOf (env : Environment) : IO Pins := do
   let mut out := #[]
-  for (m, path, _) in ← libraryModules env do
-    out := out.push { module := m.toString, sha256 := ← sha256File path }
+  for (m, olean, _) in ← libraryModules env do
+    out := out.push { module := m.toString, files := ← filesOf olean }
   return { modules := out }
 
 /-- The rows of NAMES, and the pins file's SHA-256, when each one's module and that module's whole
-import closure outside the toolchain are pinned with their olean's exact bytes (the module
-docstring), else why not. -/
+import closure outside the toolchain are pinned with exactly their files and each file's exact bytes
+(the module docstring), else why not. -/
 def authenticate (env : Environment) (names : List Name) : IO (Except String (Array Row × String)) := do
   let some file := (← IO.getEnv "CERTIFY_LIBRARY_PINS").filter (!·.isEmpty)
     | return .error "no library is pinned (CERTIFY_LIBRARY_PINS names no pins file from certify pin-library)"
@@ -78,13 +114,13 @@ def authenticate (env : Environment) (names : List Name) : IO (Except String (Ar
   let pins ← match Json.parse text >>= fromJson? (α := Pins) with
     | .ok p => pure p
     | .error e => return .error s!"the pins file {file} is not certify pin-library's: {e}"
-  unless pins.kind == "certify_library_pins" do
+  unless pins.kind == pinsKind do
     return .error s!"the pins file {file} is not certify pin-library's (kind {pins.kind})"
-  let pinned : Std.HashMap String String := pins.modules.foldl (init := {}) fun m p => m.insert p.module p.sha256
+  let pinned : Std.HashMap String (Array File) := pins.modules.foldl (init := {}) fun m p => m.insert p.module p.files
   let mods ← libraryModules env
-  let byName : Std.HashMap Name (String × List Name) := mods.foldl (init := {}) fun m (n, p, i) => m.insert n (p, i)
-  -- Each olean is hashed once.
-  let mut digest : Std.HashMap Name String := {}
+  let byName : Std.HashMap Name (System.FilePath × List Name) := mods.foldl (init := {}) fun m (n, p, i) => m.insert n (p, i)
+  -- Each module's files are hashed once.
+  let mut digest : Std.HashMap Name (Array File) := {}
   let mut out := #[]
   for n in names do
     let some m := (env.getModuleIdxFor? n).bind (env.header.moduleNames[·.toNat]?)
@@ -97,20 +133,23 @@ def authenticate (env : Environment) (names : List Name) : IO (Except String (Ar
       if seen.contains k then continue
       seen := seen.insert k
       -- A toolchain module: not pinned (the module docstring).
-      let some (path, imports) := byName[k]? | continue
+      let some (olean, imports) := byName[k]? | continue
       let via := if k == m then "" else s!" imports {k}, which"
       let some want := pinned[k.toString]?
-        | return .error s!"{n} is declared by {m}, which{via} is not a module of the pinned library ({path})"
+        | return .error s!"{n} is declared by {m}, which{via} is not a module of the pinned library ({olean})"
       let got ← match digest[k]? with
         | some d => pure d
         | none => do
-          let d ← sha256File path
+          let d ← filesOf olean
           digest := digest.insert k d
           pure d
-      unless got == want do
-        return .error s!"{n} is declared by {m}, which{via} is not the pinned library's: its olean {path} has SHA-256 {got}, the pinned one {want}"
+      unless got.map (·.part) == want.map (·.part) do
+        return .error s!"{n} is declared by {m}, which{via} is not the pinned library's: it has the files {got.map (·.part)} beside {olean}, the pinned module {want.map (·.part)}"
+      for g in got, w in want do
+        unless g.sha256 == w.sha256 do
+          return .error s!"{n} is declared by {m}, which{via} is not the pinned library's: its {g.part} has SHA-256 {g.sha256}, the pinned one {w.sha256} ({olean})"
       todo := imports ++ todo
-    out := out.push { name := n.toString, module := m.toString, olean_sha256 := digest[m]?.getD "" }
+    out := out.push { name := n.toString, module := m.toString, files := digest[m]?.getD #[] }
   return .ok (out, Certify.Sha256.hexDigest bytes)
 
 /-- `certify pin-library MODULE... [--out FILE]`: the pins of the import closure of MODULE..., read
