@@ -5,12 +5,12 @@ import Certify.Audit.Premises
 /-! # A storage invariant over the real library
 
 The premise audit (Certify/Audit/Premises.lean) on a statement built from the library's own
-declarations: Counter's certified shape over valid calls from clean storage (\`cleanValid\`), the
+declarations: Counter's certified shape over valid calls from clean storage (`cleanValid`), the
 claim that clean storage is invariant for that shape's semantics, program and valid calls, and the
 lifecycle statement of that program and code that deploys the claim's initial storage. The audit
-credits every assumed \`CleanHigh\`, and the lifecycle conjunct is the library's real proof of
-Counter's creation (\`Verify.AllValue.CounterDeployed.created\`), not a stand-in. Counter has no
-field narrower than its slot, so its lone slots are \`[]\`. -/
+credits every assumed `CleanHigh`, and the lifecycle conjunct is the library's real proof of
+Counter's creation (`Verify.AllValue.CounterDeployed.created`), not a stand-in. Counter has no
+field narrower than its slot, so its lone slots are `[]`. -/
 
 namespace Verify.ShapeCleanHighLibrary
 

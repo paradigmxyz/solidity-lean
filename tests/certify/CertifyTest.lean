@@ -1091,14 +1091,145 @@ def invariantTests (c : Ctx) : T Unit := do
   let r ← run (← invPkg "cf-inv-noncanonical" "[96, 128, 96]" (canonical := false)) "608060"
   refused "a lifecycle statement declared outside the library's module" r
   check "it is named" (contains (why r) "not the library's Verify.Lifecycle.Route") (why r)
-  -- Bound to the pinned library's oleans: the same modules, not the pinned library's, are refused;
-  -- so is a library module whose import a run's module of the same name shadows.
-  let r ← run (← invPkg "cf-inv-untrusted" "[96, 128, 96]") "608060" (untrusted := true)
-  refused "a storage invariant whose library declarations are not the pinned library's oleans" r
-  check "it is named" (contains (why r) "is not an olean of the pinned library") (why r)
-  let r ← run (← invPkg "cf-inv-shadow" "[96, 128, 96]" (shadow := true)) "608060"
+  -- Bound to the pinned library's oleans by content: without pins nothing is the pinned library; a
+  -- library module that imports a module the run shadows, the library's module rebuilt from other
+  -- sources, and pins altered by a digest are refused.
+  let cleanPins := cleanDir / "pins.json"
+  let r ← run (← invPkg "cf-inv-unpinned" "[96, 128, 96]") "608060" (unpinned := true)
+  refused "a storage invariant with no pinned library" r
+  check "it is named" (contains (why r) "no library is pinned") (why r)
+  -- The pinned library's lifecycle module imports SolidCore.Refinement.Deploy; the run puts another
+  -- module of that name on the search path.
+  let deployDir ← invPkg "cf-inv-deploy" "[96, 128, 96]" (deploy := some "def deployed : Nat := 0\n")
+  let r ← run deployDir "608060"
+  check "check-final accepts the library with its lifecycle module's import" (verdict r).ok s!"{r.out}{r.err}"
+  let r ← run (← invPkg "cf-inv-shadow" "[96, 128, 96]" (deploy := some "def deployed : Nat := 1\n")) "608060"
+    (pins := some (deployDir / "pins.json"))
   refused "a library module that imports a module the run shadows" r
-  check "it is named" (contains (why r) "imports SolidCore.Refinement.Deploy, which is not an olean of the pinned library") (why r)
+  check "it is named" (contains (why r) "SolidCore.Refinement.Deploy") (why r)
+  let r ← run (← invPkg "cf-inv-rebuilt" "[96, 128, 96]" (rebuilt := true)) "608060" (pins := some cleanPins)
+  refused "the library's module rebuilt from other sources in place" r
+  check "it is named" (contains (why r) "Verify.ShapeCleanHigh, which is not the pinned library's") (why r)
+  let tampered := c.tmp / "cf-inv-tampered-pins.json"
+  let pinsText ← IO.FS.readFile cleanPins
+  let some (pre, post) := (match pinsText.splitOn "\"module\":\"Verify.Lifecycle.Route\",\"sha256\":\"" with
+    | [a, b] => some (a, b) | _ => none) | check "the pins name Verify.Lifecycle.Route" false pinsText
+  IO.FS.writeFile tampered (pre ++ "\"module\":\"Verify.Lifecycle.Route\",\"sha256\":\"" ++ "0" ++ (post.drop 1).toString)
+  let r ← run cleanDir "608060" (pins := some tampered)
+  refused "pins whose digest of the lifecycle module is not its olean's" r
+  check "it is named" (contains (why r) "Verify.Lifecycle.Route, which is not the pinned library's") (why r)
+
+/-! ## A storage invariant over the real pinned library
+
+check-final on a run built from the library itself: Counter's certified shape over clean-storage
+valid calls (`cleanValid` of `CounterCtx.valid 5 1`), the invariant claim for that shape's semantics,
+program and valid calls, and the lifecycle statement of Counter's creation code and runtime with the
+word 5, proved from the library's own `CounterCtx.certifiedAt` and `CounterDeployed.created`. The
+pinned library is this build's (`certify pin-library` on its search path). -/
+
+def libraryTests (c : Ctx) : T Unit := do
+  let lp := (← IO.getEnv "LEAN_PATH").getD ""
+  let d := c.tmp / "cf-inv-library"
+  if ← d.pathExists then IO.FS.removeDirAll d
+  IO.FS.createDirAll d
+  let path := s!"{d}:{lp}"
+  let leanIn (file : FilePath) (out? : Option FilePath) : IO IO.Process.Output := do
+    let args := (match out? with | some o => #["-o", o.toString] | none => #[]) ++ #[file.toString]
+    IO.Process.output { cmd := c.lean, args, cwd := d, env := #[("LEAN_PATH", some path)] }
+  -- The bytes, read from the library: the runtime and creation code the statement module pins.
+  IO.FS.writeFile (d / "Bytes.lean") ("import Verify.LoopSource.Equiv.CounterCtx\n" ++
+    "#eval IO.println (toString SolarTV.Export.Counter.bytecode)\n" ++
+    "#eval IO.println (toString (Verify.LoopSource.Equiv.CounterCtor.counterInit.toList.map (·.toNat)))\n")
+  let o ← leanIn (d / "Bytes.lean") none
+  let [rt, ini] := (o.stdout.splitOn "\n").filter (·.startsWith "[")
+    | check "the library's Counter bytes are read" false s!"{o.stdout}{o.stderr}"
+  let hexOf (s : String) : String := String.join (((((s.drop 1).dropRight 1).toString).splitOn ", ").map fun b =>
+    let n := b.toNat!
+    let h := Nat.toDigits 16 n
+    String.mk (if h.length < 2 then '0' :: h else h))
+  let stmt := "import Verify.LoopSource.Equiv.CounterCtx\nimport Verify.ShapeCleanHigh\nimport Verify.Lifecycle.Route\n" ++
+    "import Certify.Audit.NonVacuity\n" ++
+    "namespace Certified.n.Final\nopen SolidCore.Refinement.Shapes SolidCore.Verify.Generic\n" ++
+    s!"def runtimeBytes : List Nat := {rt}\n" ++
+    "def code : ByteArray := ⟨(runtimeBytes.map UInt8.ofNat).toArray⟩\n" ++
+    s!"def initBytes : List Nat := {ini}\n" ++
+    "def initcode : ByteArray := ⟨(initBytes.map UInt8.ofNat).toArray⟩\n" ++
+    "def valid : SolarTV.Call → Prop := cleanValid (Verify.LoopSource.Equiv.CounterCtx.valid 5 1) []\n" ++
+    s!"def Statement : Prop := {rt} = runtimeBytes ∧ ∃ c, Contracts.VerifyCounter.Source.contract? = .ok c ∧\n" ++
+    "  ∀ ctx : Context, ctx.Ok →\n" ++
+    "    TranslationAt ((Verify.LoopSource.Equiv.CounterCtx.src 5).semAt ctx) c ctx code valid (fun _ => Verify.LoopSource.Equiv.CounterCtx.G 1) ∧\n" ++
+    "    StorageInvariant ((Verify.LoopSource.Equiv.CounterCtx.src 5).semAt ctx) c valid (CleanHigh []) [(1, 5)] ∧\n" ++
+    "    Verify.Lifecycle.Statement Contracts.VerifyCounter.Source.fuel c initcode code [5] [(1, 5)]\n" ++
+    "def Satisfiable : Prop := certify_sat% Statement\nend Certified.n.Final\n"
+  let helper := "import n.Statement\nimport Verify.AllValue.CounterDeployed\n" ++
+    "namespace Certified.n.Proof\nopen Certified.n.Final SolidCore.Refinement.Shapes SolidCore.Verify.Generic\n" ++
+    "theorem code_eq : code = Verify.AllValue.CounterDeployed.code := rfl\n" ++
+    "set_option maxRecDepth 100000 in\ntheorem init_eq : initcode = Verify.LoopSource.Equiv.CounterCtor.counterInit := rfl\n" ++
+    "theorem valid_some : ∃ call, valid call :=\n  ⟨_, Verify.LoopSource.Equiv.CounterCtx.bump0_valid 5 1, fun _ hp => nomatch hp⟩\n" ++
+    "theorem statement : Statement := by\n  refine ⟨rfl, ?_⟩\n" ++
+    "  obtain ⟨c, hc⟩ := Contracts.VerifyCounter.Source.contract_ok\n" ++
+    "  obtain ⟨d, hd, hl⟩ := Verify.LoopSource.Equiv.CounterLoad.counter_load_deployed hc (n := 5) (by decide)\n" ++
+    "  refine ⟨c, hc, fun ctx hctx => ⟨?_, ⟨(fun _ hp => nomatch hp), (fun _ _ _ _ _ _ hp => nomatch hp)⟩, ?_⟩⟩\n" ++
+    "  · rw [code_eq]\n    have h := (Verify.LoopSource.Equiv.CounterCtx.certifiedAt (K := 1) (by decide) hc hd hl ctx hctx).translation\n" ++
+    "    exact ⟨valid_some, fun gas hg call hc => h.equiv gas hg call hc.1, fun call hc => h.terminates call hc.1,\n" ++
+    "      fun call hc => h.resources call hc.1⟩\n" ++
+    "  · rw [init_eq, code_eq]\n    exact (Verify.AllValue.CounterDeployed.created hc (by decide)).2\n" ++
+    -- The non-vacuity companion: one context, Counter's bump(0) from the storage its creation
+    -- leaves, which succeeds, and the creation's deployment.
+    "theorem bump0_success : (Verify.LoopSource.Equiv.CounterObl.T.eval\n" ++
+    "    (Verify.LoopSource.Equiv.CounterCtx.ρOf [(1, 5)] 0 Context.default.caller)).obs.success = true := by decide\n" ++
+    "theorem satisfiable : Satisfiable := by\n  obtain ⟨_, c, hc, h⟩ := statement\n" ++
+    "  obtain ⟨d, hd, hl⟩ := Verify.LoopSource.Equiv.CounterLoad.counter_load_deployed hc (n := 5) (by decide)\n" ++
+    "  have hst := h Context.default Context.default_ok\n  obtain ⟨o, h1, h2, h3, -⟩ := hst.2.2.deploys\n" ++
+    "  refine ⟨c, hc, Context.default, Context.default_ok, hst.1,\n" ++
+    "    ⟨_, ⟨Verify.LoopSource.Equiv.CounterCtx.bump0_valid 5 1, fun _ hp => nomatch hp⟩, _,\n" ++
+    "      Verify.LoopSource.Equiv.CounterCtx.src_run hc hd hl _ (fun _ => ⟨(1, 5), List.mem_singleton_self _, rfl⟩) (by decide),\n" ++
+    "      bump0_success⟩,\n    ⟨o, h1, h2, h3, 0, trivial⟩, hst.2.2.source⟩\nend Certified.n.Proof\n"
+  let final := "import n.Statement\nimport n.Helper\nnamespace Certified.n.Final\n" ++
+    "theorem satisfiable : Satisfiable := Certified.n.Proof.satisfiable\ntheorem final : Statement := Certified.n.Proof.statement\nend Certified.n.Final\n"
+  for (m, src) in [("n.Statement", stmt), ("n.Helper", helper), ("n.Final", final)] do
+    let rel : FilePath := FilePath.mk (m.replace "." "/")
+    if let some par := (d / rel).parent then IO.FS.createDirAll par
+    IO.FS.writeFile (d / rel.addExtension "lean") src
+    let o ← leanIn (d / rel.addExtension "lean") (some (d / rel.addExtension "olean"))
+    unless o.exitCode == 0 do
+      check s!"the real-library run's {m} builds" false s!"{o.stdout}{o.stderr}"
+      return
+  -- The pinned library: this build's, pinned from the library's own search path.
+  let pins := d / "pins.json"
+  let p ← runCmd c c.self d ["--certify", "pin-library", "Verify.ShapeCleanHigh", "Verify.Lifecycle.Route",
+    "Verify.Generic.Expected", "Verify.ShapeGeneric", "Verify.Shapes", "--out", pins.toString] #[("LEAN_PATH", some lp)]
+  check "certify pin-library pins the library's closure" (p.code == 0 && (← pins.pathExists)) s!"{p.out}{p.err}"
+  let run (pinsFile : FilePath) : IO Result :=
+    runCmd c c.self d ["--certify", "check-final", "n", "n.Helper", hexOf rt, "--init", hexOf ini, "--ctor-args", "5"]
+      #[("LEAN_PATH", some path), ("CERTIFY_LIBRARY_PINS", some pinsFile.toString)]
+  let verdict (r : Result) : Certify.Audit.Premises.Verdict :=
+    (fromJson? r.json).toOption.getD { ok := false, error := some s!"undecodable check-final result: {r.out}" }
+  let r ← run pins
+  check "check-final accepts a storage invariant over the real pinned library: Counter's shape, the invariant and its real creation"
+    ((verdict r).ok && ((verdict r).premises.getD #[]).any (·.witness == some "SolidCore.Refinement.Shapes.StorageInvariant")) s!"{r.out}{r.err}"
+  let dep := (r.json.getObjValAs? Certify.Audit.CheckFinal.InvariantDeployment "invariant_deployment").toOption
+  let pinsSha := Certify.Sha256.hexDigest (← IO.FS.readBinFile pins)
+  check "it reports Counter's creation with the word 5 and the pins it checked"
+    (dep.any fun x => x.ctor_args == #["5"] && x.library_pins_sha256 == pinsSha &&
+      x.library.any (·.module == "Verify.Lifecycle.Route")) (toString (r.json.getObjValD "invariant_deployment"))
+  -- The same run against pins that are not this build's: one digest altered, and pins of a part of
+  -- the library only.
+  let text ← IO.FS.readFile pins
+  let key := "\"module\":\"Verify.ShapeCleanHigh\",\"sha256\":\""
+  let tampered := d / "pins-tampered.json"
+  match text.splitOn key with
+  | [a, b] => IO.FS.writeFile tampered (a ++ key ++ (if b.startsWith "0" then "1" else "0") ++ (b.drop 1).toString)
+  | _ => check "the pins name Verify.ShapeCleanHigh" false text
+  let r ← run tampered
+  refused "the real-library run against pins with Verify.ShapeCleanHigh's digest altered" r
+  check "it is named" (contains ((verdict r).error.getD "") "Verify.ShapeCleanHigh, which is not the pinned library's") ((verdict r).error.getD r.out)
+  let part := d / "pins-part.json"
+  let p ← runCmd c c.self d ["--certify", "pin-library", "Verify.ShapeCleanHigh", "--out", part.toString] #[("LEAN_PATH", some lp)]
+  check "certify pin-library pins one module's closure" (p.code == 0) s!"{p.out}{p.err}"
+  let r ← run part
+  refused "the real-library run against pins of Verify.ShapeCleanHigh's closure only" r
+  check "it is named" (contains ((verdict r).error.getD "") "is not a module of the pinned library") ((verdict r).error.getD r.out)
 
 /-! ## The replay's memory admission and strict command lines -/
 
@@ -1537,7 +1668,7 @@ def main (args : List String) : IO UInt32 := do
       for (n, ok, d) in ← Certify.Tests.Negative.CheckFinalCycle.cases c.self c.lean c.sysroot c.tmp do
         check n ok d
       for (n, ok, d) in ← Certify.Tests.Statement.FinalNegDiag.cases c.lean c.tmp do
-        check n ok d), ("plan", planImportTests c), ("tree", treeTests)]
+        check n ok d), ("plan", planImportTests c), ("tree", treeTests), ("library", libraryTests c)]
   let selected ← match selectGroups (groups.map (·.1)) args with
     | .ok names => pure (groups.filter (names.contains ·.1))
     | .error why =>
