@@ -983,6 +983,8 @@ def dropPin (pins out : FilePath) (m part : String) : IO Bool := do
   IO.FS.writeFile out (toJson { p with modules }).compress
   return p.modules.any fun pin => pin.module == m && pin.files.any (·.part == part)
 
+-- The cases are one long do block, past the default recursion depth to elaborate.
+set_option maxRecDepth 4096 in
 /-- Storage invariants (Verify/ShapeCleanHigh.lean): an assumed CleanHigh, as the cleanValid conjunct
 of a certified shape's valid calls, proved by the claim of StorageInvariant of that shape's
 semantics, program and valid calls from the storage a lifecycle statement deploys, and only for the
@@ -1175,6 +1177,26 @@ def invariantTests (c : Ctx) : T Unit := do
   let r ← run modDir2 "608060" (pins := some partPins)
   refused "pins that leave out the lifecycle module's .olean.private" r
   check "it is named" (contains (why r) "Verify.Lifecycle.Route, which is not the pinned library's: it has the files") (why r)
+  -- Modules of the toolchain's names that the run's directory, earlier on the search path, shadows:
+  -- Lean then resolves every Init module there, so the run mirrors the toolchain's Init with links
+  -- and gives Init.Core its own .olean.private (here a copy), which Lean loads. A linked or the run's
+  -- own file is not the toolchain's, so these modules must be pinned.
+  let tcDir ← invPkg "cf-inv-tcshadow" "[96, 128, 96]"
+  let tcPins ← pin tcDir
+  let sysLib : FilePath := c.sysroot / "lib" / "lean"
+  check "the toolchain's Init.Core has an .olean.private" (← (sysLib / "Init/Core.olean.private").pathExists)
+  let o ← IO.Process.output { cmd := "cp", args := #["-rs", (sysLib / "Init").toString, (tcDir / "Init").toString] }
+  check "the run mirrors the toolchain's Init with links" (o.exitCode == 0) o.stderr
+  for ext in ["olean", "olean.server", "olean.private", "ir.sig", "ir"] do
+    let f := sysLib / s!"Init.{ext}"
+    if ← f.pathExists then
+      let _ ← IO.Process.output { cmd := "ln", args := #["-s", f.toString, (tcDir / s!"Init.{ext}").toString] }
+  let priv := tcDir / "Init/Core.olean.private"
+  IO.FS.removeFile priv
+  IO.FS.writeBinFile priv (← IO.FS.readBinFile (sysLib / "Init/Core.olean.private"))
+  let r ← run tcDir "608060" (pins := some tcPins)
+  refused "the toolchain's Init shadowed by links and Init.Core's own .olean.private" r
+  check "it is named" (contains (why r) "imports Init" && contains (why r) "which is not a module of the pinned library") (why r)
 
 /-! ## A storage invariant over the real pinned library
 

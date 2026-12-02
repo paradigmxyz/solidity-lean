@@ -15,9 +15,10 @@ So the pinned library is named by content, of every file Lean loads for a module
 a module of the module system `.olean.server` and `.olean.private` (`readModuleDataPartsOfMod` in
 Lean's Environment.lean, which loads them whenever they exist, and whose private part carries the
 bodies of non-exposed definitions: replacing it alone changes a loaded definition while `.olean` stays
-byte for byte the same), and `.ir.sig` and `.ir` (`readIRPartsOfMod`). `certify pin-library MODULE...`, run against the pinned
-library's build, writes its pins: for each module in the import closure of MODULE... (the toolchain's own modules
-aside, see below), which of those files it has and the SHA-256 of each. check-final reads the pins from the file
+byte for byte the same), and `.ir.sig` and `.ir` (`readIRPartsOfMod`).
+`certify pin-library MODULE...`, run against the pinned library's build, writes its pins: for each
+module in the import closure of MODULE... (the toolchain's own modules aside, see below), which of
+those files it has and the SHA-256 of each. check-final reads the pins from the file
 `CERTIFY_LIBRARY_PINS` names, and requires the module that declares each declaration the invariant
 rests on, and every module it imports, directly or not, to be pinned, with exactly the pinned files
 and each file's exact bytes: a file the pins lack, a pinned file that is missing, or any changed byte
@@ -27,7 +28,12 @@ file's own SHA-256, so a reader can match it to the pins published with the libr
 
 The toolchain's modules (`Init`, `Std`, `Lean`, `Lake` under the sysroot's `lib/lean`) are not
 pinned: they are the checker's own, the ones it runs with, and the same rule every other check here
-uses.
+uses. A module counts as the toolchain's only when every file Lean loads for it (`parts`, named from
+the `.olean` the search path finds) is a file in a directory under the sysroot's `lib/lean`, not a
+symbolic link: a run's directory earlier on the search path can hold a module of a toolchain name
+whose `.olean` links to the toolchain's while its `.olean.private` is the run's own, and Lean loads
+that one. The walk goes on through the toolchain's modules too, since one of them can import a
+module the run shadows.
 
 NOTE: the files are hashed after check-final imported them, from the paths Lean derives from the
 search path. A run that swaps a file and restores it while check-final runs is not caught: the
@@ -85,16 +91,32 @@ def filesOf (olean : System.FilePath) : IO (Array File) := do
 def toolchainLib : IO String := do
   return (← IO.FS.realPath ((← findSysroot) / "lib" / "lean")).toString ++ "/"
 
-/-- The modules of ENV outside the toolchain, imports first, each with the path of its `.olean` as
-Lean finds it (the other parts are named from it, as Lean names them). -/
-def libraryModules (env : Environment) : IO (Array (Name × System.FilePath × List Name)) := do
+/-- Whether every file Lean loads for the module whose `.olean` is OLEAN, as the search path finds it,
+is the toolchain's: each of its `parts` that exists is a file, not a symbolic link, in a directory
+under SYS (the module docstring). -/
+def inToolchain (sys : String) (olean : System.FilePath) : IO Bool := do
+  for (_, f) in parts olean do
+    if ← f.pathExists then
+      let some dir := f.parent | return false
+      let some name := f.fileName | return false
+      let real ← realPathStr f
+      unless real == s!"{← realPathStr dir}/{name}" && real.startsWith sys do return false
+  return true
+
+/-- The modules of ENV, imports first, each with the path of its `.olean` as Lean finds it (the
+other parts are named from it, as Lean names them), its imports and whether it is the toolchain's. -/
+def modulesOf (env : Environment) : IO (Array (Name × System.FilePath × List Name × Bool)) := do
   let sys ← toolchainLib
   let mut out := #[]
   for m in env.header.moduleNames, d in env.header.moduleData do
     let olean ← findOLean m
-    unless (← realPathStr olean).startsWith sys do
-      out := out.push (m, olean, d.imports.toList.map (·.module))
+    out := out.push (m, olean, d.imports.toList.map (·.module), ← inToolchain sys olean)
   return out
+
+/-- The modules of ENV outside the toolchain, imports first, each with its `.olean`'s path and its
+imports. -/
+def libraryModules (env : Environment) : IO (Array (Name × System.FilePath × List Name)) := do
+  return (← modulesOf env).filterMap fun (m, olean, imports, tc) => if tc then none else some (m, olean, imports)
 
 /-- The pins of every module of ENV outside the toolchain (`certify pin-library`). -/
 def pinsOf (env : Environment) : IO Pins := do
@@ -117,8 +139,9 @@ def authenticate (env : Environment) (names : List Name) : IO (Except String (Ar
   unless pins.kind == pinsKind do
     return .error s!"the pins file {file} is not certify pin-library's (kind {pins.kind})"
   let pinned : Std.HashMap String (Array File) := pins.modules.foldl (init := {}) fun m p => m.insert p.module p.files
-  let mods ← libraryModules env
-  let byName : Std.HashMap Name (System.FilePath × List Name) := mods.foldl (init := {}) fun m (n, p, i) => m.insert n (p, i)
+  let mods ← modulesOf env
+  let byName : Std.HashMap Name (System.FilePath × List Name × Bool) :=
+    mods.foldl (init := {}) fun m (n, p, i, tc) => m.insert n (p, i, tc)
   -- Each module's files are hashed once.
   let mut digest : Std.HashMap Name (Array File) := {}
   let mut out := #[]
@@ -132,8 +155,12 @@ def authenticate (env : Environment) (names : List Name) : IO (Except String (Ar
       todo := todo.tail!
       if seen.contains k then continue
       seen := seen.insert k
-      -- A toolchain module: not pinned (the module docstring).
-      let some (olean, imports) := byName[k]? | continue
+      let some (olean, imports, tc) := byName[k]?
+        | return .error s!"{n} is declared by {m}, whose closure names {k}, a module this environment does not have"
+      -- A toolchain module: not pinned, but its imports are walked (the module docstring).
+      if tc then
+        todo := imports ++ todo
+        continue
       let via := if k == m then "" else s!" imports {k}, which"
       let some want := pinned[k.toString]?
         | return .error s!"{n} is declared by {m}, which{via} is not a module of the pinned library ({olean})"
