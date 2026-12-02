@@ -193,7 +193,8 @@ fails on a failed command, any OOM event (the cap was hit, with or without a kil
 unreadable value. [mem_gate.py](mem_gate.py) loads
 every record and fails when an expected step has none, the set is empty, a cap is unbounded or
 above `MemTotal`, swap is not 0, `oom` or `oom_kill` is above 0, or a peak is above its cap. The workflow
-turns swap off before anything else, runs every heavy step with a 6G cap (it fits the 8 GB
+turns swap off before anything else, runs the EthLib build with a 7G cap and every other heavy step
+with a 6G cap (the build's peak, page cache included, once went 92 KiB over 6G) (it fits the 8 GB
 GitHub-hosted runner, and each step runs one process at a time: the runners are single
 processes and Lake builds with the runner's few cores), uploads the records, and ends with the
 gate; it also records the runner's MemTotal and SwapTotal ([runner_memory.py](runner_memory.py)).

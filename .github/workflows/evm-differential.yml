@@ -46,6 +46,9 @@ jobs:
       # GitHub-hosted runner with room for the runner itself; the steps run one process at a
       # time (the runners are single processes, and Lake builds with the runner's few cores).
       MEMORY_CAP: 6G
+      # The EthLib build (Mathlib cache unpack and Lake) peaks at the 6G cap, page cache included,
+      # and once ran 92 KiB over it; it gets 7G, still under the runner's 7.75 GiB MemTotal.
+      BUILD_MEMORY_CAP: 7G
       MEMORY_RECORDS: ${{ github.workspace }}/out/memory
     steps:
       # Swap goes first, before anything is built, so no step can page.
@@ -122,7 +125,7 @@ jobs:
         env:
           UV_PYTHON_PREFERENCE: only-managed
         run: |
-          conformance/evm/differential/scoped.sh build-ethlib "$MEMORY_CAP" "$MEMORY_RECORDS" \
+          conformance/evm/differential/scoped.sh build-ethlib "$BUILD_MEMORY_CAP" "$MEMORY_RECORDS" \
             bash -c 'cd .ethlib && lake exe cache get && lake build --wfail EthLib Exports &&
               uv sync --frozen --extra test --python 3.12'
 

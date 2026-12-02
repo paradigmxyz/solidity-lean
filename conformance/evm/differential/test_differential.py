@@ -11,6 +11,7 @@ import hashlib
 import json
 import os
 import random
+import re
 import subprocess
 import sys
 import tempfile
@@ -684,6 +685,18 @@ class Memory(unittest.TestCase):
                                   "--expect", "s"], capture_output=True, text=True, check=False)
             self.assertEqual(run.returncode, 1)
             self.assertEqual(mem_gate.gate({"s": self.good()}, [], []), ["no expected steps"])
+
+    def test_the_workflow_caps_fit_the_runner(self):
+        # Every cap the workflow gives a step is finite and under the hosted runner's MemTotal
+        # (8122092 kB, recorded by runner_memory.py), and the EthLib build has its own cap.
+        text = (HERE.parent.parent.parent / ".github/workflows/evm-differential.yml").read_text()
+        caps = dict(re.findall(r"^ +([A-Z_]*MEMORY_CAP): (\d+)G$", text, re.MULTILINE))
+        self.assertEqual(sorted(caps), ["BUILD_MEMORY_CAP", "MEMORY_CAP"])
+        for name, gib in caps.items():
+            self.assertLess(int(gib) * 2**30, 8122092 * 1024, name)
+        self.assertIn('scoped.sh build-ethlib "$BUILD_MEMORY_CAP"', text)
+        used = set(re.findall(r'scoped\.sh \S+ "\$([A-Z_]+)"', text))
+        self.assertTrue(used and used <= set(caps), used)
 
     def test_the_gate_refuses_a_peak_above_the_cap(self):
         self.assertTrue(any("above its cap" in p
