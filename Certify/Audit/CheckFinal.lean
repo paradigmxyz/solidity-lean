@@ -272,6 +272,136 @@ instance : Detach Certify.Negative.Final.Refusal := ⟨fun
   | .resource n c m => .resource (Detach.detach n) c (Detach.detach m)
   | .alreadyPresent n => .alreadyPresent (Detach.detach n)
   | .notReplayable n w => .notReplayable (Detach.detach n) (Detach.detach w)⟩
+/-- The deployment check-final bound an assumed storage invariant to (the `invariant_deployment` field
+of its result): the run's creation bytes and constructor argument words, the lifecycle statements
+that use them, the library declarations with the SHA-256 of the pinned olean each comes from, and the
+SHA-256 of the pins file that pins them (Certify/Audit/LibraryTrust.lean). -/
+structure InvariantDeployment where
+  init_sha256 : String
+  init_bytes : Nat
+  ctor_args : Array String
+  lifecycle : Array String
+  library : Array LibraryTrust.Row
+  library_pins_sha256 : String
+  deriving ToJson, FromJson
+
+/-- What the storage-invariant gate decided (`invariantGate`): its refusal, as what it says and its
+class, or the deployment it bound (`InvariantDeployment` as JSON; null when the statement assumes no
+storage invariant). Detached, so that it outlives the statement module's environment. -/
+structure InvariantVerdict where
+  refusal? : Option (String × Certify.Class) := none
+  deployment : JVal := .null
+  deriving Inhabited
+
+instance : Detach InvariantVerdict where
+  detach v := InvariantVerdict.mk (Detach.detach v.refusal?) (Detach.detach v.deployment)
+
+/-- The storage-invariant gate, in the statement module's environment SENV, on the statement value
+SVAL and the premise audit's findings PFS: what binds an assumed `CleanHigh` to the run's bytes, its
+deployment and the pinned library (the module docstring of Certify/Audit/Premises.lean, and
+Verify/ShapeCleanHigh.lean). It runs where the premise audit does, since both read the statement's
+expressions, and check-final reports its verdict where the premise audit's is reported. -/
+def invariantGate (senv : Environment) (ns stmtMod : Name) (sval : Expr) (pfs : Array Premises.Finding)
+    (hex? init? : Option String) (ctorArgs? : Option (List Nat)) : IO InvariantVerdict := do
+  let refuse (msg : String) (cls : Certify.Class := .checkerRefused) : IO InvariantVerdict :=
+    pure { refusal? := some (msg, cls) }
+  -- A storage invariant holds of reachable storage only while the contract's own code is the only
+  -- writer of its storage: refused for bytes that can run another's code on it or be recreated.
+  -- The bytes scanned are the run's own (HEX, through the fresh-byte gate) and the very code of
+  -- every certified shape whose valid calls assume the invariant.
+  let invs := pfs.filter (fun f => f.kind == .invariant && f.position == "hypothesis")
+  if invs.isEmpty then return {}
+  let rb := ns ++ `runtimeBytes
+  let some hex := hex?
+    | return ← refuse s!"premises: a storage invariant is assumed, so check-final needs the run's bytes (HEX): the bytes it scans for DELEGATECALL, CALLCODE and SELFDESTRUCT must be the certified runtime" .bytecodeBound
+  if let some why := freshByteGate senv ns stmtMod sval hex then
+    return ← refuse s!"fresh-byte gate: {why}" .bytecodeBound
+  let some (.defnInfo d) := senv.find? rb
+    | return ← refuse s!"premises: a storage invariant is assumed, but {stmtMod} defines no {rb} to check for DELEGATECALL, CALLCODE and SELFDESTRUCT"
+  let some bytes := natList? d.value
+    | return ← refuse s!"premises: {rb} is not a list literal"
+  -- ⟨(runtimeBytes.map UInt8.ofNat).toArray⟩, as runtimeCode builds the code of a byte list
+  let want := mkApp (mkConst ``ByteArray.mk) (mkApp2 (mkConst ``List.toArray [levelZero]) (mkConst ``UInt8)
+    (mkApp4 (mkConst ``List.map [levelZero, levelZero]) (mkConst ``Nat) (mkConst ``UInt8) (mkConst ``UInt8.ofNat) (mkConst rb)))
+  -- An occurrence in a bound claim's own valid calls runs no code: its shape's occurrence binds it.
+  for f in invs.filter (·.invClaimOf?.isNone) do
+    let some code := f.invCode?
+      | return ← refuse s!"premises: the certified shape whose valid calls assume {f.premise} runs code that is not closed, so it is not bound to {rb}" .bytecodeBound
+    let act : Meta.MetaM Bool := try Meta.withTransparency .default (Meta.isDefEq code want) catch _ => pure false
+    let same ← match ← ((act.run' {} {}).toIO (← Premises.walkContext) { env := senv }).toBaseIO with
+      | .ok (b, _) => pure b
+      | .error _ => pure false
+    unless same do
+      return ← refuse s!"premises: the certified shape whose valid calls assume {f.premise} runs {code}, not the code of {rb}" .bytecodeBound
+  if let some (pc, op) := foreignWriter? bytes then
+    return ← refuse s!"premises: a storage invariant is assumed, but the runtime bytes contain {op} at {pc}, which lets code other than the contract's write its storage"
+  -- The declarations that carry the invariant are the library's own, not ones a run declares
+  -- under the same names: from the library's modules, and the same by content (below).
+  let exact := invs.filter (·.invClaimOf?.isNone)
+  let shapeMods : List (Name × Name) := [
+    (`SolidCore.Verify.Generic.TranslationAt, `Verify.Generic.Expected),
+    (`SolidCore.Verify.Generic.CertifiedAt, `Verify.Generic.Expected),
+    (`SolidCore.Refinement.Shapes.Compiled, `Verify.ShapeGeneric),
+    (`SolidCore.Refinement.Shapes.Certified, `Verify.Shapes)]
+  let mut canon : List (Name × Name) := [(Premises.invariantClaim, `Verify.ShapeCleanHigh),
+    (Premises.cleanValidName, `Verify.ShapeCleanHigh), (Premises.cleanHighName, `Verify.ShapeCleanHigh),
+    (Premises.lifecycleClaim, `Verify.Lifecycle.Route)]
+  for f in exact do
+    if let some sn := f.invShape?.bind (·.1.getAppFn.constName?) then
+      if let some m := shapeMods.lookup sn then canon := (sn, m) :: canon
+  for (n, m) in canon do
+    let declared := (senv.getModuleIdxFor? n).bind (senv.header.moduleNames[·.toNat]?)
+    unless declared == some m do
+      return ← refuse s!"premises: a storage invariant is assumed, but {n} is declared by {declared.getD `none}, not the library's {m}"
+  -- The deployment the lifecycle statement proves is the run's: its creation code is the
+  -- statement module's initBytes, which are the run's creation bytes (--init), and its
+  -- constructor argument words are the run's (--ctor-args, or the request's).
+  let some initHex := init?
+    | return ← refuse s!"premises: a storage invariant is assumed, so check-final needs the run's creation code (--init HEX) to bind the deployment that starts it" .bytecodeBound
+  let some initWant := hexBytes? initHex
+    | return ← refuse "premises: --init is not lowercase hex" .bytecodeBound
+  let ib := ns ++ `initBytes
+  let some (.defnInfo di) := senv.find? ib
+    | return ← refuse s!"premises: a storage invariant is assumed, but {stmtMod} defines no {ib}, the creation bytes its lifecycle statement runs" .bytecodeBound
+  unless senv.getModuleIdxFor? ib == senv.getModuleIdx? stmtMod do
+    return ← refuse s!"premises: {ib} is not declared by {stmtMod}" .bytecodeBound
+  let some initGot := natList? di.value
+    | return ← refuse s!"premises: {ib} is not a list literal" .bytecodeBound
+  unless initGot == initWant do
+    return ← refuse s!"premises: {ib} ({initGot.length} bytes) is not the {initWant.length} creation bytes of this run" .bytecodeBound
+  let some ws := ctorArgs?
+    | return ← refuse "premises: a storage invariant is assumed, so check-final needs the run's constructor arguments (--ctor-args, or the request's)" .bytecodeBound
+  let initCode := mkApp (mkConst ``ByteArray.mk) (mkApp2 (mkConst ``List.toArray [levelZero]) (mkConst ``UInt8)
+    (mkApp4 (mkConst ``List.map [levelZero, levelZero]) (mkConst ``Nat) (mkConst ``UInt8) (mkConst ``UInt8.ofNat) (mkConst ib)))
+  let wsLit := toExpr ws
+  for f in exact do
+    let some (ic, wsE) := f.invLife?
+      | return ← refuse s!"premises: the lifecycle statement that binds {f.premise} names creation code or arguments that are not closed" .bytecodeBound
+    let act : Meta.MetaM (Bool × Bool) := do
+      let eq (a b : Expr) : Meta.MetaM Bool := try Meta.withTransparency .default (Meta.isDefEq a b) catch _ => pure false
+      return (← eq ic initCode, ← eq wsE wsLit)
+    let (okI, okW) ← match ← ((act.run' {} {}).toIO (← Premises.walkContext) { env := senv }).toBaseIO with
+      | .ok (b, _) => pure b
+      | .error _ => pure (false, false)
+    unless okI do
+      return ← refuse s!"premises: the lifecycle statement that binds {f.premise} runs {ic}, not the code of {ib}" .bytecodeBound
+    unless okW do
+      return ← refuse s!"premises: the lifecycle statement that binds {f.premise} deploys with {wsE}, not the run's constructor arguments {ws}" .bytecodeBound
+  -- Each declaration's module and everything that module imports are the pinned library's oleans,
+  -- byte for byte (CERTIFY_LIBRARY_PINS): a module of the library's name, one shadowing a library
+  -- import, or the library rebuilt from other sources is refused here.
+  let names := canon.map (·.1) |>.eraseDups
+  let (lib, pinsSha) ← match ← LibraryTrust.authenticate senv names with
+    | .ok r => pure r
+    | .error why => return ← refuse s!"premises: a storage invariant is assumed, but {why}" .bytecodeBound
+  let dep : InvariantDeployment := {
+    init_sha256 := Certify.Sha256.hexDigest ⟨(initWant.map UInt8.ofNat).toArray⟩
+    init_bytes := initWant.length
+    ctor_args := (ws.map toString).toArray
+    lifecycle := (exact.filterMap (·.invLife?)).map fun (ic, w) => s!"{ic} {w}"
+    library := lib
+    library_pins_sha256 := pinsSha }
+  return { deployment := Premises.jvalOf (toJson dep) }
 
 /-- What check-final reads in the statement module's own environment, which it frees before the
 next import: the statement's type and value, the premise audit of the value
@@ -281,11 +411,12 @@ structure StmtFacts where
   value? : Option Expr
   premises : Array JVal × Option String := (#[], none)
   fresh : Option (Bool × String) := none
+  invariant : InvariantVerdict := {}
   deriving Inhabited
 
 instance : Detach StmtFacts where
   detach f := StmtFacts.mk (Detach.detach f.type) (Detach.detach f.value?) (Detach.detach f.premises)
-    (Detach.detach f.fresh)
+    (Detach.detach f.fresh) (Detach.detach f.invariant)
 
 /-- The proof module's kernel replay (`Certify.Negative.Final.replayOn`) in environments of its own
 (`withReplayEnvs`): its declarations, as the final module's closure resolves them, checked again on
@@ -327,7 +458,8 @@ so that the command needs the memory of the largest rather than of all three: th
 replay (`replayVerdict`, the final module's closure and the closure of the proof module's imports from
 one load), and the final module's (every other check). Each refusal is reported where
 the checks reach it, in the order they are listed in the module's header. -/
-def check (name proofMod : String) (hex? : Option String) (modRoot : String := name) :
+def check (name proofMod : String) (hex? : Option String) (modRoot : String := name)
+    (init? : Option String := none) (ctorArgs? : Option (List Nat) := none) :
     IO (UInt32 × Array (String × JVal)) := do
   let cmd := "check-final"
   let stmtMod := (modRoot ++ ".Statement").toName
@@ -361,6 +493,10 @@ def check (name proofMod : String) (hex? : Option String) (modRoot : String := n
       facts := { facts with premises := (pfs.map (·.toJVal), perr?) }
       if let some hex := hex? then
         facts := { facts with fresh := freshByteVerdict senv ns stmtMod sval hex }
+      -- The storage-invariant gate reads the premise audit's findings, so it runs here too, and only
+      -- where the audit passed.
+      if perr?.isNone then
+        facts := { facts with invariant := ← invariantGate senv ns stmtMod sval pfs hex? init? ctorArgs? }
     return .ok facts
   let facts ← match stmtFacts with
     | .ok f => pure f
@@ -444,6 +580,10 @@ def check (name proofMod : String) (hex? : Option String) (modRoot : String := n
     let svalJ := svalJ.push ("premises", .arr pfs)
     if let some why := perr? then
       return ← no s!"premises: {why}" svalJ
+    -- The storage-invariant gate (`invariantGate`), which ran in the statement module's environment.
+    if let some (why, cls) := facts.invariant.refusal? then
+      return ← no why svalJ cls
+    let invDep := facts.invariant.deployment
     -- Every declaration of every module this run generated that the final reaches (the modules
     -- under NAME's root: the statement, the proofs, the stages, the joins and their obligations),
     -- not only the final's own closure: a declaration nothing uses still may not rest on sorryAx or
@@ -470,7 +610,7 @@ def check (name proofMod : String) (hex? : Option String) (modRoot : String := n
     -- read here are only as good as the kernel replay of final's closure (`certify replay`).
     let rows ← moduleRows env
     return (0, #[("ok", .bool true), ("command", .str cmd)] ++ base ++ svalJ ++ #[
-      ("module_axioms", guardJ), ("fresh", fresh),
+      ("module_axioms", guardJ), ("fresh", fresh), ("invariant_deployment", invDep),
       ("message", .str s!"{finalThm} : {stmt} (module {stmtMod}, which does not import {proofMod}); axioms {axs.toList}"),
       ("modules", .arr (rows.map (·.toJson)))])
 
