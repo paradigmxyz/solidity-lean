@@ -1018,14 +1018,17 @@ def invariantTests (c : Ctx) : T Unit := do
   -- declared outside the library's module.
   let invPkg (name bytes : String) (other : Option String := none) (prog := "2") (init := "initcode")
       (ws := "[]") (canonical := true) (deploy : Option String := none) (rebuilt := false)
-      (modLife : Option String := none) (initLit := "[1, 2]") : IO FilePath :=
+      (modLife : Option String := none) (initLit := "[1, 2]") (viaStd := false) : IO FilePath :=
+    -- VIA_STD: the library's modules import the toolchain's Std and no Init of their own (prelude), so
+    -- they reach Init only through a toolchain module.
+    let std := if viaStd then "prelude\nimport Std.Data.HashMap\n" else ""
     fixture c name ((deploy.map (fun src => [("SolidCore.Refinement.Deploy", src)])).getD [] ++
-      [("Verify.ShapeCleanHigh", cleanMod ++ (if rebuilt then "theorem rebuilt : True := trivial\n" else "")), ("Verify.ShapeGeneric", genericMod),
-        ("Verify.Generic.Expected", expectedMod)] ++
+      [("Verify.ShapeCleanHigh", std ++ cleanMod ++ (if rebuilt then "theorem rebuilt : True := trivial\n" else "")),
+        ("Verify.ShapeGeneric", std ++ genericMod), ("Verify.Generic.Expected", std ++ expectedMod)] ++
       (if canonical then [("Verify.Lifecycle.Route", match modLife with
         | some body => "module\nnamespace Verify.Lifecycle\npublic structure Statement (fuel c : Nat) (initcode code : ByteArray) (ws : List Nat) (s : Nat → Nat) : Prop where\n  ok : c = c\n" ++
             s!"def aux : Nat := {body}\nend Verify.Lifecycle\n"
-        | none => (if deploy.isSome then "import SolidCore.Refinement.Deploy\n" else "") ++ lifeMod)] else []) ++
+        | none => std ++ (if deploy.isSome then "import SolidCore.Refinement.Deploy\n" else "") ++ lifeMod)] else []) ++
       [("ShapesStub", "import Verify.ShapeCleanHigh\nimport Verify.ShapeGeneric\nimport Verify.Generic.Expected\n" ++
           (if canonical then "import Verify.Lifecycle.Route\n" else "") ++ shapesStub ++ (if canonical then "" else lifeMod)),
       ("n.Helper", "import ShapesStub\n" ++ helperClean),
@@ -1181,28 +1184,41 @@ def invariantTests (c : Ctx) : T Unit := do
   -- Lean then resolves every Init module there, so the run mirrors the toolchain's Init with links
   -- and gives Init.Core its own .olean.private (here a copy), which Lean loads. A linked or the run's
   -- own file is not the toolchain's, so these modules must be pinned.
-  let tcDir ← invPkg "cf-inv-tcshadow" "[96, 128, 96]"
-  let tcPins ← pin tcDir
   let sysLib : FilePath := c.sysroot / "lib" / "lean"
   check "the toolchain's Init.Core has an .olean.private" (← (sysLib / "Init/Core.olean.private").pathExists)
-  let o ← IO.Process.output { cmd := "cp", args := #["-rs", (sysLib / "Init").toString, (tcDir / "Init").toString] }
-  check "the run mirrors the toolchain's Init with links" (o.exitCode == 0) o.stderr
-  for ext in ["olean", "olean.server", "olean.private", "ir.sig", "ir"] do
-    let f := sysLib / s!"Init.{ext}"
-    if ← f.pathExists then
-      let _ ← IO.Process.output { cmd := "ln", args := #["-s", f.toString, (tcDir / s!"Init.{ext}").toString] }
-  let priv := tcDir / "Init/Core.olean.private"
-  IO.FS.removeFile priv
-  IO.FS.writeBinFile priv (← IO.FS.readBinFile (sysLib / "Init/Core.olean.private"))
+  let mirrorInit (d : FilePath) : IO Bool := do
+    let o ← IO.Process.output { cmd := "cp", args := #["-rs", (sysLib / "Init").toString, (d / "Init").toString] }
+    for ext in ["olean", "olean.server", "olean.private", "ir.sig", "ir"] do
+      let f := sysLib / s!"Init.{ext}"
+      if ← f.pathExists then
+        let _ ← IO.Process.output { cmd := "ln", args := #["-s", f.toString, (d / s!"Init.{ext}").toString] }
+    let priv := d / "Init/Core.olean.private"
+    IO.FS.removeFile priv
+    IO.FS.writeBinFile priv (← IO.FS.readBinFile (sysLib / "Init/Core.olean.private"))
+    return o.exitCode == 0
+  let tcDir ← invPkg "cf-inv-tcshadow" "[96, 128, 96]"
+  let tcPins ← pin tcDir
+  check "the run mirrors the toolchain's Init with links" (← mirrorInit tcDir)
   let r ← run tcDir "608060" (pins := some tcPins)
   refused "the toolchain's Init shadowed by links and Init.Core's own .olean.private" r
   check "it is named" (contains (why r) "imports Init" && contains (why r) "which is not a module of the pinned library") (why r)
+  -- The same shadow reached only through a toolchain module: library modules that import Std and no
+  -- Init of their own. The walk goes on through Std's imports to the shadowed Init.
+  let stdDir ← invPkg "cf-inv-tcshadow-std" "[96, 128, 96]" (viaStd := true)
+  let stdPins ← pin stdDir
+  let r ← run stdDir "608060" (pins := some stdPins)
+  check "check-final accepts library modules that reach Init only through Std" (verdict r).ok s!"{r.out}{r.err}"
+  check "the run mirrors the toolchain's Init with links beside them" (← mirrorInit stdDir)
+  let r ← run stdDir "608060" (pins := some stdPins)
+  refused "the toolchain's Init shadowed, reached only through the toolchain's Std" r
+  check "it is named" (contains (why r) "imports Init" && contains (why r) "which is not a module of the pinned library") (why r)
   -- The byte literals check-final reads are the values Lean has: a byte under an OfNat instance other
-  -- than instOfNatNat shows one number and is another, so it is no literal.
-  let r ← run (← invPkg "cf-inv-ofnat" "[96, 128, @OfNat.ofNat Nat 96 ⟨97⟩]") "608060"
+  -- than instOfNatNat shows one number and is another, so it is no literal. The shown number is a raw
+  -- literal (nat_lit), as in the elaborated form of an ordinary numeral, so only the instance differs.
+  let r ← run (← invPkg "cf-inv-ofnat" "[96, 128, @OfNat.ofNat Nat (nat_lit 96) ⟨97⟩]") "608060"
   refused "runtime bytes with a byte whose OfNat instance is not instOfNatNat" r
   check "it is named" (contains (why r) "runtimeBytes is not a list literal") (why r)
-  let r ← run (← invPkg "cf-inv-ofnat-init" "[96, 128, 96]" (initLit := "[1, @OfNat.ofNat Nat 2 ⟨3⟩]")) "608060"
+  let r ← run (← invPkg "cf-inv-ofnat-init" "[96, 128, 96]" (initLit := "[1, @OfNat.ofNat Nat (nat_lit 2) ⟨3⟩]")) "608060"
   refused "creation bytes with a byte whose OfNat instance is not instOfNatNat" r
   check "it is named" (contains (why r) "initBytes is not a list literal") (why r)
 
