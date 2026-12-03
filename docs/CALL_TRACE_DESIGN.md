@@ -428,5 +428,5 @@ position, full interleaving only after SolidCore records event/call order.
    (a log answer per call, shared by every MIR and EVM IR semantics). (a) and (c) look provable
    from EthLib (no SELFDESTRUCT in the checked code, Cancun's rule for pre-existing accounts; memory and
    gas bound the output). Slice 1 proves (a) and (c) from EthLib and replaces (b) by `RunLogsNoneIn`,
-   a fact of the one run (its outer frame ends with no log), which its statement carries explicitly,
-   contrary to §4.2's "no other premise" (CALL_TRACE_SLICE1.md).
+   a fact of the one run (its outer frame has no log if it ends normally or reverts), which its
+   statement carries explicitly, contrary to §4.2's "no other premise" (CALL_TRACE_SLICE1.md).

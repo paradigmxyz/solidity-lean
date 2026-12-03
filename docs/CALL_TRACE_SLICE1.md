@@ -24,10 +24,12 @@ and the universal forms `openTrace_of_check_callee` and `open_trace` under `NoCa
 ## What is proved
 
 **Per run** (`Open.source_bytes_run`, StrategyVault; the same for Harvester):
-- Setting: a well-formed environment (other accounts may hold any code, so a callee may reenter), a call
-  of the scope, any gas below 2^256.
-- Premise `RunLogsNoneIn env gas code call`: the frame of the contract's message, run from env's state,
-  ends with an empty log array, before any rollback.
+- Setting: an environment whose other accounts have distinct addresses below 2^160, neither the
+  contract's nor the caller's (`env.WF`), and may hold any code, so a callee may reenter; a call of the
+  scope; any gas below 2^256.
+- Premise `RunLogsNoneIn env gas code call`: if the frame of the contract's message, run from env's
+  state, ends normally or reverts, it ends with an empty log array, before any rollback. It puts no
+  condition on a frame that halts exceptionally.
 - Claim: each **admitted** run (one that returns an observation and meets the premise) has an observation
   that is SolidCore's result of the checked source under some lawful strategy, or the run halted
   exceptionally, failed, and left the contract's storage and logs unchanged.
@@ -36,14 +38,17 @@ and the universal forms `openTrace_of_check_callee` and `open_trace` under `NoCa
 
 **What the premise says.** `RunLogsNoneIn` is one fact of the run, not the claim that no callee ever
 logged.
-- It implies that no callee the run took back on success logged: a successful callee's logs are
-  appended to the caller's (`AssembleTraceCutQV.child_logs_of_fin`), and a frame never drops a log
+- When the outer frame ends normally or reverts, it implies that no callee the run took back on
+  success logged: a successful callee's logs are appended to the caller's
+  (`AssembleTraceCutQV.child_logs_of_fin`), and a frame never drops a log
   (`AssembleTraceLogs.logs_prefix_runFrame`, any runner, every step of EthLib, no premise).
 - It says nothing about a callee that logged and then reverted or failed: EthLib drops such a callee's
   logs, so they never reach the array.
-- A run whose outer frame ends with logs (a callee that logged and succeeded, say) is not admitted. The
-  theorem makes no claim about it, and such a run need not halt exceptionally. Callee logs are not
-  modelled in SolidCore's observation; changing the shared SolarTV machine to carry them is out of scope.
+- It says nothing about a run whose outer frame halts exceptionally: such a run meets it whatever its
+  callees logged.
+- A run whose outer frame ends normally or reverts with logs (a callee that logged and succeeded, say)
+  is not admitted, and the theorem makes no claim about it. Callee logs are not modelled in SolidCore's
+  observation; changing the shared SolarTV machine to carry them is out of scope.
 - The other callee facts are proved from EthLib: the contract's account persists (by the nonce
   invariant), and a callee's output fits a word.
 
@@ -61,8 +66,9 @@ logged.
   (`setSelfStorage`, `storage_of_tx`, §11.8).
 - The generic form is `AssembleTraceCallee.trace_source_bytes_in_logsE`.
 
-**Shape:** `OpenTrace` (Verify/ShapeTrace.lean) in the environments all of whose in-scope runs log
-nothing (`openTrace_of_check_logs`, `Open.open_trace_logs`).
+**Shape:** `OpenTrace` (Verify/ShapeTrace.lean) in the environments in which every in-scope run whose
+outer frame ends normally or reverts ends with no log (`openTrace_of_check_logs`,
+`Open.open_trace_logs`).
 
 **What is not proved.** This is observable refinement of each admitted run, not an equivalence of call
 traces. It does not prove:
@@ -120,8 +126,8 @@ traces. It does not prove:
 ## Differential
 
 A SolidCore replay of revm's own CALL outcomes agrees on every slice-1 case. The cases with a callee that
-logs and succeeds mismatch, as designed: their outer frame ends with logs, so they are not admitted (they
-fail `RunLogsNoneIn`). forge: 10/10.
+logs and succeeds mismatch, as designed: their outer frame ends normally or reverts with logs, so they
+fail `RunLogsNoneIn` and are not admitted. forge: 10/10.
 
 ## Deviations from the design (§11)
 
