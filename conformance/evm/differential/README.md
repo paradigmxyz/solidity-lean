@@ -8,13 +8,13 @@ same specification, and fails on any call where the two differ.
 
 ## The runtimes
 
-[runtimes.json](runtimes.json) lists 26 runtime bytecodes, by the sha256 of their bytes: exactly the
+[runtimes.json](runtimes.json) lists 28 runtime bytecodes, by the sha256 of their bytes: exactly the
 runtimes this repository's checked-in certification files bind, each with every path that binds
 it. [inventory.py](inventory.py) reads every file of the repository (outside `tests/`, whose
 fixtures quote made-up sources inside strings) and extracts each runtime literal bound by a name
 the certification files use for one: `runtimeHex` and `bytecodeHex` strings, `runtimeBytes` and
 `bytecode` byte lists, `runtimeNat` numbers with their size, `runtime` from `NatCode.ofNat`, and
-every `bytecode.hex`. It finds 26 distinct runtimes, in `Certified/**` and in the other Lean
+every `bytecode.hex`. It finds 28 distinct runtimes, in `Certified/**` and in the other Lean
 files that bind one (such as [Certified/bank/Final.lean](../../../Certified/bank/Final.lean)'s
 `runtimeHex` and `runtimeBytes`). A definition of one of these names whose literal it cannot read
 is an error, never an omission.
@@ -96,12 +96,12 @@ Run on one machine from a clean checkout of this tree: every call agrees.
 
 | fork | rows (runtimes) | calls | agree | disagree | rejected or skipped | calls that succeed |
 |---|---:|---:|---:|---:|---:|---:|
-| Osaka | 26 / 26 pass | 14872 | 14872 | 0 | 0 | 5758 |
-| Cancun | 26 / 26 pass | 14872 | 14872 | 0 | 0 | 5700 |
+| Osaka | 28 / 28 pass | 17656 | 17656 | 0 | 0 | 6774 |
+| Cancun | 28 / 28 pass | 17656 | 17656 | 0 | 0 | 6712 |
 
-A row is one runtime at one fork, 52 rows in all; a row passes only when it compared at least
+A row is one runtime at one fork, 56 rows in all; a row passes only when it compared at least
 `min_calls` (30) calls and every one agreed. Rows run 160 to 2184 calls; 466 calls emit logs.
-The reference's tracer records which instructions each call executed: 2892 of the runtimes' 3535
+The reference's tracer records which instructions each call executed: 3191 of the runtimes' 4026
 instructions ran, and every opcode of [../opcodes.json](../opcodes.json) but `PUSH8` ran at least
 once (`PUSH8` was in the runtimes of the corpus that are no longer tested).
 
@@ -111,9 +111,11 @@ once (`PUSH8` was in the runtimes of the corpus that are no longer tested).
 | `24d2438e4d77b39b` | 68 | 312 | 624 | 44 / 44 | 47 / 47 |
 | `2adbc0ada80d1649` | 62 | 456 | 912 | 396 / 396 | 42 / 42 |
 | `31f5c33cf15e660c` | 1200 | 2184 | 4368 | 1109 / 1069 | 476 / 684 |
+| `36d2ec99dc1a60af` | 478 | 1464 | 2928 | 536 / 532 | 155 / 261 |
 | `42ecdc71b09d3392` | 186 | 456 | 912 | 24 / 24 | 134 / 134 |
 | `43bd25ba9b579f06` | 168 | 744 | 1488 | 270 / 266 | 92 / 106 |
 | `45b59ba1054b5b36` | 103 | 312 | 624 | 12 / 12 | 74 / 74 |
+| `4666ac4cf5afe6df` | 330 | 1320 | 2640 | 480 / 480 | 144 / 230 |
 | `4ac6a427e10e54ab` | 36 | 168 | 336 | 116 / 116 | 26 / 26 |
 | `4ebf12dcd2d28ab9` | 51 | 168 | 336 | 72 / 72 | 37 / 37 |
 | `509845d3b18cf635` | 248 | 1176 | 2352 | 435 / 435 | 157 / 173 |
@@ -210,12 +212,12 @@ On one machine with a 6G cap per step, the largest peaks were 2.09 GB (a mutant 
 * One transaction on a fresh pre-state per call: no sequences of calls (so no approval followed
   by a transfer), no creation (the runtime is placed in the state, so no init code runs), legacy
   transactions only, and two forks.
-* Only the 26 runtimes this repository's certification records bind are tested: the 33 runtimes
+* Only the 28 runtimes this repository's certification records bind are tested: the 33 runtimes
   of the outside corpus that no checked-in record binds are not claimed (see the decision above).
-* Coverage is of instructions, not paths: 643 of 3535 instructions never ran. Most are revert
+* Coverage is of instructions, not paths: 835 of 4026 instructions never ran. Most are revert
   paths behind conditions no single call meets (an error string, an allowance, a loop bound).
   The runtimes with the most unrun code are `31f5c33cf15e660c` (476 / 684), `83ee403925f2dbc4`
-  (238 / 363) and `dc9b316028e6184a` (348 / 421); the table has every runtime's count. A
+  (238 / 363) and `36d2ec99dc1a60af` (155 / 261); the table has every runtime's count. A
   mutation that only unrun code observes would go unseen.
 * A mutation shows only where the calls reach it and its effect reaches the state, logs, gas or
   status. A tracer over the reference run found: 11 runtimes execute an ADD that wraps, and 10 of
