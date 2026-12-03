@@ -1294,7 +1294,15 @@ def StateVarDecl.publicGetterBodyExpr
       match returnTy with
       | Ty.bytes | Ty.string =>
           SolidCore.Solidity.Source.Expr.storageBytes name
-      | _ => SolidCore.Solidity.Source.Expr.storage name
+      | _ =>
+          -- A `bytesN` getter returns the stored value. The header read
+          -- (`Expr.storage`) of a `bytesN` scalar is its width (`.length`), so
+          -- read the field by value, as solc's getter does.
+          match Ty.fixedBytesSize? returnTy with
+          | some _ =>
+              SolidCore.Solidity.Source.Expr.storageRead
+                SolidCore.Solidity.Source.StorageReadMode.ref name []
+          | none => SolidCore.Solidity.Source.Expr.storage name
   | _ :: _ =>
       SolidCore.Solidity.Source.Expr.storagePath name path
 

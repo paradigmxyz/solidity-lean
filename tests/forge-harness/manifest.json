@@ -14975,6 +14975,99 @@
      }
     ]
    }
+  },
+  {
+   "name": "evalorder-bytesn-getter",
+   "description": "Public getters of bytesN state variables (bytes32, packed bytes4, bytes1, bytes16) return the stored left-aligned value, not the field width; and an index whose key calls an internal function reads a bytesN base before the call, as solc does: map[next()][next()] reads map[t0] between the calls (0xa1, then 0xc3 on the second pair), data[bump()] and a packed b4[bump()] read the base before bump() clears it (0x22, 0xad), data[idx++] increments once (0x11, then 0x22), and a nested mapping base nested[next()][next()] keeps its order (42). Forge pins solc/EVM values; Lean runs the constructor and each call through SolidCore ABI dispatch with the same calldata and compares the 32 output bytes.",
+   "forge": {
+    "root": "tests/forge-harness/evalorder-bytesn-getter",
+    "match_contract": "EvalOrderBytesNGetterForgeTest",
+    "match_test": "test*",
+    "quiet": true
+   },
+   "solc_import": {
+    "source": "tests/forge-harness/evalorder-bytesn-getter/src/EvalOrderBytesNGetter.sol",
+    "contract": "EvalOrderBytesNGetterHarnessTarget",
+    "namespace": "SolidCore.Solidity.SolcAstImport.EvalOrderBytesNGetter"
+   },
+   "lean": {
+    "imports": [
+     "SolidCore.Solidity.Checked",
+     "SolidCore.Witness.Checked"
+    ],
+    "evals": [
+     {
+      "label": "importedContractAccepted",
+      "expr": "SolidCore.Solidity.SolcAstImport.EvalOrderBytesNGetter.importedContractAccepted",
+      "expect": "true"
+     },
+     {
+      "label": "data",
+      "expr": "((match SolidCore.Solidity.TypeCheck.CheckedInput.contract SolidCore.Solidity.SolcAstImport.EvalOrderBytesNGetter.importedSourceUnit \"EvalOrderBytesNGetterHarnessTarget\" with\n | .ok c =>\n   let ctx := { c.core.context with sender := 0x2000, self := 0x1000, value := 0 }\n   match SolidCore.Solidity.TypeCheck.CheckedContract.constructWithContext? 4096 c ctx SolidCore.Solidity.Source.State.empty 0x1000 0 [] with\n   | some (SolidCore.Solidity.Source.CallResult.returned d _) =>\n     (SolidCore.Solidity.TypeCheck.CheckedContract.callCalldataAtFromWithContext? 4096 c ctx d 0x1000 0x2000 0 [115, 212, 161, 58]).map (fun r => (r.success, r.output))\n   | _ => none\n | .error _ => none) == some (true, [17, 34, 51, 68, 85, 102, 119, 136, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]))",
+      "expect": "true"
+     },
+     {
+      "label": "b4",
+      "expr": "((match SolidCore.Solidity.TypeCheck.CheckedInput.contract SolidCore.Solidity.SolcAstImport.EvalOrderBytesNGetter.importedSourceUnit \"EvalOrderBytesNGetterHarnessTarget\" with\n | .ok c =>\n   let ctx := { c.core.context with sender := 0x2000, self := 0x1000, value := 0 }\n   match SolidCore.Solidity.TypeCheck.CheckedContract.constructWithContext? 4096 c ctx SolidCore.Solidity.Source.State.empty 0x1000 0 [] with\n   | some (SolidCore.Solidity.Source.CallResult.returned d _) =>\n     (SolidCore.Solidity.TypeCheck.CheckedContract.callCalldataAtFromWithContext? 4096 c ctx d 0x1000 0x2000 0 [61, 179, 251, 10]).map (fun r => (r.success, r.output))\n   | _ => none\n | .error _ => none) == some (true, [222, 173, 190, 239, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]))",
+      "expect": "true"
+     },
+     {
+      "label": "small",
+      "expr": "((match SolidCore.Solidity.TypeCheck.CheckedInput.contract SolidCore.Solidity.SolcAstImport.EvalOrderBytesNGetter.importedSourceUnit \"EvalOrderBytesNGetterHarnessTarget\" with\n | .ok c =>\n   let ctx := { c.core.context with sender := 0x2000, self := 0x1000, value := 0 }\n   match SolidCore.Solidity.TypeCheck.CheckedContract.constructWithContext? 4096 c ctx SolidCore.Solidity.Source.State.empty 0x1000 0 [] with\n   | some (SolidCore.Solidity.Source.CallResult.returned d _) =>\n     (SolidCore.Solidity.TypeCheck.CheckedContract.callCalldataAtFromWithContext? 4096 c ctx d 0x1000 0x2000 0 [108, 243, 194, 94]).map (fun r => (r.success, r.output))\n   | _ => none\n | .error _ => none) == some (true, [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 7]))",
+      "expect": "true"
+     },
+     {
+      "label": "b1",
+      "expr": "((match SolidCore.Solidity.TypeCheck.CheckedInput.contract SolidCore.Solidity.SolcAstImport.EvalOrderBytesNGetter.importedSourceUnit \"EvalOrderBytesNGetterHarnessTarget\" with\n | .ok c =>\n   let ctx := { c.core.context with sender := 0x2000, self := 0x1000, value := 0 }\n   match SolidCore.Solidity.TypeCheck.CheckedContract.constructWithContext? 4096 c ctx SolidCore.Solidity.Source.State.empty 0x1000 0 [] with\n   | some (SolidCore.Solidity.Source.CallResult.returned d _) =>\n     (SolidCore.Solidity.TypeCheck.CheckedContract.callCalldataAtFromWithContext? 4096 c ctx d 0x1000 0x2000 0 [238, 73, 80, 2]).map (fun r => (r.success, r.output))\n   | _ => none\n | .error _ => none) == some (true, [90, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]))",
+      "expect": "true"
+     },
+     {
+      "label": "b16",
+      "expr": "((match SolidCore.Solidity.TypeCheck.CheckedInput.contract SolidCore.Solidity.SolcAstImport.EvalOrderBytesNGetter.importedSourceUnit \"EvalOrderBytesNGetterHarnessTarget\" with\n | .ok c =>\n   let ctx := { c.core.context with sender := 0x2000, self := 0x1000, value := 0 }\n   match SolidCore.Solidity.TypeCheck.CheckedContract.constructWithContext? 4096 c ctx SolidCore.Solidity.Source.State.empty 0x1000 0 [] with\n   | some (SolidCore.Solidity.Source.CallResult.returned d _) =>\n     (SolidCore.Solidity.TypeCheck.CheckedContract.callCalldataAtFromWithContext? 4096 c ctx d 0x1000 0x2000 0 [145, 74, 136, 13]).map (fun r => (r.success, r.output))\n   | _ => none\n | .error _ => none) == some (true, [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]))",
+      "expect": "true"
+     },
+     {
+      "label": "map1",
+      "expr": "((match SolidCore.Solidity.TypeCheck.CheckedInput.contract SolidCore.Solidity.SolcAstImport.EvalOrderBytesNGetter.importedSourceUnit \"EvalOrderBytesNGetterHarnessTarget\" with\n | .ok c =>\n   let ctx := { c.core.context with sender := 0x2000, self := 0x1000, value := 0 }\n   match SolidCore.Solidity.TypeCheck.CheckedContract.constructWithContext? 4096 c ctx SolidCore.Solidity.Source.State.empty 0x1000 0 [] with\n   | some (SolidCore.Solidity.Source.CallResult.returned d _) =>\n     (SolidCore.Solidity.TypeCheck.CheckedContract.callCalldataAtFromWithContext? 4096 c ctx d 0x1000 0x2000 0 [184, 221, 169, 199, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1]).map (fun r => (r.success, r.output))\n   | _ => none\n | .error _ => none) == some (true, [176, 177, 178, 179, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]))",
+      "expect": "true"
+     },
+     {
+      "label": "simple",
+      "expr": "((match SolidCore.Solidity.TypeCheck.CheckedInput.contract SolidCore.Solidity.SolcAstImport.EvalOrderBytesNGetter.importedSourceUnit \"EvalOrderBytesNGetterHarnessTarget\" with\n | .ok c =>\n   let ctx := { c.core.context with sender := 0x2000, self := 0x1000, value := 0 }\n   match SolidCore.Solidity.TypeCheck.CheckedContract.constructWithContext? 4096 c ctx SolidCore.Solidity.Source.State.empty 0x1000 0 [] with\n   | some (SolidCore.Solidity.Source.CallResult.returned d _) =>\n     (SolidCore.Solidity.TypeCheck.CheckedContract.callCalldataAtFromWithContext? 4096 c ctx d 0x1000 0x2000 0 [223, 32, 26, 70]).map (fun r => (r.success, r.output))\n   | _ => none\n | .error _ => none) == some (true, [17, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]))",
+      "expect": "true"
+     },
+     {
+      "label": "simpleTwice",
+      "expr": "((match SolidCore.Solidity.TypeCheck.CheckedInput.contract SolidCore.Solidity.SolcAstImport.EvalOrderBytesNGetter.importedSourceUnit \"EvalOrderBytesNGetterHarnessTarget\" with\n | .ok c =>\n   let ctx := { c.core.context with sender := 0x2000, self := 0x1000, value := 0 }\n   match SolidCore.Solidity.TypeCheck.CheckedContract.constructWithContext? 4096 c ctx SolidCore.Solidity.Source.State.empty 0x1000 0 [] with\n   | some (SolidCore.Solidity.Source.CallResult.returned d _) =>\n     (SolidCore.Solidity.TypeCheck.CheckedContract.callCalldataAtFromWithContext? 4096 c ctx d 0x1000 0x2000 0 [50, 49, 121, 59]).map (fun r => (r.success, r.output))\n   | _ => none\n | .error _ => none) == some (true, [34, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]))",
+      "expect": "true"
+     },
+     {
+      "label": "mapIdx",
+      "expr": "((match SolidCore.Solidity.TypeCheck.CheckedInput.contract SolidCore.Solidity.SolcAstImport.EvalOrderBytesNGetter.importedSourceUnit \"EvalOrderBytesNGetterHarnessTarget\" with\n | .ok c =>\n   let ctx := { c.core.context with sender := 0x2000, self := 0x1000, value := 0 }\n   match SolidCore.Solidity.TypeCheck.CheckedContract.constructWithContext? 4096 c ctx SolidCore.Solidity.Source.State.empty 0x1000 0 [] with\n   | some (SolidCore.Solidity.Source.CallResult.returned d _) =>\n     (SolidCore.Solidity.TypeCheck.CheckedContract.callCalldataAtFromWithContext? 4096 c ctx d 0x1000 0x2000 0 [199, 123, 11, 46]).map (fun r => (r.success, r.output))\n   | _ => none\n | .error _ => none) == some (true, [161, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]))",
+      "expect": "true"
+     },
+     {
+      "label": "mapIdxTwice",
+      "expr": "((match SolidCore.Solidity.TypeCheck.CheckedInput.contract SolidCore.Solidity.SolcAstImport.EvalOrderBytesNGetter.importedSourceUnit \"EvalOrderBytesNGetterHarnessTarget\" with\n | .ok c =>\n   let ctx := { c.core.context with sender := 0x2000, self := 0x1000, value := 0 }\n   match SolidCore.Solidity.TypeCheck.CheckedContract.constructWithContext? 4096 c ctx SolidCore.Solidity.Source.State.empty 0x1000 0 [] with\n   | some (SolidCore.Solidity.Source.CallResult.returned d _) =>\n     (SolidCore.Solidity.TypeCheck.CheckedContract.callCalldataAtFromWithContext? 4096 c ctx d 0x1000 0x2000 0 [221, 46, 120, 130]).map (fun r => (r.success, r.output))\n   | _ => none\n | .error _ => none) == some (true, [195, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]))",
+      "expect": "true"
+     },
+     {
+      "label": "stateIdx",
+      "expr": "((match SolidCore.Solidity.TypeCheck.CheckedInput.contract SolidCore.Solidity.SolcAstImport.EvalOrderBytesNGetter.importedSourceUnit \"EvalOrderBytesNGetterHarnessTarget\" with\n | .ok c =>\n   let ctx := { c.core.context with sender := 0x2000, self := 0x1000, value := 0 }\n   match SolidCore.Solidity.TypeCheck.CheckedContract.constructWithContext? 4096 c ctx SolidCore.Solidity.Source.State.empty 0x1000 0 [] with\n   | some (SolidCore.Solidity.Source.CallResult.returned d _) =>\n     (SolidCore.Solidity.TypeCheck.CheckedContract.callCalldataAtFromWithContext? 4096 c ctx d 0x1000 0x2000 0 [157, 215, 59, 129]).map (fun r => (r.success, r.output))\n   | _ => none\n | .error _ => none) == some (true, [34, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]))",
+      "expect": "true"
+     },
+     {
+      "label": "packedIdx",
+      "expr": "((match SolidCore.Solidity.TypeCheck.CheckedInput.contract SolidCore.Solidity.SolcAstImport.EvalOrderBytesNGetter.importedSourceUnit \"EvalOrderBytesNGetterHarnessTarget\" with\n | .ok c =>\n   let ctx := { c.core.context with sender := 0x2000, self := 0x1000, value := 0 }\n   match SolidCore.Solidity.TypeCheck.CheckedContract.constructWithContext? 4096 c ctx SolidCore.Solidity.Source.State.empty 0x1000 0 [] with\n   | some (SolidCore.Solidity.Source.CallResult.returned d _) =>\n     (SolidCore.Solidity.TypeCheck.CheckedContract.callCalldataAtFromWithContext? 4096 c ctx d 0x1000 0x2000 0 [36, 170, 145, 124]).map (fun r => (r.success, r.output))\n   | _ => none\n | .error _ => none) == some (true, [173, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]))",
+      "expect": "true"
+     },
+     {
+      "label": "nestedIdx",
+      "expr": "((match SolidCore.Solidity.TypeCheck.CheckedInput.contract SolidCore.Solidity.SolcAstImport.EvalOrderBytesNGetter.importedSourceUnit \"EvalOrderBytesNGetterHarnessTarget\" with\n | .ok c =>\n   let ctx := { c.core.context with sender := 0x2000, self := 0x1000, value := 0 }\n   match SolidCore.Solidity.TypeCheck.CheckedContract.constructWithContext? 4096 c ctx SolidCore.Solidity.Source.State.empty 0x1000 0 [] with\n   | some (SolidCore.Solidity.Source.CallResult.returned d _) =>\n     (SolidCore.Solidity.TypeCheck.CheckedContract.callCalldataAtFromWithContext? 4096 c ctx d 0x1000 0x2000 0 [64, 4, 138, 106]).map (fun r => (r.success, r.output))\n   | _ => none\n | .error _ => none) == some (true, [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 42]))",
+      "expect": "true"
+     }
+    ]
+   }
   }
  ]
 }
