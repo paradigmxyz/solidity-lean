@@ -147,8 +147,8 @@ or a skip), and at least one call that still agrees.
 | control | change | calls that disagree (Osaka / Cancun) | runtimes |
 |---|---|---:|---:|
 | [add-overflow.patch](../controls/add-overflow.patch) | ADD one too high when the sum wraps | 177 / 177 | 10 / 10 |
-| [sstore-set-price.patch](../controls/sstore-set-price.patch) | setting a zero slot costs 20001 gas | 559 / 559 | 12 / 12 |
-| [calldataload-tail.patch](../controls/calldataload-tail.patch) | CALLDATALOAD past the end reads 0 | 420 / 512 | 17 / 24 |
+| [sstore-set-price.patch](../controls/sstore-set-price.patch) | setting a zero slot costs 20001 gas | 599 / 599 | 13 / 13 |
+| [calldataload-tail.patch](../controls/calldataload-tail.patch) | CALLDATALOAD past the end reads 0 | 528 / 620 | 19 / 26 |
 
 ## Gates that fail when they test nothing
 
@@ -204,8 +204,8 @@ peaked at 7516192768 without it and 6446518272 with a 6G high) (it fits the 8 GB
 GitHub-hosted runner, and each step runs one process at a time: the runners are single
 processes and Lake builds with the runner's few cores), uploads the records, and ends with the
 gate; it also records the runner's MemTotal and SwapTotal ([runner_memory.py](runner_memory.py)).
-On one machine with a 6G cap per step, the largest peaks were 2.09 GB (a mutant rebuild) and
-0.95 GB (the differential), with no OOM event.
+On a GitHub-hosted runner, the largest peaks were 6.38 GB (the EthLib build, under its 7G cap),
+1.33 GB (the differential) and 1.21 GB (a mutant rebuild), with no OOM event.
 
 ## Limits
 
@@ -222,10 +222,11 @@ On one machine with a 6G cap per step, the largest peaks were 2.09 GB (a mutant 
 * A mutation shows only where the calls reach it and its effect reaches the state, logs, gas or
   status. A tracer over the reference run found: 11 runtimes execute an ADD that wraps, and 10 of
   them disagree under add-overflow; in `83ee403925f2dbc4` the wrapped sum plus one never changed
-  the outcome of a call, and 4 more runtimes with an ADD (`31f5c33cf15e660c`, `54fc908d64d9873d`,
-  `8a21bc207d9dd8be`, `8d899f9ae46a7854`) never wrap it on these calls. All 12 runtimes with an
-  SSTORE set a zero slot, and all 12 disagree under sstore-set-price. 24 runtimes read call data
-  past its end with a nonzero tail, and all 24 disagree under calldataload-tail at Cancun;
+  the outcome of a call, and 4 more runtimes that execute an ADD (`31f5c33cf15e660c`,
+  `54fc908d64d9873d`, `8a21bc207d9dd8be`, `8d899f9ae46a7854`) never wrap it on these calls. All
+  13 runtimes that execute an SSTORE set a zero slot, and all 13 disagree under sstore-set-price.
+  26 runtimes read call data past its end with a nonzero tail, and all 26 disagree under
+  calldataload-tail at Cancun;
   `8d899f9ae46a7854` never does.
 * At Osaka a short call pays EIP-7623's call data floor whatever it executes, so a change whose
   only effect is the gas of a short call that reverts either way is invisible there: 7 runtimes
