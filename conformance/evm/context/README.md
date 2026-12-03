@@ -58,8 +58,12 @@ false. A harness error is not: the probe exits 1 if `runAt` gives `none` for any
 run_reference.py exits 1 if the reference raises on any case, after writing every row with a null
 result and the exception. compare.py fails a row that is not a complete observation on either
 side (a result with a boolean success, hex output, well-formed logs, storage at exactly the case's
-slots, and the list of written slots), whatever it expects, and fails an empty case file. So no
-gate row and no control passes on a missing or malformed observation.
+slots, and the list of written slots), whatever it expects, and fails an empty case file. Hex is
+strict (`0x` and hex digits only, whole bytes for output and log data), every storage key and
+value, log topic and written slot is below 2^256, and a successful environment-probe run must
+return exactly its 38 words. So no gate row and no control passes on a missing or malformed
+observation, and a missing probe word never counts as a changed one. test_compare.py holds a
+refusing test for each of these, and the job runs it first.
 
 ## Result
 
