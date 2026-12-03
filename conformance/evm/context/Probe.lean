@@ -17,7 +17,8 @@ A case is one JSON object per line, every number a `0x` hex string:
     {"id": ..., "caller": "0x..", "gas": "0x..", "code": "0x..", "calldata": "0x..",
      "callvalue": "0x..", "storage": [["0xslot", "0xvalue"], ...], "slots": ["0xslot", ...]}
 
-The result is `{"id": ..., "result": null}` when `runAt` is `none`, and otherwise
+The result is `{"id": ..., "result": null}` when `runAt` is `none` (the model gave no observation:
+the probe writes every row and then exits 1), and otherwise
 `{"id": ..., "result": {"success": .., "output": "0x..", "logs": [{"topics": ["0x..", ..],
 "data": "0x.."}, ..], "storage": [["0xslot", "0xvalue"], ..]}}`, with the observation's storage
 at each slot of `slots` (the observation is a function of every slot; the comparison asks it at
@@ -121,14 +122,16 @@ def main (args : List String) : IO UInt32 := do
   let lines := (← IO.FS.lines input).filter (· ≠ "")
   let mut out := ""
   let mut n := 0
+  let mut none := 0
   for line in lines do
     match ContextProbe.runLine line with
     | .ok j =>
       out := out ++ j.compress ++ "\n"
       n := n + 1
+      if j.getObjValD "result" == Json.null then none := none + 1
     | .error e =>
       IO.eprintln s!"probe: line {n + 1}: {e}"
       return 1
   IO.FS.writeFile output out
-  IO.println s!"probe: {n} cases"
-  return 0
+  IO.println s!"probe: {n} cases, {none} without an observation"
+  return if none = 0 ∧ n > 0 then 0 else 1
