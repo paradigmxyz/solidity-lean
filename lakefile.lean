@@ -797,3 +797,13 @@ lean_exe certifyTest where
   root := `CertifyTest
   srcDir := "tests/certify"
   supportInterpreter := true
+
+/-- C3 (external CALLs, slice 1): the trace route's statement, the StrategyVault instance, its
+witness and the erasure tests. -/
+lean_lib C3Trace where
+  roots := #[`Verify.ShapeTrace, `Certified.c3_trace.Open, `Certified.c3_trace.Witness.Vault,
+    `SolidCore.Refinement.Generic.TraceEraseWidenTest, `SolidCore.Refinement.Solar.AssembleTraceCallee,
+    `Certified.c3_keeper.Source.Open]
+  globs := #[.submodules `Certified.c3_trace, .submodules `Certified.c3_keeper,
+    .one `Verify.ShapeTrace, .one `SolidCore.Refinement.Generic.TraceEraseWidenTest,
+    .one `SolidCore.Refinement.Solar.AssembleTraceCallee]
