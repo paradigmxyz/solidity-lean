@@ -158,6 +158,27 @@ jobs:
           path: .lake
           key: refinement-lake-${{ hashFiles('lean-toolchain', 'lake-manifest.json') }}-${{ github.sha }}
 
+      # runAt's environment (the message, block, transaction and pre-state every statement runs
+      # the bytes in) against execution-specs' process_message, at the commit
+      # conformance/evm/differential/differential.toml pins: every row must agree, and the
+      # transaction-warmth run and each control must differ (conformance/evm/context/README.md).
+      - name: Check runAt's context against execution-specs
+        env:
+          UV_PYTHON_PREFERENCE: only-managed
+          LEAN_NUM_THREADS: "2"
+        run: |
+          lake build -KleanMemory=6000 Verify.Generic.Expected
+          curl -LsSf https://astral.sh/uv/0.13.6/install.sh | sh
+          export PATH="$HOME/.local/bin:$PATH"
+          rev="$(python3 conformance/evm/differential/check_reference.py conformance/evm/differential/differential.toml)"
+          dir="$RUNNER_TEMP/execution-specs"
+          git init -q "$dir"
+          git -C "$dir" remote add origin https://github.com/ethereum/execution-specs.git
+          git -C "$dir" fetch -q --depth 1 origin "$rev"
+          git -C "$dir" checkout -q --detach "$rev"
+          (cd "$dir" && uv sync --frozen --no-dev --python 3.12)
+          conformance/evm/context/run.sh "$dir" "$RUNNER_TEMP/context"
+
       # Every headline's #print axioms, the sweep over their modules and the closure grep for
       # sorry, native_decide, bv_decide and ofReduceBool.
       - name: Audit the headlines' axioms
