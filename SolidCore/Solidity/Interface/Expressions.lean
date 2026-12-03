@@ -8169,7 +8169,32 @@ def Expr.anfHoist
       | Expr.index base key =>
           let (c1, p1, base') := rec1 c base
           let (c2, p2, key') := rec1 c1 key
-          (c2, p1 ++ p2, Expr.index base' key')
+          -- solc reads a `bytesN` base by value before it evaluates the index
+          -- (`map[f()][g()]` loads `map[t0]` before `g()` runs). When the index hoists a
+          -- call, a base that reads state (a state variable, a storage entry or
+          -- member) is evaluated into a temp between its own prelude and the
+          -- index's, so the call cannot change what it reads. Locals and literals
+          -- stay where they are.
+          let pureBase :=
+            match base' with
+            | Expr.literal _ => true
+            | Expr.ident name => (stateNameRuntimeKey? name storageNames).isNone
+            | _ => false
+          if p2.isEmpty || pureBase then
+            (c2, p1 ++ p2, Expr.index base' key')
+          else
+            match Expr.abiTyWithInternalFunctionsEnv? functions freeFunctions env base with
+            | some baseTy =>
+                match Ty.fixedBytesSize? baseTy with
+                | some _ =>
+                    let t := anfHoistName c2
+                    let decl := Stmt.varDecl
+                      [{ name := some t, ty := some (Ty.anfTempTy baseTy),
+                         location := Ty.anfHoistLocation? baseTy }]
+                      (some base')
+                    (c2 + 1, p1 ++ [decl] ++ p2, Expr.index (Expr.ident t) key')
+                | none => (c2, p1 ++ p2, Expr.index base' key')
+            | none => (c2, p1 ++ p2, Expr.index base' key')
       | Expr.slice base a? b? =>
           let (c1, p1, base') := rec1 c base
           let (c2, p2, a?') :=
