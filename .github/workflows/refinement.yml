@@ -162,14 +162,21 @@ jobs:
       # the bytes in) against execution-specs' process_message, at the commit
       # conformance/evm/differential/differential.toml pins: every row must agree, and the
       # transaction-warmth run and each control must differ (conformance/evm/context/README.md).
+      # uv is the release archive, checked against its digest.
       - name: Check runAt's context against execution-specs
         env:
           UV_PYTHON_PREFERENCE: only-managed
           LEAN_NUM_THREADS: "2"
         run: |
           lake build -KleanMemory=6000 Verify.Generic.Expected
-          curl -LsSf https://astral.sh/uv/0.13.6/install.sh | sh
-          export PATH="$HOME/.local/bin:$PATH"
+          uv_dir="$RUNNER_TEMP/uv"
+          mkdir -p "$uv_dir"
+          curl -fLsS -o "$uv_dir/uv.tar.gz" \
+            https://github.com/astral-sh/uv/releases/download/0.13.6/uv-x86_64-unknown-linux-gnu.tar.gz
+          echo "f29c3e94ffabd7e6f3ba521dba169a9b7ec12100bf3257087f0f24f6123f3645  $uv_dir/uv.tar.gz" \
+            | sha256sum -c -
+          tar -xzf "$uv_dir/uv.tar.gz" -C "$uv_dir" --strip-components 1
+          export PATH="$uv_dir:$PATH"
           rev="$(python3 conformance/evm/differential/check_reference.py conformance/evm/differential/differential.toml)"
           dir="$RUNNER_TEMP/execution-specs"
           git init -q "$dir"
