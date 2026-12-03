@@ -9,11 +9,11 @@ independent implementation of the same specification, and fails on any call wher
 ## The runtimes
 
 [runtimes.json](runtimes.json) lists 28 runtime fixtures, by the sha256 of their bytes: exactly the
-runtimes this repository's checked-in Lean files bind, each with every path that binds it. Being a
-fixture claims nothing about a runtime's proof. Most fixtures are the runtimes of certified
-contracts, but Harvester (`36d2ec99`) and StrategyVault (`4666ac4c`) of the call-trace model have
-conditional per-run proofs ([docs/CALL_TRACE_SLICE1.md](../../../docs/CALL_TRACE_SLICE1.md)), not
-certification records; they are fixtures because their bytes are bound here.
+runtimes this repository's checked-in Lean files bind, each with every path that binds it. A
+runtime is a fixture because its bytes are bound here, whatever the binding file proves about it,
+and being one claims nothing about its proof. This job reads no proof: Harvester (`36d2ec99`) and
+StrategyVault (`4666ac4c`) of the call-trace model, for instance, have only conditional per-run
+proofs ([docs/CALL_TRACE_SLICE1.md](../../../docs/CALL_TRACE_SLICE1.md)).
 
 [inventory.py](inventory.py) reads every file of the repository (outside `tests/`, whose fixtures
 quote made-up sources inside strings) and extracts each runtime literal bound by a name the

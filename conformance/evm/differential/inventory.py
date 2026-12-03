@@ -26,7 +26,7 @@ sha256 and size, or lists a runtime twice. An entry's sources are the repository
 it, and nothing else: an entry the repository's files do not bind (such as a runtime known only
 from an outside corpus) is refused, and so is any source that is not such a file, "corpus"
 included. So the manifest is exactly the runtimes the checked-in files bind: runtime fixtures,
-not all of them certified.
+whatever the binding files prove about them.
 """
 
 import hashlib
