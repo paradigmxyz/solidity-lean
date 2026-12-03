@@ -70,6 +70,19 @@ lean_lib SolidCoreSolarC4 where
 lean_lib SolidCoreSolarMulX where
   roots := #[`SolidCore.Refinement.Solar.MulX.Lowering, `SolidCore.Refinement.Solar.MulX.Certified]
 
+-- Contract creation: the reply laws of creations, SolidCore's creation statement under a
+-- strategy, and the Factory fixtures (CREATE2 of a child) from the pinned source through MIR to
+-- EthLib's run of the bytes, outside the default root like the other per-fixture proofs.
+lean_lib SolidCoreCreate where
+  roots := #[`SolidCore.Refinement.Trace.Create, `SolidCore.Refinement.Generic.TraceCreate,
+    `SolidCore.Refinement.Generic.TraceCreateRun, `SolidCore.Refinement.Solar.AssembleTraceCreate,
+    `SolidCore.Refinement.Solar.AssembleTraceCreateMsg, `SolidCore.Refinement.Solar.AssembleTraceCreateFactory,
+    `SolidCore.Refinement.Solar.AssembleTraceCreateMir, `SolidCore.Refinement.Solar.AssembleTraceCreateAgree,
+    `SolidCore.Refinement.Solar.AssembleTraceCreateMir2, `SolidCore.Refinement.Solar.AssembleTraceCreateBytes,
+    `SolidCore.Refinement.Solar.AssembleTraceCreateCompose, `SolidCore.Refinement.Solar.AssembleTraceCreateEnd,
+    `SolidCore.Refinement.Solar.AssembleTraceCreateConcrete, `SolidCore.Refinement.Solar.AssembleTraceCreateWitness,
+    `SolidCore.Refinement.Solar.AssembleTraceCreateSource]
+
 /-- Compile precisely the observable helper's semantic import closure. Using
 individual module objects avoids building every library root in evmyul/Mathlib
 (the pinned evmyul package has no Conform.lean root). -/
