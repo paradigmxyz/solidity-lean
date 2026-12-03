@@ -168,6 +168,7 @@ jobs:
           UV_PYTHON_PREFERENCE: only-managed
           LEAN_NUM_THREADS: "2"
         run: |
+          python3 -m unittest conformance/evm/context/test_compare.py
           lake build -KleanMemory=6000 Verify.Generic.Expected
           uv_dir="$RUNNER_TEMP/uv"
           mkdir -p "$uv_dir"
