@@ -119,8 +119,9 @@ jobs:
           "$GITHUB_WORKSPACE/conformance/evm/capped.sh" ethlib-build "$ADMISSION" bash -c \
             'lake exe cache get && lake build --wfail EthLib Exports && uv sync --frozen --extra test --python 3.12'
 
+      # Only a finished build is saved: a failed or cancelled one would leave a partial .lake that
+      # a rerun restores as warm.
       - name: Save the EthLib build
-        if: always()
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .ethlib/.lake
