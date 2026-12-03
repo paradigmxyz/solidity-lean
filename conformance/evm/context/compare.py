@@ -6,14 +6,17 @@
 Rows pair by id; both files must hold exactly the cases' ids, and there must be at least one case.
 Every row must be a complete observation: a result object with a boolean success, a hex output,
 logs of hex topics and data, the storage at exactly the case's slots, and the list of slots it
-wrote. A null result (the model's `none`, a reference harness error) or a missing or malformed
-field fails the row as "incomplete", whatever --expect says: an EVM revert is a complete
-observation with success false, a harness error is not one. A row is equal when both sides have
-the same success, output, logs and storage at the case's slots. Each side also reports the
-slots of 0x1000 it wrote; every such slot must be among the case's slots, so that equal storage
-at the slots means equal storage everywhere (a slot neither side wrote holds its pre-state value
-on both). A write outside the slots fails the row as
-"unobserved" whatever --expect says: rerun generate.py with --written.
+wrote. Hex bytes are 0x and an even number of hex digits, and words (topics, slots, values) are
+below 2^256; a successful run of the environment probe returns exactly one word per ENV_WORDS
+entry, so a missing word can neither match nor count as changed. A null result (the model's
+`none`, a reference harness error) or a missing or malformed field fails the row as
+"incomplete", whatever --expect says: an EVM revert is a complete observation with success
+false, a harness error is not one. A row is equal when both sides have the same success,
+output, logs and storage at the case's slots. Each side also reports the slots of 0x1000 it
+wrote; every such slot must be among the case's slots, so that equal storage at the slots means
+equal storage everywhere (a slot neither side wrote holds its pre-state value on both). A write
+outside the slots fails the row as "unobserved" whatever --expect says: rerun generate.py with
+--written.
 
 By default (the gate) every row must be equal. With --expect differ (a refusing control, or the
 transaction warmth) every word named by --require (a name of ENV_WORDS of generate.py; at least
@@ -28,6 +31,7 @@ Exits 0 when the expectation holds, 1 otherwise.
 import argparse
 import importlib.util
 import json
+import re
 import sys
 from collections import Counter
 from pathlib import Path
@@ -61,19 +65,23 @@ def norm(result: dict | None) -> dict | None:
             "storage": sorted((int(k, 16), int(v, 16)) for k, v in result["storage"])}
 
 
+BYTES = re.compile(r"0x(?:[0-9a-fA-F]{2})*")
+WORD = re.compile(r"0x[0-9a-fA-F]+")
+
+
 def _hex(value, *, word: bool = False) -> bool:
-    if not isinstance(value, str) or not value.startswith("0x"):
+    """value is hex bytes (0x and an even number of hex digits), or with word an EVM word (0x and
+    hex digits, below 2^256). Nothing else passes: no sign, space or underscore int() accepts."""
+    if not isinstance(value, str):
         return False
-    digits = value[2:]
-    try:
-        int(digits or "0", 16)
-    except ValueError:
-        return False
-    return bool(digits) if word else len(digits) % 2 == 0
+    if not word:
+        return BYTES.fullmatch(value) is not None
+    return WORD.fullmatch(value) is not None and int(value, 16) < 2**256
 
 
-def incomplete(row: dict, slots: set[int]) -> str | None:
-    """Why the row is not a complete observation at the case's slots, or None."""
+def incomplete(row: dict, slots: set[int], probe: bool = False) -> str | None:
+    """Why the row is not a complete observation at the case's slots, or None. A successful run
+    of the environment probe must return exactly one word for each of ENV_WORDS."""
     result, written = row.get("result"), row.get("written")
     if result is None:
         return row.get("error") or "no observation"
@@ -99,6 +107,8 @@ def incomplete(row: dict, slots: set[int]) -> str | None:
         return "the storage is not at exactly the case's slots"
     if not isinstance(written, list) or not all(_hex(k, word=True) for k in written):
         return "no list of written slots"
+    if probe and result["success"] and len(result["output"]) != 2 + 64 * len(ENV_NAMES):
+        return f"a successful probe run did not return its {len(ENV_NAMES)} words"
     return None
 
 
@@ -137,7 +147,9 @@ def main() -> int:
     for id, case in cases.items():
         slots = {int(k, 16) for k in case["slots"]}
         m, r = model[id], reference[id]
-        problems = [(side, incomplete(row, slots)) for side, row in (("model", m), ("reference", r))]
+        probe = id.startswith("env-")
+        problems = [(side, incomplete(row, slots, probe))
+                    for side, row in (("model", m), ("reference", r))]
         problems = [(side, why) for side, why in problems if why]
         if problems:
             bad.extend({"id": id, "side": side, "why": why} for side, why in problems)
@@ -155,10 +167,11 @@ def main() -> int:
         for f in FIELDS:
             if a[f] != b[f]:
                 by_field[f] += 1
-        if id.startswith("env-") and a["success"] and b["success"] and a["output"] != b["output"]:
-            wa, wb = env_words(a["output"]), env_words(b["output"])
-            for i, name in enumerate(ENV_NAMES):
-                if i >= len(wa) or i >= len(wb) or wa[i] != wb[i]:
+        if probe and a["success"] and b["success"] and a["output"] != b["output"]:
+            # Both outputs hold exactly len(ENV_NAMES) words (incomplete checked it).
+            for name, x, y in zip(ENV_NAMES, env_words(a["output"]), env_words(b["output"]),
+                                  strict=True):
+                if x != y:
                     by_word[name] += 1
         if len(examples) < 20:
             examples.append({"id": id, "label": case["label"], "caller": case["caller"],
