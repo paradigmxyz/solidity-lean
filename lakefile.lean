@@ -133,7 +133,8 @@ lean_lib Verify where
   roots := #[`Verify, `Verify.AnyCaller.Tests, `Verify.Lifecycle.Life, `Verify.Gas.FixedFuel.Counted,
     `Verify.ShapeGenericRuntime, `Verify.Generic.Unroll, `Verify.Generic.UnrollSpec,
     `Verify.ShapeSpecExportTac, `Verify.Spec.TreeSucceedsTry, `Verify.ShapeCall, `Verify.Spec.TreeLoopArgs,
-    `Verify.Spec.Ctor, `Verify.Gas.Loop.Test.Nonvacuous]
+    `Verify.Spec.Ctor, `Verify.Gas.Loop.Test.Nonvacuous, `Verify.Gas.Path.Nonvacuous,
+    `Verify.Gas.Path.W4Paths, `Verify.Gas.Path.PriceCheck]
 
 -- bank's and events' assembly stages against solar's exports (solar-tv/milestone/bank and
 -- solar-tv/milestone/events at 0a455fda): the generic assembler check with mapping hashes,
