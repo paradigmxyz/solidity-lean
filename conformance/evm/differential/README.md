@@ -1,10 +1,10 @@
 # EVM differential
 
 The conformance job ([../README.md](../README.md)) checks the EVM model against the reference
-tests whose code uses only the opcodes of [../opcodes.json](../opcodes.json). This job checks the model on the
-runtime bytes themselves: it runs each runtime fixture of [runtimes.json](runtimes.json) under
-thousands of generated calls, through the model and through an independent implementation of the
-same specification, and fails on any call where the two differ.
+tests whose code uses only the opcodes of [../opcodes.json](../opcodes.json). This job checks
+the model on the runtime bytes themselves: it runs each runtime fixture of
+[runtimes.json](runtimes.json) under thousands of generated calls, through the model and through an
+independent implementation of the same specification, and fails on any call where the two differ.
 
 ## The runtimes
 
