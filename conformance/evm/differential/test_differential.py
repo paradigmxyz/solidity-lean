@@ -151,7 +151,7 @@ class Generate(unittest.TestCase):
         self.assertEqual(sorted(c.gas for c in low), [21000] * 8)
         self.assertEqual(len({c.id for c in first}), len(first))
 
-    def test_every_certified_runtime_gets_its_minimum(self):
+    def test_every_runtime_gets_its_minimum(self):
         for r in RUNTIMES.runtimes:
             code = generate.check_runtime(r)
             calls = generate.calls_of(code, random.Random(0), CONFIG.run.target_calls)

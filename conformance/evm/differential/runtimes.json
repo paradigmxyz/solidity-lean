@@ -1,5 +1,5 @@
 {
- "about": "Every runtime bytecode the differential runs, by the sha256 of its bytes: exactly the runtime literals this repository's checked-in certification files bind, each with the paths that bind it (inventory.py checks the list against the tree).",
+ "about": "Every runtime bytecode the differential runs, by the sha256 of its bytes: exactly the runtime literals this repository's checked-in files bind (runtime fixtures, not all of them certified), each with the paths that bind it (inventory.py checks the list against the tree).",
  "runtimes": [
   {
    "sha256": "0d5f4f05ad1046d81122e1c65bbfd3b4b21971eefb109cbceefaef9fdd173233",

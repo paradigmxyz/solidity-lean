@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Run the EVM differential: every certified runtime under the generated calls, through EthLib (the
+# Run the EVM differential: every runtime fixture under the generated calls, through EthLib (the
 # model) and execution-specs (the reference), compared call by call. See README.md.
 #
 #   conformance/evm/differential/run.sh ETHLIB_CHECKOUT EXECUTION_SPECS_CHECKOUT OUT_DIR

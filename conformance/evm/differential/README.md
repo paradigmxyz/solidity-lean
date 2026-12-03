@@ -1,30 +1,35 @@
 # EVM differential
 
 The conformance job ([../README.md](../README.md)) checks the EVM model against the reference
-tests where their code uses the certified runtimes' opcodes. This job checks the model on the
-certified bytes themselves: it runs each runtime of [runtimes.json](runtimes.json) under
+tests whose code uses only the opcodes of [../opcodes.json](../opcodes.json). This job checks the model on the
+runtime bytes themselves: it runs each runtime fixture of [runtimes.json](runtimes.json) under
 thousands of generated calls, through the model and through an independent implementation of the
 same specification, and fails on any call where the two differ.
 
 ## The runtimes
 
-[runtimes.json](runtimes.json) lists 28 runtime bytecodes, by the sha256 of their bytes: exactly the
-runtimes this repository's checked-in certification files bind, each with every path that binds
-it. [inventory.py](inventory.py) reads every file of the repository (outside `tests/`, whose
-fixtures quote made-up sources inside strings) and extracts each runtime literal bound by a name
-the certification files use for one: `runtimeHex` and `bytecodeHex` strings, `runtimeBytes` and
+[runtimes.json](runtimes.json) lists 28 runtime fixtures, by the sha256 of their bytes: exactly the
+runtimes this repository's checked-in Lean files bind, each with every path that binds it. Being a
+fixture claims nothing about a runtime's proof. Most fixtures are the runtimes of certified
+contracts, but Harvester (`36d2ec99`) and StrategyVault (`4666ac4c`) of the call-trace model have
+conditional per-run proofs ([docs/CALL_TRACE_SLICE1.md](../../../docs/CALL_TRACE_SLICE1.md)), not
+certification records; they are fixtures because their bytes are bound here.
+
+[inventory.py](inventory.py) reads every file of the repository (outside `tests/`, whose fixtures
+quote made-up sources inside strings) and extracts each runtime literal bound by a name the
+repository's Lean files use for one: `runtimeHex` and `bytecodeHex` strings, `runtimeBytes` and
 `bytecode` byte lists, `runtimeNat` numbers with their size, `runtime` from `NatCode.ofNat`, and
 every `bytecode.hex`. It finds 28 distinct runtimes, in `Certified/**` and in the other Lean
 files that bind one (such as [Certified/bank/Final.lean](../../../Certified/bank/Final.lean)'s
 `runtimeHex` and `runtimeBytes`). A definition of one of these names whose literal it cannot read
 is an error, never an omission.
 
-**Decision: the gated manifest is exactly the runtimes bound in this repository's checked-in
-certification records.** An earlier version also listed 33 runtimes known only from an outside
-certified corpus, by their bytes. No pinned certification record in this repository binds them,
-so they are no longer claimed or tested here; the 11 runtimes that were in both the corpus and
-the repository keep only their repository sources. A runtime enters the manifest by being
-checked in with the record that certifies it.
+**Decision: the gated manifest is exactly the runtime fixtures bound in this repository's
+checked-in files.** An earlier version also listed 33 runtimes known only from an outside corpus,
+by their bytes. No checked-in file in this repository binds them, so they are no longer listed or
+tested here; the 11 runtimes that were in both the corpus and the repository keep only their
+repository sources. A runtime enters the manifest by being checked in with a file that binds it,
+whatever that file proves about it.
 
 `inventory.py REPO runtimes.json` recomputes the inventory from the tree and fails when a runtime
 the repository binds is missing from the manifest, when an entry names other paths than the
@@ -212,8 +217,9 @@ On a GitHub-hosted runner, the largest peaks were 6.38 GB (the EthLib build, und
 * One transaction on a fresh pre-state per call: no sequences of calls (so no approval followed
   by a transfer), no creation (the runtime is placed in the state, so no init code runs), legacy
   transactions only, and two forks.
-* Only the 28 runtimes this repository's certification records bind are tested: the 33 runtimes
-  of the outside corpus that no checked-in record binds are not claimed (see the decision above).
+* Only the 28 runtime fixtures this repository's files bind are tested: the 33 runtimes of the
+  outside corpus that no checked-in file binds are not (see the decision above). Agreement here
+  is a property of the model on these bytes; it certifies none of the runtimes.
 * Coverage is of instructions, not paths: 835 of 4026 instructions never ran. Most are revert
   paths behind conditions no single call meets (an error string, an allowance, a loop bound).
   The runtimes with the most unrun code are `31f5c33cf15e660c` (476 / 684), `83ee403925f2dbc4`

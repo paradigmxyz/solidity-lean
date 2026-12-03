@@ -1,5 +1,7 @@
-# Run every certified runtime under generated calls through the EVM model the refinement theorems
-# are stated over (EthLib, at the revision lake-manifest.json resolves) and through the executable
+# Run every runtime fixture (conformance/evm/differential/runtimes.json: the runtimes this
+# repository's Lean files bind, not all of them certified) under generated calls through the EVM
+# model the refinement theorems are stated over (EthLib, at the revision lake-manifest.json
+# resolves) and through the executable
 # specification (ethereum/execution-specs at the fixtures' commit), at Osaka and Cancun, and fail
 # on any call where they differ. Then three controls: EthLib with each mutation of
 # conformance/evm/controls must disagree. conformance/evm/differential/README.md says what it

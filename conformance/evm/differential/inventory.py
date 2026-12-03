@@ -6,8 +6,8 @@
 
 The inventory reads every file of the repository (git ls-files when REPO is a git checkout, else
 every file outside hidden directories) except under tests/, whose fixtures quote made-up Lean
-sources inside strings. It extracts each runtime literal bound by a name the certification files
-use for a runtime:
+sources inside strings. It extracts each runtime literal bound by a name the repository's Lean
+files use for a runtime:
 
 * def runtimeHex / bytecodeHex : String := "<hex>"
 * def runtimeBytes / bytecode : List Nat := [0x.., ...]
@@ -25,7 +25,8 @@ paths than the inventory finds, has an entry with no source, has an entry whose 
 sha256 and size, or lists a runtime twice. An entry's sources are the repository files that bind
 it, and nothing else: an entry the repository's files do not bind (such as a runtime known only
 from an outside corpus) is refused, and so is any source that is not such a file, "corpus"
-included. So the manifest is exactly the runtimes the checked-in certification files bind.
+included. So the manifest is exactly the runtimes the checked-in files bind: runtime fixtures,
+not all of them certified.
 """
 
 import hashlib
