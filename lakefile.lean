@@ -148,7 +148,8 @@ lean_lib Verify where
     `Verify.ShapeGenericRuntime, `Verify.Generic.Unroll, `Verify.Generic.UnrollSpec,
     `Verify.ShapeSpecExportTac, `Verify.Spec.TreeSucceedsTry, `Verify.ShapeCall, `Verify.Spec.TreeLoopArgs,
     `Verify.Spec.Ctor, `Verify.Gas.Loop.Test.Nonvacuous, `Verify.Gas.Path.Nonvacuous,
-    `Verify.Gas.Path.W4Paths, `Verify.Gas.Path.PriceCheck]
+    `Verify.Gas.Path.W4Paths, `Verify.Gas.Path.PriceCheck, `Verify.Gas.Mem.Bound,
+    `Verify.Gas.Mem.Copy, `Verify.Gas.Mem.CopyIndex, `Verify.Gas.Mem.Json]
 
 -- bank's and events' assembly stages against solar's exports (solar-tv/milestone/bank and
 -- solar-tv/milestone/events at 0a455fda): the generic assembler check with mapping hashes,
@@ -189,7 +190,8 @@ lean_lib SolidCoreSolarAssemblyEnv where
 -- refinement at the gas a run has from a block simulation under the runner of messages
 -- (Solar/AssembleRun.lean), met by every program the loop checker accepts
 -- (Solar/AssembleRunLoop.lean), and by every program the checker with contexts accepts, which
--- types an internal function once per call site (Solar/AssembleCtx.lean).
+-- types an internal function once per call site (Solar/AssembleCtx.lean), also with a gas bound and
+-- constants known across blocks (Solar/AssembleCtxKnown.lean).
 lean_lib SolidCoreSolarRunOracle where
   roots := #[`SolidCore.Refinement.Solar.RunOracle, `SolidCore.Refinement.Solar.AssembleEffects,
     `SolidCore.Refinement.Solar.AssembleRun, `SolidCore.Refinement.Solar.AssembleRunLoop,
@@ -206,7 +208,10 @@ lean_lib SolidCoreSolarRunOracle where
     `SolidCore.Refinement.Solar.AssembleCallIn, `SolidCore.Refinement.Solar.AssembleCallOpen,
     `SolidCore.Refinement.Solar.AssembleNoCall, `SolidCore.Refinement.Solar.AssembleNoCallExample,
     `SolidCore.Refinement.Solar.AssembleCtxGas, `SolidCore.Refinement.Solar.AssembleCtxGasFrom,
-    `SolidCore.Refinement.Solar.AssembleCheckFast, `SolidCore.Refinement.Solar.AssembleCutCheckFast]
+    `SolidCore.Refinement.Solar.AssembleCheckFast, `SolidCore.Refinement.Solar.AssembleCutCheckFast,
+    `SolidCore.Refinement.Solar.AssembleCtxKnown, `SolidCore.Refinement.Solar.AssembleCtxKnownExample,
+    `SolidCore.Refinement.Solar.AssembleCtxMem, `SolidCore.Refinement.Solar.AssembleCtxMemSim,
+    `SolidCore.Refinement.Solar.AssembleCtxMemExample]
 
 -- Runs that revert: no step of EthLib throws a revert and only REVERT ends a frame with it
 -- (Solar/EthLibErr.lean), so a run with less gas that reverts follows the run with more
