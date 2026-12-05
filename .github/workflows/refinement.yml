@@ -58,22 +58,26 @@ jobs:
           LEAN_NUM_THREADS: "2"
         run: |
           lake exe cache get || true
-          lake -R build -KleanMemory=3000 EvmRules SolarTV W1Proofs
+          lake -R build -KleanMemory=7000 EvmRules SolarTV W1Proofs
 
       # Contracts.VerifyCounter.Source's kernel_rfl copies the type checker's closure; with the
-      # create2 additions its peak is about 2.9 GB, at the 3000 MB cap, so it builds first alone.
+      # create2 additions its peak is about 2.9 GB, so it builds first alone. The cap is part of
+      # every root module's trace (lakefile.lean), so every build step gives the same cap, 7000,
+      # and reuses what the steps before it built rather than rebuilding it under its own;
+      # SolidCore.Solidity.Interface.Statements, which the Certified libraries import, needs more
+      # than 4500. Each Certified library's own cap (lakefile.lean) still follows it.
       - name: Build the Certified contracts
         env:
           LEAN_NUM_THREADS: "2"
         run: |
-          lake -R build -KleanMemory=4500 Contracts.VerifyCounter.Source
-          lake -R build -KleanMemory=3000 W1 counter w4 masks bank c4 mulx events reader verify_token verify_counter callsqrt arraymax
+          lake -R build -KleanMemory=7000 Contracts.VerifyCounter.Source
+          lake -R build -KleanMemory=7000 W1 counter w4 masks bank c4 mulx events reader verify_token verify_counter callsqrt arraymax
 
       - name: Build the verification libraries and Contracts
         env:
           LEAN_NUM_THREADS: "2"
         run: |
-          lake -R build -KleanMemory=6000 Loom Verify VerifySpec VerifySpecTrustedBase VerifyLoom VerifyDischarge VerifyVC ContractsVC ContractsCounter ContractsArrayMaxVault ContractsVerifyCounter ContractsCallSqrt ContractsToken ContractsCallFamilies ContractsShapes ContractsCallSqrt
+          lake -R build -KleanMemory=7000 Loom Verify VerifySpec VerifySpecTrustedBase VerifyLoom VerifyDischarge VerifyVC ContractsVC ContractsCounter ContractsArrayMaxVault ContractsVerifyCounter ContractsCallSqrt ContractsToken ContractsCallFamilies ContractsShapes ContractsCallSqrt
 
       # Verify/Gas/Path's controls (harness.py): the harness's own tests, then each positive control
       # accepted and each mutation of Budget, W4, W4Value, Nonvacuous, W4Paths and PriceCheck refused
@@ -90,11 +94,11 @@ jobs:
           LEAN_NUM_THREADS: "2"
         run: |
           scripts/verify/uniswap_v2_gen.sh
-          lake -R build -KleanMemory=6000 ContractsUniswapV2
+          lake -R build -KleanMemory=7000 ContractsUniswapV2
           # UniswapV2Pair's source acceptance in 22 generated stage modules; the largest (swap's
-          # lowering) peaks at 5.98 GB under -M 6000, so this step has little memory margin.
-          lake -R build -KleanMemory=6000 ContractsUniswapV2Pair
-          lake -R build -KleanMemory=6000 ContractsUniswapV2Factory
+          # lowering) peaks at 5.98 GB, under the 7000 MB cap.
+          lake -R build -KleanMemory=7000 ContractsUniswapV2Pair
+          lake -R build -KleanMemory=7000 ContractsUniswapV2Factory
 
       # The ERC20 specs' connection needs solar-verify and solar's spec tooling
       # (crates/verify/uniswap-v2, tools/certify/spec_connect.py) at the commit pinned in
@@ -103,6 +107,8 @@ jobs:
       - name: Connect and check the Uniswap V2 ERC20 specs
         env:
           LEAN_NUM_THREADS: "2"
+          # uniswap_v2_spec.sh's build gives the steps' cap, so it reuses their modules.
+          LAKE_BUILD_FLAGS: "-KleanMemory=7000"
         run: |
           rev="$(tr -d '[:space:]' < scripts/verify/uniswap_v2_spec-solar-rev)"
           dir=.cache/solar-spec
@@ -114,7 +120,7 @@ jobs:
             cargo build --release --locked --manifest-path "$dir/Cargo.toml" --bin solar-verify
           fi
           SOLAR_DIR="$dir" SOLAR_VERIFY="$dir/target/release/solar-verify" scripts/verify/uniswap_v2_spec.sh
-          lake -R build -KleanMemory=6000 ContractsUniswapV2ERC20Spec
+          lake -R build -KleanMemory=7000 ContractsUniswapV2ERC20Spec
 
       # UniswapV2ERC20.transfer's slice (docs/CERTIFICATION_TARGET.md): the source stage (E3), the
       # backend stages for transfer's calls (E4), the bytes and gas certificates (E5, E8). The stages
@@ -126,7 +132,7 @@ jobs:
           LEAN_NUM_THREADS: "2"
         run: |
           scripts/verify/uniswap_v2_stages.sh
-          lake -R build -KleanMemory=6000 uv2_erc20 ContractsUniswapV2ERC20SourceMir
+          lake -R build -KleanMemory=7000 uv2_erc20 ContractsUniswapV2ERC20SourceMir
 
       # UniswapV2ERC20's approve and transferFrom: the source stage (E3) of each against the same
       # stage0, its refused mutants and the slot-level posts. The trees, like the stages, come from the
@@ -137,7 +143,7 @@ jobs:
         run: |
           python3 scripts/verify/uniswap_v2_stage0_mutants.py
           python3 scripts/verify/uniswap_v2_trees.py
-          lake -R build -KleanMemory=6000 uv2_erc20 ContractsUniswapV2ERC20Nested
+          lake -R build -KleanMemory=7000 uv2_erc20 ContractsUniswapV2ERC20Nested
 
       - name: Build SolidCore's refinement milestones
         env:
@@ -147,6 +153,8 @@ jobs:
 
       - name: Check the refinement proofs and analysis facts
         env:
+          # check.sh's builds give the steps' cap, so they reuse the milestones' modules.
+          LAKE_BUILD_FLAGS: "-KleanMemory=7000"
           # Each Z3 process may use up to 8 GB; the runner has 16 GB.
           FACTS_JOBS: 1
         run: scripts/refinement/check.sh
@@ -171,7 +179,7 @@ jobs:
           LEAN_NUM_THREADS: "2"
         run: |
           python3 -m unittest conformance/evm/context/test_compare.py
-          lake build -KleanMemory=6000 Verify.Generic.Expected
+          lake build -KleanMemory=7000 Verify.Generic.Expected
           uv_dir="$RUNNER_TEMP/uv"
           mkdir -p "$uv_dir"
           curl -fLsS -o "$uv_dir/uv.tar.gz" \

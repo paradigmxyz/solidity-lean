@@ -7,11 +7,14 @@
 # scripts/refinement/facts.sh (solar at scripts/refinement/prove-rev). Finally it
 # builds SolidCore.Refinement, which checks every refinement proof, and
 # SolidCore.Refinement.Facts, which checks every fact's Lean theorem.
+# LAKE_BUILD_FLAGS (default none) go to both builds, such as -KleanMemory=7000: the memory cap is
+# part of each root module's trace (lakefile.lean), so a build under the cap the modules were
+# built with reuses them.
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/../.."
 
 scripts/refinement/gen.sh --check
 scripts/refinement/facts.sh --check
 lake exe cache get
-lake build SolidCore.Refinement
-lake build SolidCore.Refinement.Facts
+lake build ${LAKE_BUILD_FLAGS:-} SolidCore.Refinement
+lake build ${LAKE_BUILD_FLAGS:-} SolidCore.Refinement.Facts
