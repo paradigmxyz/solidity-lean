@@ -63,6 +63,8 @@
 #                      they are: an environment of ROOT_ENV's names only (env -i), RLIMIT_DATA of
 #                      DATA MB (prlimit) and no_new_privs (setpriv), set outside time and strace, so
 #                      every process of the build, Lean under any name or loader among them, has them;
+#   trace.argv         the strace invocation of every traced build, each argument followed by a NUL
+#                      (its -o, the redaction, and the command follow it);
 #   vm-peak.txt        the largest VmData any process of the build user reached in each traced build
 #                      (scripts/refinement/vm-peak.py samples /proc every 0.2 s; *.vm.tsv per process),
 #                      against DATA: what the kernel's limit leaves as headroom;
@@ -179,10 +181,10 @@
 #   goes to systemd-run's default slice, outside the caller's: a caller that caps the whole
 #   receipt with a slice (its MemoryMax, CPUQuota and a deadline that stops it) names that slice,
 #   so certifyTest's scope sits under the same limits as the rest of the run.
-# Needs elan on PATH with leanprover/lean4:v4.35.0, /usr/bin/time, strace (5.3 or later, for
-# --seccomp-bpf), gzip, sudo, setpriv, useradd, userdel, pgrep, pkill, systemd-run, cgroup v2 and
-# kernel.yama.ptrace_scope 1 or more, and bwrap (/usr/bin/bwrap) that an unprivileged user with
-# no_new_privs may run (unprivileged user namespaces). The toolchain must be the one
+# Needs elan on PATH with leanprover/lean4:v4.35.0, /usr/bin/time, strace, gzip, sudo, setpriv,
+# useradd, userdel, pgrep, pkill, systemd-run, cgroup v2 and kernel.yama.ptrace_scope 1 or more,
+# and bwrap (/usr/bin/bwrap) that an unprivileged user with no_new_privs may run (unprivileged user
+# namespaces). The toolchain must be the one
 # scripts/refinement/toolchain-v4.35.0.sha256 pins (lean-cap-check.py --verify-toolchain: every
 # file, link and executable bit), checked before anything builds and, as the check user, on the
 # sealed copy. Every lake build runs with -R: without it Lake 4.35 reuses a cached configuration and
@@ -327,6 +329,12 @@ s.loader.exec_module(m); print(",".join(m.TRACE_SET))' "$chk")
 raw_set=$(sudo "${K[@]}" / python3 -I -c 'import importlib.util, sys
 s = importlib.util.spec_from_file_location("lcc", sys.argv[1]); m = sys.modules["lcc"] = importlib.util.module_from_spec(s)
 s.loader.exec_module(m); print(",".join(m.RAW_SET))' "$chk")
+# The trace invocation, the same for every traced build and recorded in trace.argv (NUL after each
+# argument). It has no --seccomp-bpf, so strace stops the build at every system call, not only the
+# traced ones: with that filter, captures on Linux 7.0 had events of new threads, before strace saw
+# their clone, whose arguments the check cannot read, and such an event fails the receipt.
+trace_cmd=(strace -u rcptb -f -q -e signal=none -xx -y -v -s 268435456 -e "trace=$trace_set" -e "raw=$raw_set")
+rootout "$logs/trace.argv" printf '%s\0' "${trace_cmd[@]}"
 
 # WS, where the builds run: the build user's extract (new inodes) of the caller's checkout (all of
 # it but .git and OUT), whose checks must be the recorded ones. The stream gives every entry read
@@ -361,8 +369,7 @@ traced() {
     LANG=C.UTF-8 python3 -I "$chk" --redact - "$ev/$name.strace.gz")
   sudo sh -c 'f=$1; shift; exec "$@" > "$f" 2>&1' sh "$logs/$log.log" \
     "${bounded[@]}" /usr/bin/time -v -o "$logs/$log.time" \
-    strace -u rcptb -f -q --seccomp-bpf -e signal=none -xx -y -v -s 268435456 -e trace="$trace_set" -e raw="$raw_set" \
-    -o "|$redact" "$@" || status=$?
+    "${trace_cmd[@]}" -o "|$redact" "$@" || status=$?
   sudo kill -TERM "$sampler"; wait "$sampler" || true
   { awk -F'\t' -v build="$log" -v data="$data_mb" 'NR > 1 && $3 > m { m = $3; c = $2 }
       END { printf "%s: largest VmData %d MB (%s), RLIMIT_DATA %d MB\n", build, m / 1024, c, data }' \

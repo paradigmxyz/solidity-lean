@@ -86,7 +86,7 @@ def lake(*args: str, capture: str | None = None) -> str:
         strace = shutil.which("strace")
         if strace is None:
             raise AssertionError("no strace on PATH: nothing would be tested")
-        prefix = [strace, "-f", "-q", "--seccomp-bpf", "-e", "signal=none", "-xx", "-y", "-v", "-s", "268435456"]
+        prefix = [strace, "-f", "-q", "-e", "signal=none", "-xx", "-y", "-v", "-s", "268435456"]
         prefix += ["-e", "trace=" + ",".join(lcc.TRACE_SET), "-o", capture]
     env = root_env()
     p = subprocess.run([*prefix, lake_bin, *args], cwd=REPO, capture_output=True, text=True, env=env)

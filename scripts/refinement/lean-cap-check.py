@@ -13,7 +13,7 @@ Usage: lean-cap-check.py [--may-be-empty] [--compiled MODULE]... [--lean BIN] [-
        lean-cap-check.py --redact IN OUT
 
 What ran is read from CAPTURE, the strace of the whole build (receipt.sh: `strace -f -q
---seccomp-bpf -e signal=none -xx -y -v -s 268435456 -e trace=TRACE_SET -e raw=RAW_SET lake ...`,
+-e signal=none -xx -y -v -s 268435456 -e trace=TRACE_SET -e raw=RAW_SET lake ...`,
 piped through `--redact`), not from the log. Lake's log and traces join a process's arguments with separators an
 argument may itself contain: `-Dweak.x=y, -R` then `-M0` reads as `-R -M0` there, while Lean gets
 `-M0` and runs with no limit. The capture holds every exec (execve and execveat, with its exact argv
@@ -658,7 +658,7 @@ def not_compiled(roots: list[LeanCompile], modules: list[str], root_dir: str) ->
     ]
 
 
-# A capture: strace output of one lake build (receipt.sh's trace set, with -f -q --seccomp-bpf
+# A capture: strace output of one lake build (receipt.sh's trace set, with -f -q
 # -e signal=none -xx -y -v -s 268435456). Each line starts with the pid. A call that blocks is split:
 # `name(args <unfinished ...>`, then `<... name resumed>rest`, which this joins per pid; an exec,
 # rename, link or open that never resumes fails the capture, but for an open that can only create
