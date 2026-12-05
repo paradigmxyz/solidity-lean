@@ -59,12 +59,46 @@ theorem cmpBin_eval (ρ : Val) (op : BinOp) (a b : WExpr) :
     simp only [maxWord, wordSize] at * <;>
     (repeat' split) <;> omega
 
+/-- A unary operation on a rewritten operand, in the one spelling: `iszero (eq a 0)` (either side)
+is `gt a 0`, the spelling of a strict comparison against a constant (solar's MIR writes
+`gt(x, 0)` as `iszero(eq(x, 0))`). -/
+def cmpUn : UnOp → WExpr → WExpr
+  | .iszero, .bin .eq a (.lit z) =>
+    if z % wordSize = 0 then .bin .gt a (.lit 0) else .un .iszero (.bin .eq a (.lit z))
+  | .iszero, .bin .eq (.lit z) a =>
+    if z % wordSize = 0 then .bin .gt a (.lit 0) else .un .iszero (.bin .eq (.lit z) a)
+  | op, a => .un op a
+
+theorem cmpUn_eval (ρ : Val) (op : UnOp) (a : WExpr) :
+    (cmpUn op a).eval ρ = (WExpr.un op a).eval ρ := by
+  have h1 : 1 % wordSize = 1 := Nat.mod_eq_of_lt (by unfold wordSize; omega)
+  unfold cmpUn
+  split
+  · rename_i a z
+    split
+    · rename_i hz
+      by_cases h0 : a.eval ρ = 0
+      · simp [WExpr.eval, BinOp.eval, UnOp.eval, h0, hz]
+      · have hp : 0 < a.eval ρ := Nat.pos_of_ne_zero h0
+        simp [WExpr.eval, BinOp.eval, UnOp.eval, h0, hz, hp, h1]
+    · rfl
+  · rename_i z a _
+    split
+    · rename_i hz
+      by_cases h0 : a.eval ρ = 0
+      · simp [WExpr.eval, BinOp.eval, UnOp.eval, h0, hz]
+      · have hp : 0 < a.eval ρ := Nat.pos_of_ne_zero h0
+        have hne : ¬ (0 = a.eval ρ) := fun h => h0 h.symm
+        simp [WExpr.eval, BinOp.eval, UnOp.eval, hne, hz, hp, h1]
+    · rfl
+  · rfl
+
 /-- Every comparison of a word in the one spelling, bottom up. -/
 def WExpr.cmp : WExpr → WExpr
   | .lit n => .lit n
   | .arg i => .arg i
   | .init k => .init k
-  | .un op a => .un op a.cmp
+  | .un op a => cmpUn op a.cmp
   | .bin op a b => cmpBin op a.cmp b.cmp
   | .sinit k => .sinit k.cmp
   | .sel c a b => .sel c.cmp a.cmp b.cmp
@@ -75,7 +109,7 @@ theorem WExpr.eval_cmp (ρ : Val) : ∀ e : WExpr, e.cmp.eval ρ = e.eval ρ
   | .lit _ => rfl
   | .arg _ => rfl
   | .init _ => rfl
-  | .un op a => by simp only [WExpr.cmp, WExpr.eval, WExpr.eval_cmp ρ a]
+  | .un op a => by rw [WExpr.cmp, cmpUn_eval]; simp only [WExpr.eval, WExpr.eval_cmp ρ a]
   | .bin op a b => by
     rw [WExpr.cmp, cmpBin_eval]; simp only [WExpr.eval, WExpr.eval_cmp ρ a, WExpr.eval_cmp ρ b]
   | .sinit k => by simp only [WExpr.cmp, WExpr.eval, WExpr.eval_cmp ρ k]
@@ -414,21 +448,32 @@ def Tree.canonArith (T : Tree) : Tree := T.canonCmp.arith.unsel.canon
 theorem Tree.eval_canonArith (ρ : Val) (T : Tree) : T.canonArith.eval ρ = T.eval ρ := by
   rw [Tree.canonArith, Tree.eval_canon, Tree.eval_unsel, Tree.eval_arith, Tree.eval_canonCmp]
 
+/-- The arithmetic form (`canonArith`) with commutative operands in one order (`Tree.comm`). -/
+def Tree.canonArithComm (T : Tree) : Tree := T.canonArith.comm
+
+theorem Tree.eval_canonArithComm (ρ : Val) (T : Tree) : T.canonArithComm.eval ρ = T.eval ρ := by
+  rw [Tree.canonArithComm, Tree.eval_comm, Tree.eval_canonArith]
+
 /-- Two trees agree: their canonical forms are equal, or, failing that, the forms with their
 comparisons in one spelling are, or, failing that, the forms with their arithmetic in one spelling
-and their selects as branches are. -/
+and their selects as branches are; failing those, the canonical or arithmetic forms are equal once
+the operands of every commutative operation are in one order (`Tree.comm`, a last pass, so the
+passes before it see the operands as written). -/
 def Tree.agree (t1 t2 : Tree) : Bool :=
-  t1.canon.beq t2.canon || t1.canonCmp.beq t2.canonCmp || t1.canonArith.beq t2.canonArith
+  t1.canon.beq t2.canon || t1.canonCmp.beq t2.canonCmp || t1.canonArith.beq t2.canonArith ||
+    t1.canonComm.beq t2.canonComm || t1.canonArithComm.beq t2.canonArithComm
 
 /-- **Agreeing trees are equal on every call.** -/
 theorem Tree.eval_of_agree {t1 t2 : Tree} (h : Tree.agree t1 t2 = true) (ρ : Val) :
     t1.eval ρ = t2.eval ρ := by
   unfold Tree.agree at h
-  rcases Bool.or_eq_true_iff.mp h with h | h
-  · rcases Bool.or_eq_true_iff.mp h with h | h
-    · rw [← Tree.eval_canon ρ t1, Tree.eq_of_beq h, Tree.eval_canon]
-    · rw [← Tree.eval_canonCmp ρ t1, Tree.eq_of_beq h, Tree.eval_canonCmp]
+  simp only [Bool.or_eq_true] at h
+  rcases h with (((h | h) | h) | h) | h
+  · rw [← Tree.eval_canon ρ t1, Tree.eq_of_beq h, Tree.eval_canon]
+  · rw [← Tree.eval_canonCmp ρ t1, Tree.eq_of_beq h, Tree.eval_canonCmp]
   · rw [← Tree.eval_canonArith ρ t1, Tree.eq_of_beq h, Tree.eval_canonArith]
+  · rw [← Tree.eval_canonComm ρ t1, Tree.eq_of_beq h, Tree.eval_canonComm]
+  · rw [← Tree.eval_canonArithComm ρ t1, Tree.eq_of_beq h, Tree.eval_canonArithComm]
 
 /-- What the old comparison accepts, `agree` accepts. -/
 theorem Tree.agree_of_beq {t1 t2 : Tree} (h : t1.canon.beq t2.canon = true) :

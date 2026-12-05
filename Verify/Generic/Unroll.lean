@@ -147,7 +147,7 @@ theorem WExpr.eval_addTerms (ρ : Val) : ∀ e : WExpr,
   | .un op a => by simp [WExpr.addTerms, Nat.mod_eq_of_lt (WExpr.eval_lt ρ (.un op a))]
   | .bin .sub a b | .bin .mul a b | .bin .div a b | .bin .lt a b | .bin .gt a b | .bin .eq a b
   | .bin .and a b | .bin .or a b | .bin .xor a b | .bin .shl a b | .bin .shr a b
-  | .bin .byte a b => by
+  | .bin .byte a b | .bin .mod a b => by
     simp only [WExpr.addTerms, List.map_cons, List.map_nil, List.sum_cons, List.sum_nil,
       Nat.add_zero]
     exact (Nat.mod_eq_of_lt (WExpr.eval_lt ρ _)).symm
@@ -185,7 +185,7 @@ theorem WExpr.eval_ac (ρ : Val) : ∀ e : WExpr, e.ac.eval ρ = e.eval ρ
     simp only [WExpr.eval, BinOp.eval, WExpr.eval_ac ρ a, WExpr.eval_ac ρ b]
   | .bin .sub a b | .bin .mul a b | .bin .div a b | .bin .lt a b | .bin .gt a b | .bin .eq a b
   | .bin .and a b | .bin .or a b | .bin .xor a b | .bin .shl a b | .bin .shr a b
-  | .bin .byte a b => by
+  | .bin .byte a b | .bin .mod a b => by
     simp only [WExpr.ac, WExpr.eval, WExpr.eval_ac ρ a, WExpr.eval_ac ρ b]
   | .un op a => by simp only [WExpr.ac, WExpr.eval, WExpr.eval_ac ρ a]
   | .sinit k => by simp only [WExpr.ac, WExpr.eval, WExpr.eval_ac ρ k]

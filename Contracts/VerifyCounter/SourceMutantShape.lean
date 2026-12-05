@@ -44,6 +44,22 @@ theorem shapeM_of {c : SolidCore.Solidity.TypeCheck.CheckedContract} (hc : contr
   simp only [Option.some.injEq, Prod.mk.injEq] at h
   exact h
 
+/-- The mutant declares no custom errors: the erasure's environment (`envOf`) then raises none. -/
+def errorsM? : Option Nat :=
+  match contractM? with
+  | .ok c => some c.core.errorDecls.length
+  | .error _ => none
+
+kernel_rfl errorsM_eq errorsM? (some 0) using selector_eq
+
+theorem errorsM_of {c : SolidCore.Solidity.TypeCheck.CheckedContract} (hc : contractM? = .ok c) :
+    c.core.errorDecls = [] := by
+  have h := errorsM_eq
+  unfold errorsM? at h
+  rw [hc] at h
+  simp only [Option.some.injEq, List.length_eq_zero_iff] at h
+  exact h
+
 theorem contractM_ok : ∃ c, contractM? = .ok c := by
   have h := shapeM_eq
   unfold shapeM? at h

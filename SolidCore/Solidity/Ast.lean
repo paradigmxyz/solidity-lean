@@ -7,6 +7,7 @@ live in Interface.lean, which imports this module.
 -/
 import SolidCore.Solidity.Shared.Precompile
 import SolidCore.Solidity.Shared.Word
+import SolidCore.Solidity.Yul
 
 namespace SolidCore
 namespace Solidity
@@ -447,6 +448,11 @@ inductive Stmt where
       with `salt`, assigning the new account's address, or 0 when the creation fails (EVM's
       CREATE2, which never reverts the caller). Fields: target, value, code, salt. -/
   | assemblyCreate2 : Expr -> Expr -> Expr -> Expr -> Stmt
+  /-- An inline assembly block of the Yul fragment (`Yul`): the Solidity names its Yul code
+      reaches, in solc's `externalReferences` order, each with whether the block takes its
+      slot (`x.slot`) rather than its value, and its Yul statements, which name the `i`-th
+      reference `Yul.Expr.ext i`. -/
+  | yul : List (Expr × Bool) -> List Yul.Stmt -> Stmt
   | modifierPlaceholder
   deriving Repr
 

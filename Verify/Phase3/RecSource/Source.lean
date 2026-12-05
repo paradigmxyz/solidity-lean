@@ -102,6 +102,22 @@ theorem shape_of {c : SolidCore.Solidity.TypeCheck.CheckedContract} (hc : contra
   simp only [Option.some.injEq, Prod.mk.injEq] at h
   exact h
 
+/-- The contract declares no custom errors: the erasure's environment (`envOf`) then raises none. -/
+def errors? : Option Nat :=
+  match contract? with
+  | .ok c => some c.core.errorDecls.length
+  | .error _ => none
+
+kernel_rfl errors_eq errors? (some 0) using selector_eq
+
+theorem errors_of {c : SolidCore.Solidity.TypeCheck.CheckedContract} (hc : contract? = .ok c) :
+    c.core.errorDecls = [] := by
+  have h := errors_eq
+  unfold errors? at h
+  rw [hc] at h
+  simp only [Option.some.injEq, List.length_eq_zero_iff] at h
+  exact h
+
 theorem contract_ok : ∃ c, contract? = .ok c := by
   have h := shape_eq
   unfold shape? at h

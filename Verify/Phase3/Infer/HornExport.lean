@@ -113,7 +113,7 @@ def q (s : String) : String := "\"" ++ s ++ "\""
 def binS : BinOp → String
   | .add => "add" | .sub => "sub" | .mul => "mul" | .div => "div" | .lt => "lt" | .gt => "gt"
   | .eq => "eq" | .and => "and" | .or => "or" | .xor => "xor" | .shl => "shl" | .shr => "shr"
-  | .byte => "byte"
+  | .byte => "byte" | .mod => "mod"
 
 def unS : UnOp → String
   | .iszero => "iszero" | .not => "not"

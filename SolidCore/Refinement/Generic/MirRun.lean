@@ -232,6 +232,16 @@ termination_by n => n
 decreasing_by
   all_goals (simp_wf; omega)
 
+/-- The EVM's `MOD` is `BinOp.mod`: the remainder, and 0 for a zero divisor. -/
+theorem mod_toNat_eval (a b : Word) :
+    (Evm.mod a b).toNat = BinOp.mod.eval a.toNat b.toNat % wordSize := by
+  by_cases hb0 : b = 0#256
+  · subst hb0; simp [Evm.mod, BinOp.eval]
+  · have hb : b.toNat ≠ 0 := fun h => hb0 (BitVec.eq_of_toNat_eq (by simp [h]))
+    have hlt : a.toNat % b.toNat < wordSize :=
+      Nat.lt_of_le_of_lt (Nat.mod_le _ _) a.isLt
+    simp [Evm.mod, BinOp.eval, hb0, hb, BitVec.toNat_umod, Nat.mod_eq_of_lt hlt]
+
 theorem evalPure_bin {op : EVM.Op} {o : BinOp} (h : binOfOp op = some o) (a b : Word) :
     ∃ w, evalPure op [a, b] = some w ∧ w.toNat = o.eval a.toNat b.toNat % wordSize := by
   have ha := a.isLt
@@ -252,6 +262,7 @@ theorem evalPure_bin {op : EVM.Op} {o : BinOp} (h : binOfOp op = some o) (a b : 
     split
     · rename_i h0; simp [h0]
     · exact (Nat.mod_eq_of_lt (Nat.lt_of_le_of_lt (Nat.div_le_self _ _) ha)).symm
+  · exact mod_toNat_eval a b
   · simp only [Evm.lt, BinOp.eval, BitVec.ult]
     by_cases h : a.toNat < b.toNat <;> simp [h]
   · simp only [Evm.gt, BinOp.eval, BitVec.ult]

@@ -144,7 +144,7 @@ theorem erased {c : SolidCore.Solidity.TypeCheck.CheckedContract} (hc : contract
   have h := EraseLoopCounter.bump_erased c.core.eventDecls c.core.table
   have hE : ({ envOf c.core with facts := argFacts [2 ^ 256 - 1] 0 } : EraseEnv) =
       EraseLoopCounter.env c.core.eventDecls c.core.table := by
-    simp only [envOf, EraseLoopCounter.env, (shape_of hc).1]
+    simp only [envOf, EraseLoopCounter.env, (shape_of hc).1, errors_of hc]
     rfl
   rw [hE]
   exact h

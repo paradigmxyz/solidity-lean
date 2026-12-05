@@ -115,7 +115,7 @@ theorem never {c : SolidCore.Solidity.TypeCheck.CheckedContract} (hc : contractM
   rw [if_pos hclean] at hdec
   have hE : ({ envOf c.core with facts := argFacts [2 ^ 256 - 1] 0 } : EraseEnv) =
       env c.core.eventDecls c.core.table := by
-    simp only [envOf, env, hf]
+    simp only [envOf, env, hf, errorsM_of hc]
     rfl
   refine runtime_run_err (by decide) hfind hw rfl [1] rfl hargs hclean hdec ?_
   intro ctx rt hrel

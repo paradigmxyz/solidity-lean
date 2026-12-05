@@ -119,6 +119,7 @@ def binOfOp : EVM.Op → Option BinOp
   | .shl => some .shl
   | .shr => some .shr
   | .byte => some .byte
+  | .mod => some .mod
   | _ => none
 
 /-- `slt` of a constant and a constant other than 0: the constant comparison. -/

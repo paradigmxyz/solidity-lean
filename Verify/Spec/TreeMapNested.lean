@@ -44,6 +44,14 @@ theorem NestedSlotsSeparated.flat {ms ns : List Nat} (h : NestedSlotsSeparated m
     MapSlotsSeparated (ms ++ ns) :=
   h.mono fun _ ⟨a, ha, m, hm, hx⟩ => ⟨a, ha, .inl ⟨m, hm, hx⟩⟩
 
+/-- The separation `tree_succeeds_map` takes, from the nested hypothesis: its first level, `flat`
+under the name the spec connection uses (`have hsep' := NestedSlotsSeparated.map hsep`). A lemma,
+not a premise: the premise is `h`, which `not_nestedSlotsSeparated` (HashScope.lean) refutes for
+every `ns` with a mapping slot. -/
+theorem NestedSlotsSeparated.map {ms ns : List Nat} (h : NestedSlotsSeparated ms ns) :
+    MapSlotsSeparated (ms ++ ns) :=
+  h.flat
+
 /-- A second-level slot is at least `2 ^ 128`. -/
 theorem nmap_ge_n {ms ns : List Nat} (h : NestedSlotsSeparated ms ns) (n : Nat) (hn : n ∈ ns)
     (a c : Nat) : a < 2 ^ 160 → c < 2 ^ 160 → 2 ^ 128 ≤ solHash a (solHash c n) := by
@@ -267,14 +275,18 @@ def nestedSteps (lenient : Bool) (extra : Array (Lean.TSyntax `tactic)) :
 /-- `tree_meets_map2 [defs] hsep` is `tree_meets_map` for functions that also read and write
 mappings of mappings keyed by addresses at the slots `ns`, from `hsep : NestedSlotsSeparated ms ns`:
 `hash_facts` instantiates the first level (`map_inj`, `map_ge` of `ms ++ ns`) and
-`hash_facts_nested` the second. A case it cannot close stays an error: it never leaves a `sorry`. -/
+`hash_facts_nested` the second. Each step but the last may make no progress, as in
+`tree_meets_map'` and `tree_meets_map2_on`: the spec connection proves a spec without its
+succeeds-if conditions (`FnSpec.noSucc`) with it, and such a spec may have no invariant and no
+ensures over storage for a step to rewrite. A case it cannot close stays an error: it never
+leaves a `sorry`. -/
 macro "tree_meets_map2" "[" ds:Lean.Parser.Tactic.simpLemma,* "]" hsep:term:max : tactic => do
   seqTactics (#[← `(tactic| intro args s iargs pre hl hargs hs hdec hst ht hreq hinv),
     ← `(tactic| simp only [Nat.reducePow] at hs),
     ← chainTactics ((← decodeArgs ds) ++ (← nestedLinks hsep) ++ #[
       ← `(tactic| generalize solHash = H at hinj hge hgn hln hnn hlt hkec ⊢),
       ← `(tactic| refine ⟨fun hsucc => ?_, fun hne => ?_⟩)])] ++
-    (← meetsSteps ds false false (← nestedInv)) ++ (← nestedSteps false #[]))
+    (← meetsSteps ds true false (← nestedInv)) ++ (← nestedSteps true #[]))
 
 /-- info: 'SolidCore.Spec.nmap_inj_nn' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in

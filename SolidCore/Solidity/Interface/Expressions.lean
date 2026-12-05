@@ -2572,6 +2572,8 @@ def Stmt.annotateAbiInSeqFuel :
       | Stmt.inlineAssembly code => (Stmt.inlineAssembly code, env)
       | Stmt.assemblyCreate2 t v c s =>
           (Stmt.assemblyCreate2 (annotateExpr t) (annotateExpr v) (annotateExpr c) (annotateExpr s), env)
+      | Stmt.yul refs body =>
+          (Stmt.yul (refs.map (fun r => (annotateExpr r.1, r.2))) body, env)
       | Stmt.modifierPlaceholder => (Stmt.modifierPlaceholder, env)
 
 def Stmt.annotateAbiFuel (fuel : Nat) (env : TypeEnv) (stmt : Stmt) :
@@ -3402,6 +3404,8 @@ def Stmt.resolveInterfaceIdsFuel : Nat -> InterfaceIdEnv -> Stmt -> Stmt
       | Stmt.inlineAssembly code => Stmt.inlineAssembly code
       | Stmt.assemblyCreate2 t v c s =>
           Stmt.assemblyCreate2 (resolveExpr t) (resolveExpr v) (resolveExpr c) (resolveExpr s)
+      | Stmt.yul refs body =>
+          Stmt.yul (refs.map (fun r => (resolveExpr r.1, r.2))) body
       | Stmt.modifierPlaceholder => Stmt.modifierPlaceholder
 
 def CatchClause.resolveInterfaceIdsFuel :
@@ -3690,6 +3694,8 @@ def Stmt.resolveSelectorsFuel :
       | Stmt.inlineAssembly code => Stmt.inlineAssembly code
       | Stmt.assemblyCreate2 t v c s =>
           Stmt.assemblyCreate2 (resolveExpr t) (resolveExpr v) (resolveExpr c) (resolveExpr s)
+      | Stmt.yul refs body =>
+          Stmt.yul (refs.map (fun r => (resolveExpr r.1, r.2))) body
       | Stmt.modifierPlaceholder => Stmt.modifierPlaceholder
 
 def CatchClause.resolveSelectorsFuel :
@@ -3985,6 +3991,8 @@ def Stmt.resolveEventSelectorsFuel :
       | Stmt.inlineAssembly code => Stmt.inlineAssembly code
       | Stmt.assemblyCreate2 t v c s =>
           Stmt.assemblyCreate2 (resolveExpr t) (resolveExpr v) (resolveExpr c) (resolveExpr s)
+      | Stmt.yul refs body =>
+          Stmt.yul (refs.map (fun r => (resolveExpr r.1, r.2))) body
       | Stmt.modifierPlaceholder => Stmt.modifierPlaceholder
 
 def CatchClause.resolveEventSelectorsFuel :
@@ -4171,6 +4179,8 @@ def Stmt.resolveFunctionAddressesFuel :
       | Stmt.inlineAssembly code => Stmt.inlineAssembly code
       | Stmt.assemblyCreate2 t v c s =>
           Stmt.assemblyCreate2 (resolveExpr t) (resolveExpr v) (resolveExpr c) (resolveExpr s)
+      | Stmt.yul refs body =>
+          Stmt.yul (refs.map (fun r => (resolveExpr r.1, r.2))) body
       | Stmt.modifierPlaceholder => Stmt.modifierPlaceholder
 
 def CatchClause.resolveFunctionAddressesFuel :
@@ -4349,6 +4359,8 @@ def Stmt.resolveNamedEventErrorArgsFuel :
       | Stmt.inlineAssembly code => Stmt.inlineAssembly code
       | Stmt.assemblyCreate2 t v c s =>
           Stmt.assemblyCreate2 t v c s
+      | Stmt.yul refs body =>
+          Stmt.yul refs body
       | Stmt.modifierPlaceholder => Stmt.modifierPlaceholder
 
 def CatchClause.resolveNamedEventErrorArgsFuel :
@@ -4653,6 +4665,8 @@ def Stmt.renameIdentsFuel : Nat -> NameAliasEnv -> Stmt -> Stmt
   | _ + 1, _, Stmt.inlineAssembly code => Stmt.inlineAssembly code
   | fuel + 1, env, Stmt.assemblyCreate2 t v c s =>
       Stmt.assemblyCreate2 (Expr.renameIdentsFuel fuel env t) (Expr.renameIdentsFuel fuel env v) (Expr.renameIdentsFuel fuel env c) (Expr.renameIdentsFuel fuel env s)
+  | fuel + 1, env, Stmt.yul refs body =>
+      Stmt.yul (refs.map (fun r => (Expr.renameIdentsFuel fuel env r.1, r.2))) body
   | _ + 1, _, Stmt.modifierPlaceholder => Stmt.modifierPlaceholder
 termination_by fuel _ _ => fuel
 
@@ -6558,6 +6572,8 @@ def Stmt.inlineInternalFunctionAliasesFuel
   | _ + 1, _, Stmt.inlineAssembly code => Stmt.inlineAssembly code
   | fuel + 1, aliasEnv, Stmt.assemblyCreate2 t v c s =>
       Stmt.assemblyCreate2 (Expr.inlineInternalFunctionAliasesFuel fuel aliasEnv t) (Expr.inlineInternalFunctionAliasesFuel fuel aliasEnv v) (Expr.inlineInternalFunctionAliasesFuel fuel aliasEnv c) (Expr.inlineInternalFunctionAliasesFuel fuel aliasEnv s)
+  | fuel + 1, aliasEnv, Stmt.yul refs body =>
+      Stmt.yul (refs.map (fun r => (Expr.inlineInternalFunctionAliasesFuel fuel aliasEnv r.1, r.2))) body
   | _ + 1, _, Stmt.modifierPlaceholder => Stmt.modifierPlaceholder
 termination_by fuel _ _ => fuel
 

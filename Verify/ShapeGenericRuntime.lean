@@ -74,6 +74,28 @@ theorem runtime_run_cleanT {fuel : Nat} {c : TypeCheck.CheckedContract} {σ : Li
     (.lit callerWord) hlen hargs (argFacts_hold ⟨args, slotValue σ, solHash, callerWord⟩ hargs ws 0
       (by simpa using hclean)) rfl htags hdec hT (fun rt hrel => hb _ _ rt hrel) _ rfl)
 
+/-- **A call of a function of the generic source stage (typed parameters and returns included) with clean
+argument words runs on the runtime code as the tree of its body's leaves**: `Loop.runtime_run_clean`
+with the typed decode (`abi_clean` on `widthsOfT` and `tagsOk`). -/
+theorem runtime_run_cleanTR {fuel : Nat} {c : TypeCheck.CheckedContract} {σ : List (Nat × Nat)}
+    {sel : Nat} (hsel : sel < 2 ^ 32) {fn : FunctionDef}
+    (hfind : c.core.findFunctionBySelector? sel = some fn) {ws : List Nat}
+    (hw : widthsOfT fn.params fn.paramAbiCleanups = some ws)
+    (hret : fn.returns.all retBinding = true) (htags : tagsOk fn = true) {b : Br}
+    (hb : BodyRuns { envOf c.core with facts := argFacts ws 0 } fuel fn b)
+    {T : Tree} (hT : brTreeR fn (argFacts ws 0) b = some T) (args : List Nat)
+    (hlen : args.length = fn.params.length) (hargs : ∀ a ∈ args, a < 2 ^ 256)
+    (hclean : argsClean ws args = true)
+    (hdec : ABI.decodeFunctionArgs? fn (Dirty.argBytes args) =
+      .ok (tyVals (fn.params.map BindingDecl.ty) args)) :
+    runtimeRun fuel c { calldata := Abi.calldata sel args, callvalue := 0, storage := σ } =
+      some (T.eval ⟨args, slotValue σ, solHash, callerWord⟩).obs := by
+  unfold runtimeRun runtimeResult?
+  simp only [Dirty.bytes_calldata]
+  exact And.right (abi_cleanR hsel hfind hw hret fuel _ rfl callerAddress (getD_storage_empty σ) rfl
+    (.lit callerWord) hlen hargs (argFacts_hold ⟨args, slotValue σ, solHash, callerWord⟩ hargs ws 0
+      (by simpa using hclean)) rfl htags hdec hT (fun rt hrel => hb _ _ rt hrel) _ rfl)
+
 /-- **SolidCore's runtime code runs a call of a function of the fragment as its erased tree**,
 from any storage `σ`, on any argument words below `2 ^ 256`, clean or dirty. -/
 theorem runtime_run_erased {fuel : Nat} {c : TypeCheck.CheckedContract} {σ : List (Nat × Nat)}
@@ -98,7 +120,7 @@ theorem runtime_run_erased {fuel : Nat} {c : TypeCheck.CheckedContract} {σ : Li
   by_cases hclean : argsClean ws args = true
   · rw [if_pos hclean]
     rw [if_pos hclean] at hdec
-    exact runtime_run_cleanT hsel hfind hw hret htags (bodyRuns_of_erase hb) ht args hlen hargs hclean hdec
+    exact runtime_run_cleanTR hsel hfind hw hret htags (bodyRuns_of_erase hb) ht args hlen hargs hclean hdec
   · rw [if_neg hclean]
     rw [if_neg hclean] at hdec
     rw [runtime_run_rejected hsel hfind args hdec σ]

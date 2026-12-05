@@ -8,9 +8,13 @@ import Verify.Lifecycle.Route
 its theorems is about one creation. This module runs the same evaluator symbolically: the
 argument words are variables (`E.arg j`), the words the init code computes from them are
 expressions over the frame's own word functions (`binOf`, `unOf`), and the memory is a list of
-symbolic bytes. Offsets, sizes, jump destinations and storage keys must be concrete; a JUMPI on a
-word that depends on the arguments falls through and records that word as a path condition
-(`= 0`), which the theorem then assumes.
+symbolic bytes. Offsets, sizes, jump destinations and storage keys must be concrete. A JUMPI on a
+word that depends on the arguments to a concrete destination is a branch (`SR.branch`): the run
+first falls through and records that word as a path condition (`= 0`), and when that side stops
+without RETURN (a REVERT, say) it takes the jump instead and records the word's ISZERO (`= 0`, so
+the word is not 0). The theorem then assumes the path conditions of the side it took. SLOAD reads
+the frame's own writes (`slook`), and LOG0 to LOG4 record their topics and data, symbolic, in the
+frame (`SCfg.lg`), which the run returns (`specLogs`).
 
 `symRun_sound` proves once, for every init code, that the symbolic run is the concrete `run` of
 the creation code `initArgs init ws` for every argument list `ws` of its length that meets the
@@ -21,7 +25,8 @@ patched from argument words as `patchWord` on solar's runtime code.
 
 Outside: everything `run` refuses, and in addition a symbolic offset, size, jump destination or
 storage key, an MLOAD of bytes that are neither all concrete nor one word, a code read of the
-argument region by PUSH, and a JUMPI taken on a symbolic condition.
+argument region by PUSH, and a JUMPI on a symbolic condition to a symbolic or invalid destination
+whose fall-through side does not return.
 -/
 
 open EthLib.Base EthLib.Execution EthLib.Execution.Evm GasCosts
@@ -332,23 +337,48 @@ theorem validJumpDest_codeOfArgs {init : ByteArray} {as : List U256} {d : Nat}
 
 /-! ## The symbolic evaluator -/
 
-/-- A symbolic frame: the program counter, the stack, the memory and the storage writes (concrete
-keys), newest first. -/
+/-- A symbolic log: its topics and its data. -/
+abbrev SLg := List E × List B
+
+/-- A symbolic frame: the program counter, the stack, the memory, the storage writes (concrete
+keys), newest first, and the logs, newest first. -/
 structure SCfg where
   pc : Nat
   stack : List E
   mem : List B
   ws : List (U256 × E)
+  lg : List SLg
 
-/-- A symbolic step: the next frame, its price and the path conditions it adds, or the returned
-bytes and the price of the halt. -/
+/-- A symbolic step: the next frame, its price and the path conditions it adds, the returned
+bytes and the price of the halt, or a JUMPI on the symbolic word `x`: the frame that falls
+through (when `x` is 0) and the frame that jumps (otherwise), at the price `cost`. -/
 inductive SR where
   | next (c : SCfg) (cost : Nat) (conds : List E)
   | ret (out : List B) (cost : Nat)
+  | branch (fall jump : SCfg) (cost : Nat) (x : E)
+
+/-- The concrete logs of symbolic logs, for the argument words `as`. -/
+def lgOf (as : List U256) (lg : List SLg) : List Lg :=
+  lg.map fun l => (l.1.map (E.eval as), bytesOf as l.2)
 
 /-- The concrete frame of a symbolic frame, for the argument words `as`. -/
 def inst (as : List U256) (c : SCfg) : Cfg :=
-  ⟨c.pc, c.stack.map (E.eval as), bytesOf as c.mem, c.ws.map fun p => (p.1, p.2.eval as)⟩
+  ⟨c.pc, c.stack.map (E.eval as), bytesOf as c.mem, c.ws.map fun p => (p.1, p.2.eval as),
+    lgOf as c.lg⟩
+
+/-- The word a storage key holds after the symbolic writes, newest first. -/
+def slook : List (U256 × E) → U256 → E
+  | [], _ => .c 0
+  | (a, v) :: r, k => if a = k then v else slook r k
+
+theorem slook_eval (as : List U256) : ∀ (ws : List (U256 × E)) (k : U256),
+    look (ws.map fun p => (p.1, p.2.eval as)) k = (slook ws k).eval as
+  | [], _ => rfl
+  | (a, v) :: r, k => by
+    simp only [List.map_cons, look, slook]
+    split
+    · rfl
+    · exact slook_eval as r k
 
 section Steps
 variable (init : ByteArray) (n : Nat)
@@ -420,6 +450,10 @@ def tJumpi (c : SCfg) : Option SR :=
           some (.next { c with pc := d.toNat, stack := r } 10 [])
         else none
       | _ => none
+  | .c d :: x :: r =>
+    if isValidJumpDest (validJumpDestinations init) d.toNat = true then
+      some (.branch { c with pc := c.pc + 1, stack := r } { c with pc := d.toNat, stack := r } 10 x)
+    else some (.next { c with pc := c.pc + 1, stack := r } 10 [x])
   | _ :: x :: r => some (.next { c with pc := c.pc + 1, stack := r } 10 [x])
   | _ => none
 
@@ -464,6 +498,25 @@ def tSstore (c : SCfg) : Option SR :=
     some (.next { c with pc := c.pc + 1, stack := r, ws := (key, new) :: c.ws } 22100 [])
   | _ => none
 
+def tSload (c : SCfg) : Option SR :=
+  match c.stack with
+  | .c key :: r => some (.next { c with pc := c.pc + 1, stack := slook c.ws key :: r } 2100 [])
+  | _ => none
+
+def tLog (k : Nat) (c : SCfg) : Option SR :=
+  match c.stack with
+  | .c start :: .c size :: r =>
+    if k ≤ r.length then
+      some (.next { c with
+        pc := c.pc + 1
+        stack := r.drop k
+        mem := lExt c.mem (.c 0) (extendMemory c.mem.length [(start, size)]).expandBy
+        lg := (r.take k, lRead (lExt c.mem (.c 0) (extendMemory c.mem.length [(start, size)]).expandBy)
+          start.toNat size.toNat) :: c.lg }
+        (logCost k size + (extendMemory c.mem.length [(start, size)]).cost) [])
+    else none
+  | _ => none
+
 def tReturn (c : SCfg) : Option SR :=
   match c.stack with
   | .c start :: .c size :: _ =>
@@ -485,23 +538,38 @@ def tStep (c : SCfg) (b : UInt8) : Option SR :=
   else if b = 0x39 then tCodecopy init n c
   else if b = 0x55 then tSstore c
   else if b = 0xf3 then tReturn c
+  else if b = 0x54 then tSload c
+  else if b = 0xa0 then tLog 0 c
+  else if b = 0xa1 then tLog 1 c
+  else if b = 0xa2 then tLog 2 c
+  else if b = 0xa3 then tLog 3 c
+  else if b = 0xa4 then tLog 4 c
+  else if b = 0xfd then none
   else
     match Op.ofByte .fusaka b with
     | some op => tFamily init c op
     | none => none
 
 /-- The symbolic evaluator: at most `fuel` steps of the init code from `c`, to the returned bytes,
-the storage writes, the price of the run and its path conditions. -/
-def symRun : Nat → SCfg → Option (List B × List (U256 × E) × Nat × List E)
+the storage writes, the price of the run, its path conditions and the logs, newest first. At a
+branch it takes the side that falls through when that side returns, else the side that jumps. -/
+def symRun : Nat → SCfg → Option (List B × List (U256 × E) × Nat × List E × List SLg)
   | 0, _ => none
   | fuel + 1, c =>
     if h : c.pc < init.size then
       match tStep init n c init[c.pc] with
       | some (.next c' k cs) =>
         match symRun fuel c' with
-        | some (o, ws, m, cs') => some (o, ws, k + m, cs ++ cs')
+        | some (o, ws, m, cs', lg) => some (o, ws, k + m, cs ++ cs', lg)
         | none => none
-      | some (.ret o k) => some (o, c.ws, k, [])
+      | some (.ret o k) => some (o, c.ws, k, [], c.lg)
+      | some (.branch c0 c1 k x) =>
+        match symRun fuel c0 with
+        | some (o, ws, m, cs', lg) => some (o, ws, k + m, x :: cs', lg)
+        | none =>
+          match symRun fuel c1 with
+          | some (o, ws, m, cs', lg) => some (o, ws, k + m, .un .iszero x :: cs', lg)
+          | none => none
       | none => none
     else none
 
@@ -513,6 +581,8 @@ end Steps
 def Sim (as : List U256) : SR → Option R → Prop
   | .next c' k cs, r => (∀ e ∈ cs, e.eval as = 0) → r = some (.next (inst as c') k)
   | .ret o k, r => r = some (.ret (bytesOf as o) k)
+  | .branch c0 c1 k x, r => (x.eval as = 0 → r = some (.next (inst as c0) k)) ∧
+      (x.eval as ≠ 0 → r = some (.next (inst as c1) k))
 
 section Sound
 variable {init : ByteArray} {as : List U256}
@@ -591,6 +661,20 @@ theorem tJumpi_sound (c : SCfg) {r : SR} (h : tJumpi init c = some r) :
         · simp at h
       · simp at h
   · rename_i d x rest _ hs
+    split at h
+    · rename_i hv
+      simp only [Option.some.injEq] at h; subst h
+      refine ⟨fun hx => ?_, fun hx => ?_⟩
+      · simp only [sJumpi, inst, hs, List.map_cons, E.eval]
+        rw [if_pos hx] <;> rfl
+      · simp only [sJumpi, inst, hs, List.map_cons, E.eval]
+        rw [if_neg hx, if_pos (validJumpDest_codeOfArgs hv)] <;> rfl
+    · simp only [Option.some.injEq] at h; subst h
+      intro hc
+      have hx : x.eval as = 0 := hc x (by simp)
+      simp only [sJumpi, inst, hs, List.map_cons]
+      rw [if_pos hx] <;> rfl
+  · rename_i d x rest _ _ hs
     simp only [Option.some.injEq] at h; subst h
     intro hc
     have hx : x.eval as = 0 := hc x (by simp)
@@ -645,6 +729,31 @@ theorem tSstore_sound (c : SCfg) {r : SR} (h : tSstore c = some r) : Sim as r (s
     simp only [Option.some.injEq] at h; subst h
     intro _
     simp only [sSstore, inst, hs, List.map_cons, E.eval]
+  · simp at h
+
+theorem tSload_sound (c : SCfg) {r : SR} (h : tSload c = some r) : Sim as r (sSload (inst as c)) := by
+  unfold tSload at h
+  split at h
+  · rename_i key rest hs
+    simp only [Option.some.injEq] at h; subst h
+    intro _
+    simp only [sSload, inst, hs, List.map_cons, E.eval, slook_eval]
+  · simp at h
+
+theorem tLog_sound (c : SCfg) (k : Nat) {r : SR} (h : tLog k c = some r) :
+    Sim as r (sLog k (inst as c)) := by
+  unfold tLog at h
+  split at h
+  · rename_i start size rest hs
+    split at h
+    · rename_i hk
+      simp only [Option.some.injEq] at h; subst h
+      intro _
+      simp only [sLog, inst, hs, List.map_cons, E.eval, List.length_map]
+      rw [if_pos hk, bytesOf_size, ext_eval, bytesOf, memoryReadBytes_ba, ← map_lRead]
+      simp only [lgOf, List.map_cons, List.map_drop, List.map_take]
+      rfl
+    · simp at h
   · simp at h
 
 theorem tReturn_sound (c : SCfg) {r : SR} (h : tReturn c = some r) : Sim as r (sReturn (inst as c)) := by
@@ -715,22 +824,50 @@ theorem tStep_sound (c : SCfg) (b : UInt8) {r : SR} (h : tStep init as.length c 
   by_cases h11 : b = 0xf3
   · rw [if_pos h11] at h ⊢; exact tReturn_sound c h
   rw [if_neg h11] at h ⊢
+  by_cases h12 : b = 0x54
+  · rw [if_pos h12] at h ⊢; exact tSload_sound c h
+  rw [if_neg h12] at h ⊢
+  by_cases h13 : b = 0xa0
+  · rw [if_pos h13] at h ⊢; exact tLog_sound c 0 h
+  rw [if_neg h13] at h ⊢
+  by_cases h14 : b = 0xa1
+  · rw [if_pos h14] at h ⊢; exact tLog_sound c 1 h
+  rw [if_neg h14] at h ⊢
+  by_cases h15 : b = 0xa2
+  · rw [if_pos h15] at h ⊢; exact tLog_sound c 2 h
+  rw [if_neg h15] at h ⊢
+  by_cases h16 : b = 0xa3
+  · rw [if_pos h16] at h ⊢; exact tLog_sound c 3 h
+  rw [if_neg h16] at h ⊢
+  by_cases h17 : b = 0xa4
+  · rw [if_pos h17] at h ⊢; exact tLog_sound c 4 h
+  rw [if_neg h17] at h ⊢
+  by_cases h18 : b = 0xfd
+  · rw [if_pos h18] at h; simp at h
+  rw [if_neg h18] at h ⊢
   split at h
   · rename_i op hop
     rw [hop]
     exact tFamily_sound c op h
   · simp at h
 
+theorem isZero_ne {v : U256} (h : isZero v = 0) : v ≠ 0 := by
+  intro h0
+  subst h0
+  revert h
+  decide
+
 /-- **The symbolic run is the concrete run, for every argument list.** Whenever the symbolic
 evaluator runs `init` to RETURN with the path conditions `cs`, the concrete evaluator runs the
 creation code `initArgs init ws` of every argument list `ws` of that length whose words meet
-`cs` to the same bytes, writes and price. -/
+`cs` to the same bytes, writes, price and logs. -/
 theorem symRun_sound : ∀ (fuel : Nat) (c : SCfg) {o : List B} {ws : List (U256 × E)} {m : Nat}
-    {cs : List E}, symRun init as.length fuel c = some (o, ws, m, cs) → (∀ e ∈ cs, e.eval as = 0) →
+    {cs : List E} {lg : List SLg}, symRun init as.length fuel c = some (o, ws, m, cs, lg) →
+    (∀ e ∈ cs, e.eval as = 0) →
     run (codeOfArgs init as) fuel (inst as c) =
-      some (bytesOf as o, ws.map (fun p => (p.1, p.2.eval as)), m)
-  | 0, c, _, _, _, _, h, _ => by simp [symRun] at h
-  | fuel + 1, c, o, ws, m, cs, h, hcs => by
+      some (bytesOf as o, ws.map (fun p => (p.1, p.2.eval as)), m, lgOf as lg)
+  | 0, c, _, _, _, _, _, h, _ => by simp [symRun] at h
+  | fuel + 1, c, o, ws, m, cs, lg, h, hcs => by
     unfold symRun at h
     split at h
     · rename_i hlt
@@ -743,9 +880,9 @@ theorem symRun_sound : ∀ (fuel : Nat) (c : SCfg) {o : List B} {ws : List (U256
       split at h
       · rename_i c' k cs1 hstep
         split at h
-        · rename_i o' ws' m' cs2 hrun
+        · rename_i o' ws' m' cs2 lg' hrun
           simp only [Option.some.injEq, Prod.mk.injEq] at h
-          obtain ⟨rfl, rfl, rfl, rfl⟩ := h
+          obtain ⟨rfl, rfl, rfl, rfl, rfl⟩ := h
           have h1 : ∀ e ∈ cs1, e.eval as = 0 := fun e he => hcs e (List.mem_append_left _ he)
           have h2 : ∀ e ∈ cs2, e.eval as = 0 := fun e he => hcs e (List.mem_append_right _ he)
           rw [tStep_sound c _ hstep h1]
@@ -754,19 +891,36 @@ theorem symRun_sound : ∀ (fuel : Nat) (c : SCfg) {o : List B} {ws : List (U256
         · simp at h
       · rename_i o' k hstep
         simp only [Option.some.injEq, Prod.mk.injEq] at h
-        obtain ⟨rfl, rfl, rfl, rfl⟩ := h
+        obtain ⟨rfl, rfl, rfl, rfl, rfl⟩ := h
         rw [tStep_sound c _ hstep] <;> rfl
+      · rename_i c0 c1 k x hstep
+        have hsim := tStep_sound c _ hstep
+        split at h
+        · rename_i o' ws' m' cs2 lg' hrun
+          simp only [Option.some.injEq, Prod.mk.injEq] at h
+          obtain ⟨rfl, rfl, rfl, rfl, rfl⟩ := h
+          have hx : x.eval as = 0 := hcs x (by simp)
+          have h2 : ∀ e ∈ cs2, e.eval as = 0 := fun e he => hcs e (by simp [he])
+          rw [hsim.1 hx]
+          dsimp only
+          rw [symRun_sound fuel c0 hrun h2]
+        · split at h
+          · rename_i o' ws' m' cs2 lg' hrun
+            simp only [Option.some.injEq, Prod.mk.injEq] at h
+            obtain ⟨rfl, rfl, rfl, rfl, rfl⟩ := h
+            have hx : (E.un .iszero x).eval as = 0 := hcs _ (by simp)
+            have hx' : x.eval as ≠ 0 := isZero_ne (by simpa [E.eval, unOf] using hx)
+            have h2 : ∀ e ∈ cs2, e.eval as = 0 := fun e he => hcs e (by simp [he])
+            rw [hsim.2 hx']
+            dsimp only
+            rw [symRun_sound fuel c1 hrun h2]
+          · simp at h
       · simp at h
     · simp at h
 
 end Sound
 
 /-! ## Deployment for every argument list, from one check -/
-
-/-- The word a storage key holds after the symbolic writes, newest first. -/
-def slook : List (U256 × E) → U256 → E
-  | [], _ => .c 0
-  | (a, v) :: r, k => if a = k then v else slook r k
 
 /-- The symbolic word a storage specification gives a slot, as `slotValue` reads it. -/
 def sslot (s : List (Nat × E)) (slot : Nat) : E :=
@@ -788,19 +942,10 @@ def sKeysOk (ws : List (U256 × E)) (s : List (Nat × E)) : Bool :=
 creation to the runtime bytes `code` and the storage `s`, with no path condition outside `pre`. -/
 def symCheck (fuel : Nat) (init : ByteArray) (n : Nat) (pre : List E) (code : List B)
     (s : List (Nat × E)) : Bool :=
-  match symRun init n fuel ⟨0, [], [], []⟩ with
-  | some (o, ws, m, cs) =>
+  match symRun init n fuel ⟨0, [], [], [], []⟩ with
+  | some (o, ws, m, cs, _) =>
     decide (m ≤ 10000000) && o == code && cs.all (fun e => decide (e ∈ pre)) && sKeysOk ws s
   | none => false
-
-theorem slook_eval (as : List U256) : ∀ (ws : List (U256 × E)) (k : U256),
-    look (ws.map fun p => (p.1, p.2.eval as)) k = (slook ws k).eval as
-  | [], _ => rfl
-  | (a, v) :: r, k => by
-    simp only [List.map_cons, look, slook]
-    split
-    · rfl
-    · exact slook_eval as r k
 
 theorem sslot_eval (as : List U256) (s : List (Nat × E)) (slot : Nat) :
     SolarTV.slotValue (storeOf as s) slot = ((sslot s slot).eval as).toNat := by
@@ -858,13 +1003,13 @@ theorem deploys_all {fuel : Nat} {init : ByteArray} {n : Nat} {pre : List E} {co
   subst hn
   unfold symCheck at h
   split at h
-  · rename_i o ws m cs hr
+  · rename_i o ws m cs lg hr
     simp only [Bool.and_eq_true, decide_eq_true_eq, beq_iff_eq, List.all_eq_true] at h
     obtain ⟨⟨⟨hm, rfl⟩, hcs⟩, hk⟩ := h
     have hrun : run (initArgs init (as.map BitVec.toNat)) fuel initCfg =
-        some (bytesOf as o, ws.map (fun p => (p.1, p.2.eval as)), m) :=
-      symRun_sound (as := as) fuel ⟨0, [], [], []⟩ hr (fun e he => hpre e (hcs e he))
-    obtain ⟨obs, hobs, hs, hout, hst⟩ := observes fuel hrun hm
+        some (bytesOf as o, ws.map (fun p => (p.1, p.2.eval as)), m, lgOf as lg) :=
+      symRun_sound (as := as) fuel ⟨0, [], [], [], []⟩ hr (fun e he => hpre e (hcs e he))
+    obtain ⟨obs, hobs, hs, hout, hst, -⟩ := observes fuel hrun hm
     exact ⟨obs, hobs, hs, by rw [hout, toList_eq_data_toList']; rfl,
       fun k => by rw [hst, keysOk_slot (keysOk_of_sKeysOk hk)]⟩
   · simp at h
@@ -904,25 +1049,31 @@ theorem codeOf_patched (as : List U256) (rt : ByteArray) (ps : List (Nat × E)) 
 
 /-- The symbolic run of the init code `init` with `n` argument words, from the empty frame. -/
 def spec? (fuel : Nat) (init : ByteArray) (n : Nat) :
-    Option (List B × List (U256 × E) × Nat × List E) :=
-  symRun init n fuel ⟨0, [], [], []⟩
+    Option (List B × List (U256 × E) × Nat × List E × List SLg) :=
+  symRun init n fuel ⟨0, [], [], [], []⟩
 
 /-- The run's path conditions: the argument words a creation needs to take the symbolic path. -/
 def specPre (fuel : Nat) (init : ByteArray) (n : Nat) : List E :=
   match spec? fuel init n with
-  | some (_, _, _, cs) => cs
+  | some (_, _, _, cs, _) => cs
   | none => []
 
 /-- The run's returned bytes: the runtime code, as a function of the argument words. -/
 def specCode (fuel : Nat) (init : ByteArray) (n : Nat) : List B :=
   match spec? fuel init n with
-  | some (o, _, _, _) => o
+  | some (o, _, _, _, _) => o
   | none => []
 
 /-- The run's storage writes, oldest first, as a function of the argument words. -/
 def specStore (fuel : Nat) (init : ByteArray) (n : Nat) : List (Nat × E) :=
   match spec? fuel init n with
-  | some (_, ws, _, _) => ws.reverse.map fun p => (p.1.toNat, p.2)
+  | some (_, ws, _, _, _) => ws.reverse.map fun p => (p.1.toNat, p.2)
+  | none => []
+
+/-- The run's logs, newest first, as functions of the argument words. -/
+def specLogs (fuel : Nat) (init : ByteArray) (n : Nat) : List SLg :=
+  match spec? fuel init n with
+  | some (_, _, _, _, lg) => lg
   | none => []
 
 /-- Whether the symbolic run of `init` proves its own specification. -/
@@ -938,6 +1089,34 @@ theorem deploys_allArgs {fuel : Nat} {init : ByteArray} {n : Nat}
     Deploys (initArgs init (as.map BitVec.toNat)) (codeOf as (specCode fuel init n))
       (storeOf as (specStore fuel init n)) :=
   deploys_all h as hn hpre
+
+/-- **The logs of every creation of `init`, from one check**: when `allArgsCheck` holds, EthLib's
+run of every creation whose `n` argument words meet the run's path conditions shows the logs
+`specLogs` read at those words, oldest first (`obsLogs`). -/
+theorem logs_allArgs {fuel : Nat} {init : ByteArray} {n : Nat}
+    (h : allArgsCheck fuel init n = true) (as : List U256) (hn : as.length = n)
+    (hpre : ∀ e ∈ specPre fuel init n, e.eval as = 0) :
+    ∃ obs, ethLib.run (initArgs init (as.map BitVec.toNat)) deployCall = some obs ∧
+      obs.logs = obsLogs (lgOf as (specLogs fuel init n)) := by
+  subst hn
+  unfold allArgsCheck symCheck at h
+  split at h
+  · rename_i o ws m cs lg hr
+    simp only [Bool.and_eq_true, decide_eq_true_eq, beq_iff_eq, List.all_eq_true] at h
+    obtain ⟨⟨⟨hm, -⟩, hcs⟩, -⟩ := h
+    have hrun : run (initArgs init (as.map BitVec.toNat)) fuel initCfg =
+        some (bytesOf as o, ws.map (fun p => (p.1, p.2.eval as)), m, lgOf as lg) :=
+      symRun_sound (as := as) fuel ⟨0, [], [], [], []⟩ hr (fun e he => hpre e (hcs e he))
+    have hl : specLogs fuel init as.length = lg := by
+      unfold specLogs spec?
+      rw [hr]
+    rw [hl]
+    exact logs_of_run fuel hrun hm
+  · simp at h
+
+/-- info: 'Verify.Lifecycle.Creation.Sym.logs_allArgs' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms logs_allArgs
 
 /-! ## Storage compared slot by slot -/
 

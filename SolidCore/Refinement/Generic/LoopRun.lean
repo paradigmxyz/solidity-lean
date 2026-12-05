@@ -121,4 +121,38 @@ theorem solidCoreRuntime_eq_from (fuel : Nat) :
     solidCoreRuntime fuel = solidCoreRuntimeFrom callerAddress fuel :=
   rfl
 
+/-- Whether a branch tree has a raised leaf (`Leaf.raised`, a custom error's revert). -/
+def brRaises : Br → Bool
+  | .leaf (.raised _) => true
+  | .leaf _ => false
+  | .ite _ t e => brRaises t || brRaises e
+
+theorem eval_ne_raised {b : Br} (h : brRaises b = false) (ρ : Val) (out : List OByte) :
+    b.eval ρ ≠ .raised out := by
+  induction b with
+  | leaf l => cases l <;> simp_all [brRaises, Br.eval]
+  | ite c t e iht ihe =>
+    simp only [brRaises, Bool.or_eq_false_iff] at h
+    simp only [Br.eval]
+    split
+    · exact ihe h.2
+    · exact iht h.1
+
+/-- **`BodyRuns` under any custom errors**, for a tree with no raised leaf: `StmtRel` does not read
+the erasure's errors, and `LeafRel` reads them only at a raised leaf. -/
+theorem bodyRuns_errors {E : EraseEnv} {fuel : Nat} {fn : FunctionDef} {b : Br}
+    (hb : brRaises b = false) (errs : List SolidCore.Solidity.Source.ErrorDecl)
+    (h : BodyRuns E fuel fn b) : BodyRuns { E with errors := errs } fuel fn b := by
+  intro ρ ctx rt hrel
+  obtain ⟨r, hr, hl⟩ := h ρ ctx rt { hrel with }
+  refine ⟨r, hr, ?_⟩
+  have hn := eval_ne_raised hb ρ
+  generalize b.eval ρ = l at hl hn
+  cases r <;> cases l <;> simp only [LeafRel] at hl ⊢
+  all_goals first
+    | exact { hl with }
+    | exact ⟨{ hl.1 with }, hl.2⟩
+    | exact hl
+    | exact absurd rfl (hn _)
+
 end SolidCore.Refinement.Generic.Loop

@@ -254,6 +254,11 @@ theorem runs_accelLoop {E : EraseEnv} {ctx : Context} {n : Nat} {init : Stmt} {c
       cases r0 <;> simp only [LeafRel] at hl0
       exact ⟨_, forLoop_stop hr0 (fun _ h => by cases h), by
         rw [hbe]; exact LeafRel.popScope (l := .reverted p) (by simpa only [LeafRel] using hl0)⟩
+    | raised out =>
+      intro hl0 hbe
+      cases r0 <;> simp only [LeafRel] at hl0
+      exact ⟨_, forLoop_stop hr0 (fun _ h => by cases h), by
+        rw [hbe]; exact LeafRel.popScope (l := .raised out) (by simpa only [LeafRel] using hl0)⟩
   · cases h
 
 /-- **A job runs as its erasure.** -/
@@ -303,6 +308,11 @@ theorem runs_eraseJob (E : EraseEnv) (ctx : Context) :
           cases r0 <;> simp only [LeafRel] at hl0
           exact ⟨_, forLoop_stop hr0 (fun _ h => by cases h), by
             rw [hbe]; exact LeafRel.popScope (l := .reverted p) (by simpa only [LeafRel] using hl0)⟩
+        | raised out =>
+          intro hl0 hbe
+          cases r0 <;> simp only [LeafRel] at hl0
+          exact ⟨_, forLoop_stop hr0 (fun _ h => by cases h), by
+            rw [hbe]; exact LeafRel.popScope (l := .raised out) (by simpa only [LeafRel] using hl0)⟩
     · rename_i targets callee args
       simp only [Option.bind_eq_bind, Option.bind_eq_some_iff] at h
       obtain ⟨fn, hfn, h⟩ := h
@@ -420,6 +430,13 @@ theorem runs_eraseJob (E : EraseEnv) (ctx : Context) :
           refine ⟨.reverted rt2 d, ?_, by rw [hce, hbe2]; exact hl2⟩
           simp only [Stmt.evalFor]
           simp [hcond, bind_done_ok, Value.expectWord, hn, wordTruthy, hnz, hr1, hr2] <;> rfl
+        | raised out =>
+          intro hl2 hbe2
+          cases r2 <;> simp only [LeafRel] at hl2
+          rename_i rt2 d
+          refine ⟨.reverted rt2 d, ?_, by rw [hce, hbe2]; exact hl2⟩
+          simp only [Stmt.evalFor]
+          simp [hcond, bind_done_ok, Value.expectWord, hn, wordTruthy, hnz, hr1, hr2] <;> rfl
       | returned S1 vs =>
         intro hl1 hbe
         cases r1 <;> simp only [LeafRel] at hl1
@@ -428,6 +445,13 @@ theorem runs_eraseJob (E : EraseEnv) (ctx : Context) :
         simp only [Stmt.evalFor]
         simp [hcond, bind_done_ok, Value.expectWord, hn, wordTruthy, hnz, hr1] <;> rfl
       | reverted p =>
+        intro hl1 hbe
+        cases r1 <;> simp only [LeafRel] at hl1
+        rename_i rt1 d
+        refine ⟨.reverted rt1 d, ?_, by rw [hbe]; exact hl1⟩
+        simp only [Stmt.evalFor]
+        simp [hcond, bind_done_ok, Value.expectWord, hn, wordTruthy, hnz, hr1] <;> rfl
+      | raised out =>
         intro hl1 hbe
         cases r1 <;> simp only [LeafRel] at hl1
         rename_i rt1 d

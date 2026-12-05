@@ -40,9 +40,9 @@ theorem runtime_is_fresh : SolarTV.Export.RecSum.bytecode = runtimeBytes :=
   @of_decide_eq_true _ (instDecidableEqList _ _) (by decide +kernel)
 
 theorem envOf_eq {c : SolidCore.Solidity.TypeCheck.CheckedContract} (hf : c.core.storageFields = [])
-    (he : c.core.eventDecls = []) :
+    (he : c.core.eventDecls = []) (her : c.core.errorDecls = []) :
     ({ envOf c.core with facts := argFacts [2 ^ 256 - 1] 0 } : EraseEnv) = envT c.core.table := by
-  simp only [envOf, envT, hf, he]
+  simp only [envOf, envT, hf, he, her]
 
 /-- `total`'s tree: empty revert above 64, else the 32 bytes of `n * (n + 1) / 2`. -/
 def totalTree : Tree := .ite le64 (.halt true (wordOBytes triW) [] []) (.halt false [] [] [])
@@ -64,7 +64,7 @@ theorem runs {c : SolidCore.Solidity.TypeCheck.CheckedContract} (hc : contract? 
   have hdec := decode_args hw [a] rfl hargs
   rw [if_pos hclean] at hdec
   have hb : BodyRuns { envOf c.core with facts := argFacts [2 ^ 256 - 1] 0 } fuel totalFn totalBr := by
-    rw [envOf_eq hf hev]
+    rw [envOf_eq hf hev (errors_of hc)]
     exact total_runs htbl fuel (by unfold fuel; omega)
   exact runtime_run_clean (by decide) hfind hw rfl hb tree_eq [a] rfl hargs hclean hdec
 

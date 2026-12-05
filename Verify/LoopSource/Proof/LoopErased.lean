@@ -140,6 +140,7 @@ def IterEnd (E : EraseEnv) (ctx : Context) (H : SymState) (P : Val → Prop) (m 
   | .normal S => Back E ctx H P m σ S
   | .returned S vs ts => Ends σ E ctx Q (.returned S vs ts)
   | .reverted f => Ends σ E ctx Q (.reverted f)
+  | .raised out => Ends σ E ctx Q (.raised out)
 
 /-- What the body's leaf of a `for` iteration owes: when normal, the update runs as a tree there and its
 leaf owes `IterEnd`; else `Q`. -/
@@ -148,6 +149,7 @@ def ForBody (k : Nat) (E : EraseEnv) (ctx : Context) (post : Stmt) (H : SymState
   | .normal S => ∃ pb, StmtRuns E k ctx post S pb ∧ IterEnd E ctx H P m Q σ (pb.eval σ)
   | .returned S vs ts => Ends σ E ctx Q (.returned S vs ts)
   | .reverted f => Ends σ E ctx Q (.reverted f)
+  | .raised out => Ends σ E ctx Q (.raised out)
 
 /-- **The obligations of `for (…; cnd; post) body`** at the header `H`, with the invariant `P` and the
 measure `m` of header valuations, the erased condition `c` and the body's tree `bb`. -/
@@ -226,10 +228,16 @@ theorem forCert_of_erased {k : Nat} {E : EraseEnv} {ctx : Context} {cnd : Expr} 
     | reverted f =>
       cases r2 <;> simp only [LeafRel] at hl2
       exact hend _ hl2
+    | raised out =>
+      cases r2 <;> simp only [LeafRel] at hl2
+      exact hend _ hl2
   | returned S1 vs =>
     cases r1 <;> simp only [LeafRel] at hl1
     exact hit _ hl1
   | reverted f =>
+    cases r1 <;> simp only [LeafRel] at hl1
+    exact hit _ hl1
+  | raised out =>
     cases r1 <;> simp only [LeafRel] at hl1
     exact hit _ hl1
 
@@ -258,6 +266,9 @@ theorem whileCert_of_erased {k : Nat} {E : EraseEnv} {ctx : Context} {cnd : Expr
     cases r1 <;> simp only [LeafRel] at hl1
     exact hend _ hl1
   | reverted f =>
+    cases r1 <;> simp only [LeafRel] at hl1
+    exact hend _ hl1
+  | raised out =>
     cases r1 <;> simp only [LeafRel] at hl1
     exact hend _ hl1
 

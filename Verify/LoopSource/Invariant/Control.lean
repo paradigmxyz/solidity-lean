@@ -272,6 +272,22 @@ theorem fns_checked {c : SolidCore.Solidity.TypeCheck.CheckedContract} (hc : con
   simp only [List.map_cons, List.map_nil, Option.some.injEq, Prod.mk.injEq, List.cons.injEq] at h
   exact ⟨h.1.1, h.1.2.1, h.1.2.2.1, h.2⟩
 
+/-- The contract declares no custom errors: the erasure's environment (`envOf`) then raises none. -/
+def errors? : Option Nat :=
+  match contract? with
+  | .ok c => some c.core.errorDecls.length
+  | .error _ => none
+
+kernel_rfl errors_eq errors? (some 0) using selector_eq
+
+theorem errors_of {c : SolidCore.Solidity.TypeCheck.CheckedContract} (hc : contract? = .ok c) :
+    c.core.errorDecls = [] := by
+  have h := errors_eq
+  unfold errors? at h
+  rw [hc] at h
+  simp only [Option.some.injEq, List.length_eq_zero_iff] at h
+  exact h
+
 /-- **Each of the three runs, in the checked contract's environment, to "return `n`"**: the
 premises `hb` and `hT` of `loop_stage` / `Join.while_stage`. -/
 theorem checked_runs {c : SolidCore.Solidity.TypeCheck.CheckedContract} (hc : contract? = .ok c) (name : String)
@@ -280,7 +296,7 @@ theorem checked_runs {c : SolidCore.Solidity.TypeCheck.CheckedContract} (hc : co
       brTree (ctlFn name sel) (argFacts [2 ^ 256 - 1] 0) br = some Tret := by
   have hE : ({ envOf c.core with facts := argFacts [2 ^ 256 - 1] 0 } : EraseEnv) =
       env c.core.eventDecls c.core.table := by
-    simp only [envOf, env, (fns_checked hc).2.2.2]
+    simp only [envOf, env, (fns_checked hc).2.2.2, errors_of hc]
     rfl
   rw [hE]
   exact ⟨ctl_runs name sel _ _, ctl_tree name sel⟩

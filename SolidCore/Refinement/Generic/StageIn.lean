@@ -117,6 +117,33 @@ theorem source_runIn_clean (W : World) {fuel : Nat} {c : TypeCheck.CheckedContra
   rw [callCalldata_done W.ans hsel hfind hdec ((call_tyVals hw hlen hargs _ _ _ _).trans hR)]
   exact hobs
 
+/-- SolidCore in the world `W` runs a call of a function of the fragment on clean argument words as
+its body's tree. -/
+theorem source_runIn_cleanR (W : World) {fuel : Nat} {c : TypeCheck.CheckedContract} {d : Source.State}
+    {s : List (Nat × Nat)} (hd : Wide.DeployedAt fuel c d s) {σ : List (Nat × Nat)}
+    (hcov : Covers s σ) {sel : Nat} (hsel : sel < 2 ^ 32) {fn : FunctionDef}
+    (hfind : c.core.findFunctionBySelector? sel = some fn) {ws : List Nat}
+    (hw : widthsOfT fn.params fn.paramAbiCleanups = some ws)
+    (hret : fn.returns.all retBinding = true) (htags : tagsOk fn = true) {b : Br}
+    (hb : eraseStmt { envOf c.core with facts := argFacts ws 0 } fuel fn.body (initState fn) = some b)
+    {T : Tree} (hT : brTreeR fn (argFacts ws 0) b = some T) (args : List Nat)
+    (hlen : args.length = fn.params.length) (hargs : ∀ a ∈ args, a < 2 ^ 256)
+    (hclean : argsClean ws args = true)
+    (hdec : ABI.decodeFunctionArgs? fn (Dirty.argBytes args) =
+      .ok (tyVals (fn.params.map BindingDecl.ty) args)) :
+    Source.runIn W fuel c { calldata := Abi.calldata sel args, callvalue := 0, storage := σ } =
+      some (T.eval ⟨args, slotValue σ, solHash, callerWord⟩).obs := by
+  rw [SolidCore.Refinement.Wide.callAt_of_args sel args hargs σ,
+    runIn_eq_at W hd, SolidCore.Refinement.Wide.map_ofNat_toNat args hargs]
+  obtain ⟨⟨R, hR⟩, hobs⟩ := abi_cleanR hsel hfind hw hret fuel (ctxIn W c) rfl callerAddress
+    (st0 := { d with storage := σ.foldl (fun acc kv => StorageMap.insertLoop acc kv.1 kv.2) d.storage })
+    (getD_storage_cover hd hcov) hd.events (.lit callerWord) hlen hargs
+    (argFacts_hold ⟨args, slotValue σ, solHash, callerWord⟩ hargs ws 0 (by simpa using hclean)) rfl htags
+    hdec hT (fun rt hrel => eval_stmt _ _ _ fuel fn.body _ b hb rt hrel)
+    (Wide.callAt sel (args.map (BitVec.ofNat 256)) σ) rfl
+  rw [callCalldata_done W.ans hsel hfind hdec ((call_tyVals hw hlen hargs _ _ _ _).trans hR)]
+  exact hobs
+
 /-- **SolidCore runs a call of a function of the fragment as its erased tree, in every world**, from any storage
 `σ` that writes every slot the constructor's entries `s` write, on any argument words below
 `2 ^ 256`, clean or dirty. -/
@@ -143,7 +170,7 @@ theorem source_runIn (W : World) {fuel : Nat} {c : TypeCheck.CheckedContract} {d
   by_cases hclean : argsClean ws args = true
   · rw [if_pos hclean]
     rw [if_pos hclean] at hdec
-    exact source_runIn_clean W hd hcov hsel hfind hw hret htags hb ht args hlen hargs hclean hdec
+    exact source_runIn_cleanR W hd hcov hsel hfind hw hret htags hb ht args hlen hargs hclean hdec
   · rw [if_neg hclean]
     rw [if_neg hclean] at hdec
     rw [runIn_rejected W hd hsel hfind args hargs hdec σ]

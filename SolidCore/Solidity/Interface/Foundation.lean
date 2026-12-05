@@ -348,6 +348,8 @@ def Stmt.inlineConstantsFuel : Nat -> ConstantEnv -> Stmt -> Stmt
       | Stmt.inlineAssembly code => Stmt.inlineAssembly code
       | Stmt.assemblyCreate2 t v c s =>
           Stmt.assemblyCreate2 (inlineExpr t) (inlineExpr v) (inlineExpr c) (inlineExpr s)
+      | Stmt.yul refs body =>
+          Stmt.yul (refs.map (fun r => (inlineExpr r.1, r.2))) body
       | Stmt.modifierPlaceholder => Stmt.modifierPlaceholder
 
 /-- Rewrite a statement list in source order. A local declaration shadows a
@@ -537,6 +539,8 @@ def Stmt.rewriteSuperCallsFuel (contractName : Name) : Nat -> Stmt -> Stmt
       | Stmt.inlineAssembly code => Stmt.inlineAssembly code
       | Stmt.assemblyCreate2 t v c s =>
           Stmt.assemblyCreate2 (rewriteExpr t) (rewriteExpr v) (rewriteExpr c) (rewriteExpr s)
+      | Stmt.yul refs body =>
+          Stmt.yul (refs.map (fun r => (rewriteExpr r.1, r.2))) body
       | Stmt.modifierPlaceholder => Stmt.modifierPlaceholder
 
 def CatchClause.rewriteSuperCallsFuel (contractName : Name) :
@@ -746,6 +750,8 @@ def Stmt.rewriteBaseCallsFuel (baseNames stateNames : List Name) :
       | Stmt.inlineAssembly code => Stmt.inlineAssembly code
       | Stmt.assemblyCreate2 t v c s =>
           Stmt.assemblyCreate2 (rewriteExpr t) (rewriteExpr v) (rewriteExpr c) (rewriteExpr s)
+      | Stmt.yul refs body =>
+          Stmt.yul (refs.map (fun r => (rewriteExpr r.1, r.2))) body
       | Stmt.modifierPlaceholder => Stmt.modifierPlaceholder
 
 def CatchClause.rewriteBaseCallsFuel (baseNames stateNames : List Name) :
@@ -1236,6 +1242,8 @@ def Stmt.resolveUserTypesFuel : Nat -> UserTypeEnv -> Stmt -> Stmt
       | Stmt.inlineAssembly code => Stmt.inlineAssembly code
       | Stmt.assemblyCreate2 t v c s =>
           Stmt.assemblyCreate2 (resolveExpr t) (resolveExpr v) (resolveExpr c) (resolveExpr s)
+      | Stmt.yul refs body =>
+          Stmt.yul (refs.map (fun r => (resolveExpr r.1, r.2))) body
       | Stmt.modifierPlaceholder => Stmt.modifierPlaceholder
 
 def CatchClause.resolveUserTypesFuel :
@@ -1575,6 +1583,8 @@ def Stmt.resolveEnumsFuel : Nat -> EnumEnv -> Stmt -> Stmt
       | Stmt.inlineAssembly code => Stmt.inlineAssembly code
       | Stmt.assemblyCreate2 t v c s =>
           Stmt.assemblyCreate2 (resolveExpr t) (resolveExpr v) (resolveExpr c) (resolveExpr s)
+      | Stmt.yul refs body =>
+          Stmt.yul (refs.map (fun r => (resolveExpr r.1, r.2))) body
       | Stmt.modifierPlaceholder => Stmt.modifierPlaceholder
 
 def CatchClause.resolveEnumsFuel :
@@ -2219,6 +2229,8 @@ def Stmt.resolveStructsInSeqFuel :
       | Stmt.inlineAssembly code => (Stmt.inlineAssembly code, typeEnv)
       | Stmt.assemblyCreate2 t v c s =>
           (Stmt.assemblyCreate2 (resolveExpr t) (resolveExpr v) (resolveExpr c) (resolveExpr s), typeEnv)
+      | Stmt.yul refs body =>
+          (Stmt.yul (refs.map (fun r => (resolveExpr r.1, r.2))) body, typeEnv)
       | Stmt.modifierPlaceholder => (Stmt.modifierPlaceholder, typeEnv)
 
 end

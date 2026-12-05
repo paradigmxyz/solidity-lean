@@ -105,12 +105,15 @@ theorem bump_runs (ev : List EventDecl) (tbl : FunctionTable) :
 theorem bump_runs_checked (c : SolidCore.Solidity.TypeCheck.CheckedContract)
     (hfields : c.core.storageFields = fields) :
     BodyRuns { envOf c.core with facts := argFacts [2 ^ 256 - 1] 0 } (2 ^ 256 + 8) bumpFn bumpLoopBr := by
+  -- `envOf` carries the contract's custom errors, which `hfields` does not fix: `bumpLoopBr`
+  -- raises none, so `bump_runs` (with none) holds under any.
   have hE : ({ envOf c.core with facts := argFacts [2 ^ 256 - 1] 0 } : EraseEnv) =
-      env c.core.eventDecls c.core.table := by
+      { env c.core.eventDecls c.core.table with errors := c.core.errorDecls } := by
     simp only [envOf, env, hfields]
     rfl
   rw [hE]
-  exact bump_runs _ _
+  exact bodyRuns_errors (E := env c.core.eventDecls c.core.table) (b := bumpLoopBr) rfl _
+    (bump_runs _ _)
 
 /-! ## Controls -/
 

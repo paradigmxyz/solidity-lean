@@ -25,11 +25,11 @@ def W : Nat := wordSize
 
 def binCode : BinOp → Nat
   | .add => 0 | .sub => 1 | .mul => 2 | .div => 3 | .lt => 4 | .gt => 5 | .eq => 6 | .and => 7
-  | .or => 8 | .xor => 9 | .shl => 10 | .shr => 11 | .byte => 12
+  | .or => 8 | .xor => 9 | .shl => 10 | .shr => 11 | .byte => 12 | .mod => 13
 
 def binOf : Nat → BinOp
   | 0 => .add | 1 => .sub | 2 => .mul | 3 => .div | 4 => .lt | 5 => .gt | 6 => .eq | 7 => .and
-  | 8 => .or | 9 => .xor | 10 => .shl | 11 => .shr | _ => .byte
+  | 8 => .or | 9 => .xor | 10 => .shl | 11 => .shr | 13 => .mod | _ => .byte
 
 theorem binOf_code (op : BinOp) : binOf (binCode op) = op := by cases op <;> rfl
 

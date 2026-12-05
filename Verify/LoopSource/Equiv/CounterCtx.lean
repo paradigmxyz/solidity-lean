@@ -86,7 +86,7 @@ theorem fixObs_at (σ : List (Nat × Nat)) (args : List Nat) (x : Nat) (T : Tree
 
 theorem bodyRunsFrom {c : TypeCheck.CheckedContract} (hc : contract? = .ok c) :
     BodyRunsFrom { envOf c.core with facts := argFacts [2 ^ 256 - 1] 0 } fuel bumpFn Verify.LoopSource.Equiv.From.bumpBr := by
-  rw [envOf_eq (shape_of hc).1]
+  rw [envOf_eq (shape_of hc).1 (errors_of hc)]
   exact Verify.LoopSource.Equiv.From.VC.body_runs_vc _ _ bumpFn rfl rfl _ (by unfold fuel; omega)
 
 theorem treeFrom : brTree bumpFn (argFacts [2 ^ 256 - 1] 0) Verify.LoopSource.Equiv.From.bumpBr = some Verify.LoopSource.Equiv.CounterObl.T := by

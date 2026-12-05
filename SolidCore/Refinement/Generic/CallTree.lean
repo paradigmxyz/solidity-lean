@@ -225,6 +225,7 @@ theorem csplitCond_eval (ρ : Val) (A : Callee) : ∀ (c : WExpr) (t e : CTree),
   | .bin .shl _ _, t, e => cbranch_eval ρ A _ t e
   | .bin .shr _ _, t, e => cbranch_eval ρ A _ t e
   | .bin .byte _ _, t, e => cbranch_eval ρ A _ t e
+  | .bin .mod _ _, t, e => cbranch_eval ρ A _ t e
 
 theorem csplitCond_reach (ρ : Val) : ∀ (c : WExpr) (t e : CTree),
     (csplitCond c t e).reach ρ = if c.eval ρ = 0 then e.reach ρ else t.reach ρ
@@ -251,6 +252,7 @@ theorem csplitCond_reach (ρ : Val) : ∀ (c : WExpr) (t e : CTree),
   | .bin .shl _ _, t, e => cbranch_reach ρ _ t e
   | .bin .shr _ _, t, e => cbranch_reach ρ _ t e
   | .bin .byte _ _, t, e => cbranch_reach ρ _ t e
+  | .bin .mod _ _, t, e => cbranch_reach ρ _ t e
 
 /-- A call tree with every branch's disjunctions split and its constants taken. -/
 def CTree.prep : CTree → CTree

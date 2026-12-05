@@ -86,11 +86,27 @@ theorem contract_ok : ∃ c, contract? = .ok c := by
   | ok c => exact fun _ => ⟨c, rfl⟩
   | error _ => exact fun h => absurd h (by simp)
 
+/-- The contract declares no custom errors: the erasure's environment (`envOf`) then raises none. -/
+def errors? : Option Nat :=
+  match contract? with
+  | .ok c => some c.core.errorDecls.length
+  | .error _ => none
+
+kernel_rfl errors_eq errors? (some 0) using selector_eq
+
+theorem errors_of {c : TypeCheck.CheckedContract} (hc : contract? = .ok c) :
+    c.core.errorDecls = [] := by
+  have h := errors_eq
+  unfold errors? at h
+  rw [hc] at h
+  simp only [Option.some.injEq, List.length_eq_zero_iff] at h
+  exact h
+
 /-- The erasure environment `loop_stage` takes is `Horn.env`. -/
 theorem env_eq {c : TypeCheck.CheckedContract} (hc : contract? = .ok c) :
     ({ envOf c.core with facts := argFacts [2 ^ 256 - 1] 0 } : EraseEnv) =
       Horn.env c.core.eventDecls c.core.table := by
-  simp only [envOf, Horn.env, (fn_checked hc).2]
+  simp only [envOf, Horn.env, (fn_checked hc).2, errors_of hc]
   rfl
 
 /-- The source's tree is the tree of the cut-point certificate's obligations. -/

@@ -68,6 +68,7 @@ is per-arm and per-function, so interpreter edits localize: a new statement
 arm adds one `case` to `eval_mono_step` and nothing else.
 -/
 import SolidCore.Solidity.Checked
+import SolidCore.Solidity.YulFuel
 
 -- The step lemmas share one ite/match-reducing `simp only` vocabulary across
 -- many arms; at some arms a given lemma is a no-op, which is intentional.
@@ -339,7 +340,7 @@ set_option maxHeartbeats 1600000 in
 /-- One fuel layer of `Stmt.eval`, given monotonicity of the whole cluster at
     the previous fuel. One `case` per fuel-dependent statement arm; every
     fuel-free arm is discharged by the unfolding `simp` itself. -/
-private theorem eval_mono_step (n m : Nat)
+private theorem eval_mono_step (n m : Nat) (hnm : n ≤ m)
     (hEval : ∀ (table : FunctionTable) (context : Context) (runtime : Runtime)
       (stmt : Stmt),
       SolI.NoFuelStop (Stmt.eval n table context runtime stmt) →
@@ -374,6 +375,19 @@ private theorem eval_mono_step (n m : Nat)
   cases stmt <;> simp only [Stmt.eval] at hnf ⊢
   case block body =>
     rw [hList _ _ _ _ hnf.of_bind]
+  case yul refs body =>
+    refine SolI.bind_fuel_congr hnf ?_
+    intro v hv
+    cases v with
+    | error err => rfl
+    | ok consts =>
+      try simp only [] at hv ⊢
+      have hne : yulExecList n context refs consts { runtime := runtime.pushScope } body ≠
+          .error .outOfFuel := by
+        intro hc
+        simp only [hc] at hv
+        exact hv.outOfFuel_absurd
+      rw [(yulExec_fuel_mono n m hnm).2.1 _ _ _ _ _ hne]
   case captureReturn returnNames body =>
     rw [hEval _ _ _ _ hnf.of_bind]
   case internalCall targets callee args =>
@@ -685,7 +699,7 @@ private theorem fuelMonoAll (n : Nat) :
       | zero => exact absurd hm (Nat.not_succ_le_zero n)
       | succ m' =>
         have hm' : n ≤ m' := Nat.le_of_succ_le_succ hm
-        exact eval_mono_step n m'
+        exact eval_mono_step n m' hm'
           (fun tb c r s h => ihEval m' hm' tb c r s h)
           (fun tb c r ss h => ihList m' hm' tb c r ss h)
           (fun tb c r cd bd h => ihWhile m' hm' tb c r cd bd h)

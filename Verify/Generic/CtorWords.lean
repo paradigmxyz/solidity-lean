@@ -93,7 +93,7 @@ theorem source_run_args {fuel : Nat} {ws0 : List Nat} {c : TypeCheck.CheckedCont
   by_cases hclean : argsClean ws args = true
   · rw [if_pos hclean]
     rw [if_pos hclean] at hdec
-    rw [Loop.deployed_run_entryT hd (Loop.getD_load_cover hcov) (slotValue_store σ) hsel hfind hw
+    rw [Loop.deployed_run_entryTR hd (Loop.getD_load_cover hcov) (slotValue_store σ) hsel hfind hw
       hret htags (Loop.bodyRuns_of_erase hb) ht args hlen hargs hclean hdec, Loop.fixObs_slotValue]
   · rw [if_neg hclean]
     rw [if_neg hclean] at hdec
@@ -288,6 +288,7 @@ def normalsOnly (W : Writes) : Br → Bool
   | .leaf (.normal S) => S.writes == W && S.logs.isEmpty
   | .leaf (.reverted _) => true
   | .leaf (.returned _ _ _) => false
+  | .leaf (.raised _) => false
   | .ite _ t e => normalsOnly W t && normalsOnly W e
 
 theorem normalsOnly_eval {W : Writes} (ρ : Val) : ∀ {b : Br}, normalsOnly W b = true →
@@ -297,6 +298,7 @@ theorem normalsOnly_eval {W : Writes} (ρ : Val) : ∀ {b : Br}, normalsOnly W b
     exact .inl ⟨S, rfl, h.1, h.2⟩
   | .leaf (.reverted f), _ => .inr ⟨f, rfl⟩
   | .leaf (.returned _ _ _), h => by simp [normalsOnly] at h
+  | .leaf (.raised _), h => by simp [normalsOnly] at h
   | .ite _ t e, h => by
     simp only [normalsOnly, Bool.and_eq_true] at h
     simp only [Br.eval]
@@ -373,6 +375,164 @@ theorem normalAt_spec {b : Br} {ws : List Nat} (h : normalAt b ws = true) :
   · rename_i S hS; exact ⟨S, hS⟩
   · simp at h
 
+/-! ## Typed constructor parameters
+
+A constructor parameter of a type the call route binds by its tag: a `uint256`-typed or `address`
+word, a `bool`, an `int256` or a `bytes32`. SolidCore's constructor takes its argument words
+(`deployArgs?`), which bind as `argVals` do, so `bindArgs_clean` gives its frame with the
+parameters' tags (`frameOfT`), on words clean for the widths `widthsOfT` gives. -/
+
+/-- A constructor parameter the typed route binds: a word, `bool`, `int256` or `bytes32`, not a
+storage reference. -/
+def ctorParamOk (p : BindingDecl) : Bool :=
+  !p.isStorageRef &&
+    match p.ty with
+    | .uint256 | .address | .bool | .int256 => true
+    | .fixedBytes 32 => true
+    | _ => false
+
+/-- Every constructor parameter is one the typed route binds. -/
+def ctorParams (ps : List BindingDecl) : Bool := ps.all ctorParamOk
+
+theorem ctorParamOk_tag {p : BindingDecl} (h : ctorParamOk p = true) : tagOf p.ty ≠ .tup1 := by
+  unfold ctorParamOk at h
+  simp only [Bool.and_eq_true] at h
+  obtain ⟨-, h⟩ := h
+  intro ht
+  unfold tagOf at ht
+  split at ht <;> simp_all
+
+/-- The words bind as `argVals` do: no constructor parameter is a calldata struct. -/
+theorem argVals_ctor : ∀ {ps : List BindingDecl} {as : List Nat}, ctorParams ps = true →
+    as.length = ps.length → argVals (ps.map BindingDecl.ty) as = as.map Value.word
+  | [], [], _, _ => rfl
+  | [], _ :: _, _, h | _ :: _, [], _, h => by simp at h
+  | p :: ps, a :: as, hp, hl => by
+    simp only [ctorParams, List.all_cons, Bool.and_eq_true] at hp
+    simp only [List.map_cons, argVals, argVal, ctorParamOk_tag hp.1, ↓reduceIte,
+      argVals_ctor (ps := ps) (as := as) hp.2 (by simpa using hl)]
+
+/-- **SolidCore's constructor on an argument list runs as its body's erasure**, for parameters of
+the typed route: as `construct_of_erase`, the parameters bound by their tags. -/
+theorem construct_of_eraseT {fuel : Nat} {c : TypeCheck.CheckedContract} {fn : FunctionDef}
+    (hf : TypeCheck.CheckedProgram.constructorFunctionFor? c.program c.decl = some fn)
+    (hps : ctorParams fn.params = true) (htags : tagsOk fn = true)
+    (hret0 : fn.returns = []) {wds : List Nat}
+    (hw : widthsOfT fn.params fn.paramAbiCleanups = some wds) {b : Br}
+    (herase : eraseStmt { envOf c.core with facts := argFacts wds 0 } fuel fn.body
+      { initState fn with caller := .lit selfAddress } = some b)
+    {ws : List Nat} (hlen : ws.length = fn.params.length) (hargs : ∀ a ∈ ws, a < 2 ^ 256)
+    (hclean : argsClean wds ws = true) :
+    ∃ ctx r, Source.deployArgs? fuel ws c = some (fn.callBodyResult State.empty r) ∧
+      LeafRel ⟨ws, fun _ => 0, solHash, callerWord⟩ { envOf c.core with facts := argFacts wds 0 }
+        ctx r (b.eval ⟨ws, fun _ => 0, solHash, callerWord⟩) := by
+  set ρ : Val := ⟨ws, fun _ => 0, solHash, callerWord⟩ with hρ
+  have hρok : ρ.Ok := fun _ => rfl
+  let E : EraseEnv := { envOf c.core with facts := argFacts wds 0 }
+  set ctx : Context := { Wide.ctxOf c with sender := selfAddress, value := 0, construction := true, selfDispatch? := some (ABI.selfDispatchHook fuel c.core 0) } with hctx
+  have hargs' : ∀ a ∈ ρ.args, a < Generic.wordSize := hargs
+  have htg := tagsOk_spec htags
+  have hframe : fn.initialFrame? (ws.map Value.word) =
+      some (frameOfT ρ (fnTags fn) (paramLocals fn.params 0 ++ fn.returns.map fun r => (r.name, .lit 0))) := by
+    have h0 : BindingDecl.bindArgs? fn.params (argVals (fn.params.map BindingDecl.ty) ws) =
+        some (frameOfT ρ (fnTags fn) (paramLocals fn.params 0)) :=
+      bindArgs_clean ρ hargs' (fnTags fn) fn.params fn.paramAbiCleanups wds 0 hw
+        (by simpa [hρ] using hclean) (by simp [hρ, hlen]) htg.1
+    rw [argVals_ctor hps hlen] at h0
+    simp only [FunctionDef.initialFrame?, h0, FunctionDef.returnDefaultBindings, hret0,
+      List.map_nil, List.append_nil]
+  have hrel : StmtRel ρ E ctx
+      { state := { State.empty with
+          selfBalance := SolidCore.Solidity.Shared.addWord
+            (SolidCore.Solidity.Shared.Account.balanceAt ctx.accountBalances ctx.self) ctx.value
+          worldMutatedSinceAdoption := true },
+        locals := [frameOfT ρ (fnTags fn) (paramLocals fn.params 0 ++ fn.returns.map fun r => (r.name, .lit 0))] }
+      { initState fn with caller := .lit selfAddress } :=
+    { fields := rfl, events := rfl, checked := rfl
+      sender := rfl
+      hash := rfl
+      ok := hρok
+      frames := rfl
+      store := by
+        intro k _
+        simp [State.loadSlot, StorageMap.lookup?, State.empty, Writes.store, initState, hρ]
+      logs := by simp [State.empty, initState]
+      facts := argFacts_hold ρ hargs' wds 0 (by simpa [hρ] using hclean)
+      mem := fun _ _ hl => by simp [initState] at hl
+      next := fun k hk => by simp only [initState, Option.some.injEq] at hk; subst hk; rfl }
+  obtain ⟨r, hrun, hleaf⟩ := eval_stmt ρ E ctx fuel fn.body _ _ herase _ hrel
+  refine ⟨ctx, r, ?_, hleaf⟩
+  have hacc : fn.acceptsValue 0 = true := by
+    simp [FunctionDef.acceptsValue, wordEq]
+  show TypeCheck.CheckedContract.constructWithContext? fuel c (Wide.ctxOf c) State.empty
+    selfAddress 0 (ws.map Value.word) = _
+  simp only [TypeCheck.CheckedContract.constructWithContext?, hf, Option.bind_eq_bind,
+    Option.bind_some]
+  simp only [FunctionDef.call?, FunctionDef.call, FunctionDef.evalBodyEntry, ← hctx, hacc,
+    hframe, if_true, Option.map_some]
+  rw [show c.core.table = E.tbl from rfl, hrun]
+  rfl
+
+theorem ctorWidthsT_length : ∀ {ps : List BindingDecl} {ks : List AbiCleanup} {wds : List Nat},
+    widthsOfT ps ks = some wds → wds.length = ps.length
+  | [], [], _, h => by simp [widthsOfT] at h; subst h; rfl
+  | p :: ps, k :: ks, wds, h => by
+    simp only [widthsOfT, Option.bind_eq_bind, Option.bind_eq_some_iff, Option.some.injEq] at h
+    obtain ⟨w, -, ws, hws, rfl⟩ := h
+    simp [ctorWidthsT_length hws]
+  | [], _ :: _, _, h => by simp [widthsOfT] at h
+  | _ :: _, [], _, h => by simp [widthsOfT] at h
+
+/-- `loadDeployed_of_normals` for parameters of the typed route. -/
+theorem loadDeployed_of_normalsT {fuel : Nat} {c : TypeCheck.CheckedContract} {fn : FunctionDef}
+    (hf : TypeCheck.CheckedProgram.constructorFunctionFor? c.program c.decl = some fn)
+    (hps : ctorParams fn.params = true) (htags : tagsOk fn = true)
+    (hret0 : fn.returns = []) {wds : List Nat}
+    (hw : widthsOfT fn.params fn.paramAbiCleanups = some wds) {b : Br} {W : Writes}
+    (herase : eraseStmt { envOf c.core with facts := argFacts wds 0 } fuel fn.body
+      { initState fn with caller := .lit selfAddress } = some b)
+    (hn : normalsOnly W b = true)
+    {ws : List Nat} (hlen : ws.length = fn.params.length) (hargs : ∀ a ∈ ws, a < 2 ^ 256)
+    (hclean : argsClean wds ws = true)
+    (hret : ∃ d vs, Source.deployArgs? fuel ws c = some (CallResult.returned d vs)) :
+    ∃ d, Loop.LoadDeployed fuel c ws d ∧
+      ∀ k, d.loadSlot k = Writes.store ⟨ws, fun _ => 0, solHash, callerWord⟩ W k := by
+  obtain ⟨ctx, r, hcons, hleaf⟩ := construct_of_eraseT hf hps htags hret0 hw herase hlen hargs hclean
+  rcases normalsOnly_eval ⟨ws, fun _ => 0, solHash, callerWord⟩ hn with ⟨S, hS, hW, hlogs⟩ | ⟨f, hf'⟩
+  · rw [hS] at hleaf
+    cases r <;> simp only [LeafRel] at hleaf
+    rename_i rt
+    refine ⟨rt.state, ⟨⟨[], ?_⟩, ?_⟩, fun k => ?_⟩
+    · rw [hcons, callBodyResult_normal hret0]
+    · have := hleaf.logs
+      simp only [hlogs, List.map_nil, List.map_eq_nil_iff] at this
+      exact this
+    · rw [← hW]
+      exact loadSlot_eq rt.state S.writes _ (fun _ => rfl) hleaf.store k
+  · exfalso
+    rw [hf'] at hleaf
+    obtain ⟨d, vs, hd⟩ := hret
+    rw [hcons] at hd
+    cases r <;> simp only [LeafRel] at hleaf <;> simp [FunctionDef.callBodyResult] at hd
+
+/-- `returns_of_eval` for parameters of the typed route. -/
+theorem returns_of_evalT {fuel : Nat} {c : TypeCheck.CheckedContract} {fn : FunctionDef}
+    (hf : TypeCheck.CheckedProgram.constructorFunctionFor? c.program c.decl = some fn)
+    (hps : ctorParams fn.params = true) (htags : tagsOk fn = true)
+    (hret0 : fn.returns = []) {wds : List Nat}
+    (hw : widthsOfT fn.params fn.paramAbiCleanups = some wds) {b : Br}
+    (herase : eraseStmt { envOf c.core with facts := argFacts wds 0 } fuel fn.body
+      { initState fn with caller := .lit selfAddress } = some b)
+    {ws : List Nat} (hlen : ws.length = fn.params.length) (hargs : ∀ a ∈ ws, a < 2 ^ 256)
+    (hclean : argsClean wds ws = true) {S : SymState}
+    (hS : b.eval ⟨ws, fun _ => 0, solHash, callerWord⟩ = .normal S) :
+    ∃ d vs, Source.deployArgs? fuel ws c = some (CallResult.returned d vs) := by
+  obtain ⟨ctx, r, hcons, hleaf⟩ := construct_of_eraseT hf hps htags hret0 hw herase hlen hargs hclean
+  rw [hS] at hleaf
+  cases r <;> simp only [LeafRel] at hleaf
+  rename_i rt
+  exact ⟨rt.state, [], by rw [hcons, callBodyResult_normal hret0]⟩
+
 /-! ## What a generated module evaluates -/
 
 /-- Whether every constructor parameter is a `uint256`-typed or `address` word, not a storage
@@ -400,7 +560,8 @@ theorem wordParams_spec {ps : List BindingDecl} (h : wordParams ps = true) :
 normal with the writes `W` and no logs, or a revert. -/
 def ctorLeaf (core : Contract) (fuel : Nat) (fn : FunctionDef) (wds : List Nat) (b : Br)
     (W : Writes) : Bool :=
-  wordParams fn.params && fn.returns.isEmpty && widthsOf fn.params fn.paramAbiCleanups == some wds &&
+  ctorParams fn.params && tagsOk fn && fn.returns.isEmpty &&
+    widthsOfT fn.params fn.paramAbiCleanups == some wds &&
     eraseStmt { envOf core with facts := argFacts wds 0 } fuel fn.body
         { initState fn with caller := .lit selfAddress } == some b && normalsOnly W b
 
@@ -447,16 +608,16 @@ theorem deployed_of_ctorShapeOf {fuel : Nat}
   rename_i fn hf
   unfold ctorLeaf at hb
   simp only [Bool.and_eq_true, beq_iff_eq, List.isEmpty_iff] at hb
-  obtain ⟨⟨⟨⟨hwp, hr⟩, hw⟩, herase⟩, hn⟩ := hb
-  have hps := wordParams_spec hwp
+  obtain ⟨⟨⟨⟨⟨hps, htags⟩, hr⟩, hw⟩, herase⟩, hn⟩ := hb
   refine ⟨hk, fun ws hlen hargs hclean hret => ?_, fun ws hlen hargs hclean hnorm => ?_⟩
   · obtain ⟨c', hc', hret'⟩ := hret
     cases hc'
-    obtain ⟨d, hd, hloads⟩ := loadDeployed_of_normals hf hps hr herase hn
-      (hlen.trans (widthsOf_length hw)) hargs hclean hret'
+    obtain ⟨d, hd, hloads⟩ := loadDeployed_of_normalsT hf hps htags hr hw herase hn
+      (hlen.trans (ctorWidthsT_length hw)) hargs hclean hret'
     exact ⟨d, hd, fun σ hcov => coversLoad_of_writes hloads hcov⟩
   · obtain ⟨S, hS⟩ := normalAt_spec hnorm
-    exact ⟨_, rfl, returns_of_eval hf hps hr herase (hlen.trans (widthsOf_length hw)) hargs hclean hS⟩
+    exact ⟨_, rfl, returns_of_evalT hf hps htags hr hw herase (hlen.trans (ctorWidthsT_length hw))
+      hargs hclean hS⟩
 
 end SolidCore.Refinement.Generic
 

@@ -733,6 +733,10 @@ theorem runs_seq {E : EraseEnv} {n : Nat} {ctx : Context} {f : Stmt → SymState
       intro hl1 hbe
       cases p <;> cases r1 <;> simp only [LeafRel] at hl1
       all_goals exact ⟨_, rfl, by rw [hbe]; exact hl1⟩
+    | raised out =>
+      intro hl1 hbe
+      cases r1 <;> simp only [LeafRel] at hl1
+      exact ⟨_, rfl, by rw [hbe]; exact hl1⟩
 
 /-- A block runs as its erasure, in a new scope, popped. -/
 theorem runs_block {E : EraseEnv} {n : Nat} {ctx : Context} {f : Stmt → SymState → Option Br}
@@ -1165,6 +1169,11 @@ theorem runs_eraseLoop (E : EraseEnv) (ctx : Context) :
           cases r0 <;> simp only [LeafRel] at hl0
           exact ⟨_, forLoop_stop hr0 (fun _ h => by cases h), by
             rw [hbe]; exact LeafRel.popScope (l := .reverted p) (by simpa only [LeafRel] using hl0)⟩
+        | raised out =>
+          intro hl0 hbe
+          cases r0 <;> simp only [LeafRel] at hl0
+          exact ⟨_, forLoop_stop hr0 (fun _ h => by cases h), by
+            rw [hbe]; exact LeafRel.popScope (l := .raised out) (by simpa only [LeafRel] using hl0)⟩
       · cases h
     · exact runs_eraseInc E ctx (n + 1) s S b h
 

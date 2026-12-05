@@ -77,7 +77,13 @@ elab "#axiom_audit " out:str prefixes:str* : command => do
     match ← sp.findModuleWithExt "lean" m with
     | some p => lines := lines.push s!"{m} {p}"
     | none => lines := lines.push s!"{m} ?"
-  IO.FS.writeFile out.getString (String.intercalate "\n" lines.toList ++ "\n")
-  logInfo m!"closure: {mods.size} modules written to {out.getString}"
+  -- With AXIOM_OUT set (receipt.sh runs the pass in a sealed copy no one may write), the file
+  -- goes to that directory under its own name.
+  let file : System.FilePath := out.getString
+  let path := match ← IO.getEnv "AXIOM_OUT" with
+    | some d => (d : System.FilePath) / (file.fileName.getD out.getString)
+    | none => file
+  IO.FS.writeFile path (String.intercalate "\n" lines.toList ++ "\n")
+  logInfo m!"closure: {mods.size} modules written to {path}"
 
 end SolidCore.Refinement.AxiomAudit

@@ -107,7 +107,7 @@ theorem runtime_run_clean_from (a : Nat) (ha : a < 2 ^ 160) {fuel : Nat} {c : Ty
   obtain ⟨T', hT', hTe⟩ := brTree_eval fn K ρ b T hT
   rw [hacc, if_pos rfl, hcall, ← hTe]
   generalize b.eval ρ = l at hT' hleaf
-  rcases l with S | ⟨S, _ | ⟨v, vs⟩, ts⟩ | p <;> cases r <;> simp only [LeafRel] at hleaf <;>
+  rcases l with S | ⟨S, _ | ⟨v, vs⟩, ts⟩ | p | out <;> cases r <;> simp only [LeafRel] at hleaf <;>
     try obtain ⟨hleaf, rfl⟩ : _ ∧ _ := hleaf
   -- A normal end and a bare `return` both return the named returns' words.
   iterate 2
@@ -154,6 +154,7 @@ theorem runtime_run_clean_from (a : Nat) (ha : a < 2 ^ 160) {fuel : Nat} {c : Ty
     · obtain ⟨bs, hbs, rfl⟩ := hT'
       simp [FunctionDef.callBodyResult, RevertData.untagFixedBytes, Fail.data, encode_error ρ _ hbs,
         Source.observe, Tree.eval, Res.obs, hρ]
+  · simp [leafTree] at hT'
 
 end SolidCore.Refinement.Generic.Loop
 

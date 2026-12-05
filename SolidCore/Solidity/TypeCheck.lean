@@ -2234,6 +2234,200 @@ def checkAssemblyCreate2 (env : CheckEnv) (target value code salt : Solidity.Exp
   require (isWord salt (fun ty => ty == Ty.uint 256 || ty == Ty.bytesN 32))
     (TypeError.unsupported "create2 salt other than a literal or a local uint256 or bytes32")
 
+/-! ## Inline assembly of the Yul fragment
+
+`checkYul` admits an inline assembly block (`Stmt.yul refs body`) whose Yul code SolidCore's
+semantics covers exactly (`Source.yulExecList`), and refuses every other with a message naming
+what it reaches. A reference is a local of a full-word type, `uint256`, `int256` or `bytes32`
+(`yulWordTy`: read and assigned as its stack word, a signed one's two's complement), a number
+literal or `uint256` constant, or the slot (`x.slot`) of a state variable or a storage pointer
+local. Memory is the scratch
+space: `mstore`, `mload` and `keccak256` take literal offsets and lengths inside `0x00` to `0x3f`,
+and a read reaches only bytes the block certainly wrote before it (in its straight-line code: a
+write in an `if`, `switch` or `for` body counts only inside that body), since the EVM keeps
+whatever earlier code left there. -/
+
+/-- The scratch bytes `offset` to `offset + len - 1`, as a mask of the 64 scratch bytes. -/
+def yulScratchMask (offset len : Nat) : Nat := (2 ^ len - 1) <<< offset
+
+/-- Whether the mask `written` has every byte of `offset` to `offset + len - 1`. -/
+def yulScratchCovered (written offset len : Nat) : Bool :=
+  written &&& yulScratchMask offset len == yulScratchMask offset len
+
+/-- A number literal's value, when it is a word. -/
+def yulRefLiteral? : Solidity.Expr -> Option Nat
+  | .literal (.number text) =>
+      match Solidity.Executable.parseNumberNat? text with
+      | some n => if n < 2 ^ 256 then some n else none
+      | none => none
+  | _ => none
+
+/-- The types of the locals a block reads and assigns: the full-word types `uint256`, `int256`
+(its two's complement) and `bytes32`, whose stack word is the value. A narrower type (`address`,
+`bool`, `uintN`, `intN`, `bytesN` below 32 bytes) is refused: assembly sees the raw stack word,
+whose unused bits solc leaves dirty or cleans depending on the code generator (legacy solc 0.8.35
+exposes `address(uint160(x))`'s high bits of `x`, via-IR cleans them; lane 275's
+`AddressWord` witness), so no clean Solidity value is that word. -/
+def yulWordTy : Ty -> Bool
+  | .uint 256 => true
+  | .int 256 => true
+  | .bytesN 32 => true
+  | _ => false
+
+/-- A reference of an inline assembly block: what the block reads and writes through it. -/
+def checkYulRef (env : CheckEnv) : Solidity.Expr × Bool -> Except TypeError Unit
+  | (.ident name, true) =>
+      if env.isLocalName name then
+        require (env.isLocalStorageRef name)
+          (TypeError.unsupported s!"inline assembly: {name}.slot of a local that is not a storage pointer")
+      else
+        require (env.isStateName name && !env.isConstantName name &&
+            !(Solidity.Executable.nameIn name env.immutableNames))
+          (TypeError.unsupported s!"inline assembly: {name}.slot of a name that is not a state variable or storage pointer")
+  | (.ident name, false) =>
+      match env.lookupVar? name with
+      | some ty =>
+          if env.isConstantName name then
+            require (ty == Ty.uint 256)
+              (TypeError.unsupported s!"inline assembly: constant {name}, which is not a uint256")
+          else
+            require (env.isLocalName name && !env.isLocalStorageRef name && yulWordTy ty)
+              (TypeError.unsupported s!"inline assembly: Solidity name {name}, which is not a uint256, int256 or bytes32 local (a narrower value's stack word may carry dirty bits)")
+      | none => Except.error (TypeError.unknownIdentifier name)
+  | (e, false) =>
+      match yulRefLiteral? e with
+      | some _ => Except.ok ()
+      | none => Except.error (TypeError.unsupported "inline assembly: a Solidity reference that is not a name")
+  | (_, true) =>
+      Except.error (TypeError.unsupported "inline assembly: .slot of an expression that is not a name")
+
+mutual
+
+/-- A Yul expression of the fragment, with the scratch bytes the block certainly wrote. -/
+def checkYulExpr (env : CheckEnv) (refs : List (Solidity.Expr × Bool)) (written : Nat) :
+    Yul.Expr -> Except TypeError Unit
+  | .lit n => require (n < 2 ^ 256) (TypeError.unsupported "inline assembly: a literal of more than 256 bits")
+  | .var _ => Except.ok ()
+  | .ext i => require (i < refs.length) (TypeError.unsupported "inline assembly: an unknown Solidity reference")
+  | .call op args => do
+      require (args.length == op.arity)
+        (TypeError.unsupported s!"inline assembly: {op.name} with {args.length} arguments")
+      require op.returnsWord
+        (TypeError.unsupported s!"inline assembly: {op.name}, which returns nothing, used as a value")
+      match op, args with
+      | .sload, _ => requireStateReadAllowed env
+      | .mload, [.lit o] =>
+          require (o + 32 ≤ 64 && yulScratchCovered written o 32)
+            (TypeError.unsupported s!"inline assembly: mload({o}) reads memory the block did not write in the scratch space")
+      | .mload, _ => Except.error (TypeError.unsupported "inline assembly: mload at a computed offset")
+      | .keccak256, [.lit o, .lit l] =>
+          require (o + l ≤ 64 && yulScratchCovered written o l)
+            (TypeError.unsupported s!"inline assembly: keccak256({o}, {l}) reads memory the block did not write in the scratch space")
+      | .keccak256, _ => Except.error (TypeError.unsupported "inline assembly: keccak256 at a computed offset or length")
+      | _, _ => Except.ok ()
+      checkYulArgs env refs written args
+
+def checkYulArgs (env : CheckEnv) (refs : List (Solidity.Expr × Bool)) (written : Nat) :
+    List Yul.Expr -> Except TypeError Unit
+  | [] => Except.ok ()
+  | e :: es => do
+      checkYulExpr env refs written e
+      checkYulArgs env refs written es
+
+end
+
+/-- Whether the reference may be assigned: a `uint256`, `int256` or `bytes32` local. -/
+def yulAssignableRef (env : CheckEnv) : Option (Solidity.Expr × Bool) -> Bool
+  | some (.ident name, false) =>
+      env.isLocalName name && !env.isLocalStorageRef name && !env.isConstantName name &&
+        (match env.lookupVar? name with | some ty => yulWordTy ty | none => false)
+  | _ => false
+
+mutual
+
+/-- A Yul statement of the fragment with fuel `fuel`, from the scratch bytes the block certainly
+wrote to the bytes it certainly wrote after it. -/
+def checkYulStmt (env : CheckEnv) (refs : List (Solidity.Expr × Bool)) :
+    Nat -> Nat -> Yul.Stmt -> Except TypeError Nat
+  | 0, _, _ => Except.error (TypeError.unsupported "inline assembly: a block nested too deeply")
+  | fuel + 1, written, stmt =>
+      match stmt with
+      | .letVar _ none => Except.ok written
+      | .letVar _ (some e) => do
+          checkYulExpr env refs written e
+          Except.ok written
+      | .assign (.var _) e => do
+          checkYulExpr env refs written e
+          Except.ok written
+      | .assign (.ext i) e => do
+          checkYulExpr env refs written e
+          require (yulAssignableRef env refs[i]?)
+            (TypeError.unsupported "inline assembly: an assignment to a Solidity name that is not a uint256, int256 or bytes32 local")
+          Except.ok written
+      | .expr (.call .sstore [k, v]) => do
+          requireStateWriteAllowed env
+          checkYulExpr env refs written k
+          checkYulExpr env refs written v
+          Except.ok written
+      | .expr (.call .mstore [.lit o, v]) => do
+          require (o + 32 ≤ 64)
+            (TypeError.unsupported s!"inline assembly: mstore({o}) outside the scratch space 0x00 to 0x3f")
+          checkYulExpr env refs written v
+          Except.ok (written ||| yulScratchMask o 32)
+      | .expr (.call .mstore _) =>
+          Except.error (TypeError.unsupported "inline assembly: mstore at a computed offset")
+      | .expr _ =>
+          Except.error (TypeError.unsupported "inline assembly: an expression statement other than sstore or mstore")
+      | .block body => checkYulStmts env refs fuel written body
+      | .ifStmt c body => do
+          checkYulExpr env refs written c
+          let _ ← checkYulStmts env refs fuel written body
+          Except.ok written
+      | .switch c cases dflt => do
+          checkYulExpr env refs written c
+          let _ ← checkYulCases env refs fuel written cases
+          match dflt with
+          | some body => do
+              let _ ← checkYulStmts env refs fuel written body
+              Except.ok written
+          | none => Except.ok written
+      | .forLoop init cond post body => do
+          let written' ← checkYulStmts env refs fuel written init
+          checkYulExpr env refs written' cond
+          let _ ← checkYulStmts env refs fuel written' body
+          let _ ← checkYulStmts env refs fuel written' post
+          Except.ok written'
+      | .brk | .cont => Except.ok written
+
+def checkYulStmts (env : CheckEnv) (refs : List (Solidity.Expr × Bool)) :
+    Nat -> Nat -> List Yul.Stmt -> Except TypeError Nat
+  | _, written, [] => Except.ok written
+  | 0, _, _ :: _ => Except.error (TypeError.unsupported "inline assembly: a block nested too deeply")
+  | fuel + 1, written, s :: rest => do
+      let written' ← checkYulStmt env refs fuel written s
+      checkYulStmts env refs fuel written' rest
+
+def checkYulCases (env : CheckEnv) (refs : List (Solidity.Expr × Bool)) :
+    Nat -> Nat -> List (Nat × List Yul.Stmt) -> Except TypeError Unit
+  | _, _, [] => Except.ok ()
+  | 0, _, _ :: _ => Except.error (TypeError.unsupported "inline assembly: a block nested too deeply")
+  | fuel + 1, written, (k, body) :: rest => do
+      require (k < 2 ^ 256) (TypeError.unsupported "inline assembly: a case literal of more than 256 bits")
+      let _ ← checkYulStmts env refs fuel written body
+      checkYulCases env refs fuel written rest
+
+end
+
+/-- The fuel `checkYul` checks a block with: more than its statements and their nesting. -/
+def yulCheckFuel : Nat := 100000
+
+/-- Check an inline assembly block of the Yul fragment. -/
+def checkYul (env : CheckEnv) (refs : List (Solidity.Expr × Bool)) (body : List Yul.Stmt) :
+    Except TypeError Unit := do
+  refs.forM (checkYulRef env)
+  let _ ← checkYulStmts env refs yulCheckFuel 0 body
+  Except.ok ()
+
 def requireCallMutabilityAllowed (env : CheckEnv)
     (callee : Solidity.StateMutability) :
     Except TypeError Unit :=
@@ -11300,6 +11494,9 @@ def checkStmt (env : CheckEnv) :
       requireLogOrCreateAllowed env "create2 in view or pure function"
       checkAssemblyCreate2 env target value code salt
       Except.ok { source := stmt }
+  | stmt@(Solidity.Stmt.yul refs body) => do
+      checkYul env refs body
+      Except.ok { source := stmt }
   | stmt@Solidity.Stmt.modifierPlaceholder => do
       require env.inModifier TypeError.modifierPlaceholderOutsideModifier
       require (!env.inUnchecked) (TypeError.unsupported
@@ -13629,6 +13826,9 @@ def Stmt.pointerReturnFlowFuel :
   -- It writes an address local and only reads its other operands: no pointer flow.
   | _ + 1, _, _, _, assigned, Solidity.Stmt.assemblyCreate2 _ _ _ _ =>
       { normal? := some assigned }
+  -- It writes only uint256 locals (checkYul): no pointer flow.
+  | _ + 1, _, _, _, assigned, Solidity.Stmt.yul _ _ =>
+      { normal? := some assigned }
   | fuel + 1, env, requirements, placeholder, assigned,
       Solidity.Stmt.modifierPlaceholder =>
       match placeholder with
@@ -14074,6 +14274,8 @@ def Stmt.pointerLocalFlowFuel :
   | _ + 1, _, _, Solidity.Stmt.inlineAssembly _ =>
       { unsafeReturn := true }
   | _ + 1, _, assigned, Solidity.Stmt.assemblyCreate2 _ _ _ _ =>
+      { normal? := some assigned }
+  | _ + 1, _, assigned, Solidity.Stmt.yul _ _ =>
       { normal? := some assigned }
   | _ + 1, _, assigned, Solidity.Stmt.modifierPlaceholder =>
       { normal? := some assigned }

@@ -437,6 +437,7 @@ mutual
 def stmtHasAsm : Solidity.Stmt → Bool
   | .inlineAssembly _ => true
   | .assemblyCreate2 _ _ _ _ => true
+  | .yul _ _ => true
   | .block ss => stmtsHaveAsm ss
   | .ifElse _ s none => stmtHasAsm s
   | .ifElse _ s (some t) => stmtHasAsm s || stmtHasAsm t

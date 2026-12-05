@@ -66,9 +66,16 @@ SolidCore.Refinement.Deploy.
   immutables patched from argument words as patchWord. allArgsCheck reads the
   specification (specPre, specCode, specStore) off the run itself, and
   deploys_at recovers one concrete creation as its instance (the driver's
-  LifecycleAll module). Outside, besides what run refuses: a symbolic offset,
-  size, jump destination or storage key, and a JUMPI taken on a symbolic
-  condition, so creations that revert on their arguments are not covered.
+  LifecycleAll module). A JUMPI on a symbolic word to a concrete destination
+  is a branch: the run takes the side that falls through (condition: the word
+  is 0) when it returns, else the side that jumps (condition: ISZERO of the
+  word is 0), so a creation whose zero-owner or dirty-word check reverts on
+  either side is covered for the arguments that do not revert. SLOAD reads
+  the frame's own writes; LOG0 to LOG4 record symbolic topics and data
+  (specLogs), and logs_allArgs gives EthLib's logs of every such creation.
+  Outside, besides what run refuses: a symbolic offset, size, jump
+  destination or storage key, and a symbolic JUMPI to a symbolic or invalid
+  destination whose fall-through side does not return.
 - Deploy/CtorsAll.lean: the four constructors for every argument word:
   ArgCtor for any uint256 and any address below 2^160, PairCtor for any
   a, b with a + b < 2^256, ImmutableCtor for any x < 2^256 - 1 (runtime code
@@ -76,10 +83,25 @@ SolidCore.Refinement.Deploy.
   constructor body. The storage is not derived from SolidCore's evaluation
   of the source; that link stays per argument list (Route.Statement).
 
-Outside the evaluator: SLOAD, KECCAK256, calls, logs, CREATE and other
-opcodes that solar's constructors don't run today. A creation that reverts is
-outside it too, so a refutation of a revert (missing arguments) is not
-covered. Each theorem of Deploy/Ctors.lean is about concrete argument words;
+- Deploy/OwnableCtor.lean: constructors that read storage, emit a log and
+  revert on a zero owner. A hand-assembled Ownable constructor whose
+  fall-through side reverts (the run takes the jump), and OpenZeppelin's
+  MyContract (solar -Ogas osaka, creation sha256 125cb3f8...ec3e2): Deploys
+  and the exact logs (OwnershipTransferred(0, a)) for every clean nonzero
+  owner word, with kernel instances, the concrete evaluator agreeing, and
+  controls: a zero or dirty owner reverts (not_deploys_of_revCheck), the
+  symbolic check refuses it (atArgsCheck false), and a JUMPI whose both
+  sides revert is refused.
+
+The concrete evaluator (CreationFrame.lean) also steps SLOAD (the frame's
+writes over the empty storage, at its cold price), LOG0 to LOG4 (each log
+recorded in Cfg.lg and kept equal to EthLib's substate logs by Inv.logs; observes
+and logs_of_run give the run's observable logs, obsLogs) and REVERT: run gives
+no result at a REVERT, and runRev runs to it, so revCheck = true gives
+not Deploys for any code and storage (not_deploys_of_revCheck).
+
+Outside the evaluator: KECCAK256, calls, CREATE and other opcodes that
+solar's constructors don't run today. Each theorem of Deploy/Ctors.lean is about concrete argument words;
 Symbolic.lean and Deploy/CtorsAll.lean are about every argument word. The driver's lifecycle
 tier certifies a creation when the kernel proves Deploys by deploys_of_check. When the kernel
 proves neither that nor its refutation (not_deploys_of_refutes), the tier ends

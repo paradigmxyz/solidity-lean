@@ -342,6 +342,9 @@ theorem callRun_seq (ρ : Val) (E : EraseEnv) (ctx : Context) (n f : Nat)
             | reverted p =>
               cases res <;> simp only [LeafRel] at hleaf
               exact ⟨_, rfl, by rw [hb]; exact hleaf⟩
+            | raised out =>
+              cases res <;> simp only [LeafRel] at hleaf
+              exact ⟨_, rfl, by rw [hb]; exact hleaf⟩
           · intro rt' d
             exact ⟨rt', rfl⟩
         · simp at h
@@ -479,6 +482,7 @@ theorem finish_leaf {c : SolidCore.Solidity.TypeCheck.CheckedContract} {fn : Fun
       obtain ⟨bs, hbs, rfl⟩ := hT'
       simp [FunctionDef.callBodyResult, RevertData.untagFixedBytes, Fail.data, encode_error ρ _ hbs,
         Source.observe, Tree.eval, Res.obs, hρ, hcs]
+  | raised out => simp [leafTree] at hT'
 
 theorem revert_raw_bytes (core : Contract) (a : CallResponse) :
     ABI.Contract.encodeRevertData? core (RevertData.fromRawBytes (byteArrayToBytes a.returnData)).untagFixedBytes =

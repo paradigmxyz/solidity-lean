@@ -150,7 +150,7 @@ def eraseFnSym (E : EraseEnv) (fuel : Nat) (fn : FunctionDef) : Option Tree :=
   | some ws =>
     if fn.returns.all retBinding && tagsOk fn then do
       let b ← eraseStmt { E with facts := callerFact :: argFacts ws 0 } fuel fn.body (initFrom fn)
-      let t ← brTree fn (callerFact :: argFacts ws 0) b
+      let t ← brTreeR fn (callerFact :: argFacts ws 0) b
       some (paramGuards ws 0 t)
     else none
 
@@ -223,7 +223,7 @@ theorem source_run_from (a : Nat) (ha : a < 2 ^ 160) {fuel : Nat} {c : TypeCheck
   · rw [if_pos hclean]
     rw [if_pos hclean] at hdec
     rw [Wide.callAt_of_args sel args hargs σ, run_eq_at_from a hd, Wide.map_ofNat_toNat args hargs]
-    exact And.right (abi_clean hsel hfind hw hret fuel _ a (getD_storage_cover hd hcov)
+    exact And.right (abi_cleanR hsel hfind hw hret fuel _ rfl a (getD_storage_cover hd hcov)
       (by exact hd.events) .caller hlen hargs
       ((argFacts_hold ⟨args, slotValue σ, solHash, a⟩ hargs ws 0 (by simpa using hclean)).cons
         (callerFact_eval ⟨args, slotValue σ, solHash, a⟩ ha)) rfl htags hdec ht

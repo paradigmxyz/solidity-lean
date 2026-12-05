@@ -68,6 +68,7 @@ theorem Br.bind_mono {k k' : SymState → Option Br}
   | .leaf (.normal S), r, h => hk S r h
   | .leaf (.returned _ _ _), _, h => h
   | .leaf (.reverted _), _, h => h
+  | .leaf (.raised _), _, h => h
   | .ite c t e, r, h => by
     simp only [Br.bind, Option.bind_eq_bind, Option.bind_eq_some_iff, Option.some.injEq] at h ⊢
     obtain ⟨t', ht, e', he, rfl⟩ := h
@@ -81,6 +82,46 @@ theorem eraseSeq_mono {f g : SolidCore.Solidity.Source.Stmt → SymState → Opt
     simp only [eraseSeq, Option.bind_eq_bind, Option.bind_eq_some_iff] at h ⊢
     obtain ⟨b0, h0, hb⟩ := h
     exact ⟨b0, hfg s S b0 h0, Br.bind_mono (fun S' r hr => eraseSeq_mono hfg rest S' r hr) hb⟩
+
+theorem eraseCallB_mono {E : EraseEnv} {f g : SolidCore.Solidity.Source.Stmt → SymState → Option Br}
+    (hfg : ∀ s S b, f s S = some b → g s S = some b) {S : SymState}
+    {fn : SolidCore.Solidity.Source.InternalFunction} {targets : List String}
+    {args : List SolidCore.Solidity.Source.Expr} {b : Br}
+    (h : eraseCallB E f S fn targets args = some b) : eraseCallB E g S fn targets args = some b := by
+  unfold eraseCallB at h ⊢
+  split at h
+  · rename_i hr
+    rw [if_pos hr]
+    simp only [Option.bind_eq_bind, Option.bind_eq_some_iff] at h ⊢
+    obtain ⟨⟨gs, vs⟩, hp, h⟩ := h
+    refine ⟨⟨gs, vs⟩, hp, ?_⟩
+    split at h
+    · rename_i hw
+      rw [if_pos hw]
+      simp only [Option.bind_eq_bind, Option.bind_eq_some_iff] at h ⊢
+      obtain ⟨b0, h0, b1, h1, hb⟩ := h
+      exact ⟨b0, hfg _ _ _ h0, b1, h1, hb⟩
+    · simp at h
+  · simp at h
+
+theorem eraseUCall_mono {f g : SolidCore.Solidity.Source.Stmt → SymState → Option Br}
+    (hfg : ∀ s S b, f s S = some b → g s S = some b) {S : SymState}
+    {ss : List SolidCore.Solidity.Source.Stmt} {b : Br}
+    (h : eraseUCall f S ss = some b) : eraseUCall g S ss = some b := by
+  unfold eraseUCall at h ⊢
+  split at h
+  · split at h
+    · rename_i hv
+      rw [if_pos hv]
+      simp only [Option.bind_eq_bind, Option.bind_eq_some_iff] at h ⊢
+      obtain ⟨S2, hS2, b0, h0, hb⟩ := h
+      exact ⟨S2, hS2, b0, hfg _ _ _ h0, hb⟩
+    · simp at h
+  · simp at h
+
+theorem orElse_mono {α : Type} {x : Option α} {f g : Unit → Option α} {b : α}
+    (hfg : f () = some b → g () = some b) (h : x.orElse f = some b) : x.orElse g = some b := by
+  cases x <;> simp_all [Option.orElse]
 
 /-- **An erasure that finishes at fuel `n` is the same at every `m ≥ n`.** -/
 theorem eraseStmt_mono (E : EraseEnv) : ∀ (n m : Nat), n ≤ m →
@@ -149,16 +190,32 @@ theorem eraseStmt_mono (E : EraseEnv) : ∀ (n m : Nat), n ≤ m →
             exact ⟨⟨gs, vs⟩, hp, by
               simp only [Option.bind_eq_bind, Option.bind_eq_some_iff]
               exact ⟨b0, ih _ _ _ h0, b1, h1, hb⟩⟩
-          · simp at h
+          · rename_i hc3
+            rw [if_neg hc3]
+            exact eraseCallB_mono ih h
     case h_19 =>
       simp only [Option.bind_eq_bind, Option.bind_eq_some_iff] at h ⊢
       obtain ⟨b0, h0, hb⟩ := h
       exact ⟨b0, ih _ _ _ h0, hb⟩
-    -- An `unchecked` block: its erasure needs fuel 2 and does not recurse.
+    -- An inline assembly block (found by its shape, not its arm's position): its erasure is
+    -- eraseYul's, which is monotone in the fuel. An `unchecked` block: its erasure needs fuel 2
+    -- and does not recurse.
     all_goals
-      split at h
-      · rw [if_pos (by omega)]; exact h
-      · simp at h
+      first
+      | (simp only [Option.map_eq_some_iff] at h ⊢
+         obtain ⟨S', hS', rfl⟩ := h
+         exact ⟨S', eraseYul_mono (by omega) hS', rfl⟩)
+      | (split at h
+         · rw [if_pos (by omega)]
+           refine orElse_mono (fun h' => ?_) h
+           split at h'
+           · obtain ⟨k', rfl⟩ : ∃ k', m = k' + 3 := ⟨m - 3, by omega⟩
+             dsimp only
+             exact eraseUCall_mono (fun s S b hb => eraseStmt_mono E _ k' (by omega) s S b hb) h'
+           · simp at h'
+         · simp at h)
+termination_by n _ _ _ _ _ _ => n
+decreasing_by all_goals omega
 
 /-- **An erased function's tree at fuel `n` is its tree at every `m ≥ n`.** -/
 theorem eraseFn_mono {E : EraseEnv} {n m : Nat} (hnm : n ≤ m) {fn : Source.FunctionDef} {T : Tree}

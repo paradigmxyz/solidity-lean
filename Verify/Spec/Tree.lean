@@ -201,6 +201,85 @@ HashScope.lean) are built from shared pieces: each piece is a `Lean.MacroM` func
 while it expands, so the names one piece introduces (`hl`, `hargs`, `hsucc`, `H`, …) are the
 names the next reads. -/
 
+/-! ## Division bounds for `omega`
+
+`omega` treats `a / b` and `a % b` of two atoms as atoms of their own, with no bound, so a spec
+about Yul's `div` and `mod` (UnsafeMath.divRoundingUp) cannot rule out `a / b + 1 ≥ 2 ^ 256`.
+`div_bounds` adds, for every natural `a / b` or `a % b` in the goal and its hypotheses (also as
+the integers `↑a / ↑b`, `↑a % ↑b`, `Int.tdiv ↑a ↑b` and `Int.tmod ↑a ↑b` the spec evaluates in), the facts `a / b ≤ a`, `a % b ≤ a`,
+`b = 0 ∨ a % b < b`, `a / b + a % b ≤ a`, and the casts of `a / b` and `a % b` to both integer divisions. Before them,
+`x % 2 ^ 256` becomes `x` where omega proves `x < 2 ^ 256`, so the atoms over `x` and over `x % 2 ^ 256` meet. Each is a proved lemma, so it adds no assumption. -/
+
+theorem div_add_mod_le (a b : Nat) : a / b + a % b ≤ a := by
+  rcases Nat.eq_zero_or_pos b with rfl | hb
+  · simp
+  · have h := Nat.div_add_mod a b
+    have : a / b ≤ b * (a / b) := Nat.le_mul_of_pos_left _ hb
+    omega
+
+theorem mod_bound (a b : Nat) : b = 0 ∨ a % b < b := (Nat.eq_zero_or_pos b).imp id (Nat.mod_lt a)
+
+/-- The cast facts omega loses when it rewrites `↑(a / b)` to an integer division. -/
+theorem cast_div_nonneg (a b : Nat) : (0 : Int) ≤ ((a / b : Nat) : Int) := Int.natCast_nonneg _
+
+theorem cast_mod_nonneg (a b : Nat) : (0 : Int) ≤ ((a % b : Nat) : Int) := Int.natCast_nonneg _
+
+theorem cast_div_le (a b : Nat) : ((a / b : Nat) : Int) ≤ (a : Int) := Int.ofNat_le.mpr (Nat.div_le_self a b)
+
+open Lean Meta in
+/-- The pairs `(a, b)` of natural numbers whose `a / b` or `a % b` appears in `e`, as naturals or
+as the integer casts `↑a / ↑b`, `↑a % ↑b`; subterms under a binder are skipped. -/
+partial def divModPairs (e : Lean.Expr) (acc : Array (Lean.Expr × Lean.Expr)) : Array (Lean.Expr × Lean.Expr) :=
+  let natOfCast (x : Lean.Expr) : Option Lean.Expr :=
+    match x.getAppFnArgs with
+    | (``Nat.cast, #[_, _, n]) => some n
+    | (``Int.ofNat, #[n]) => some n
+    | _ => none
+  let add (a b : Lean.Expr) (acc : Array (Lean.Expr × Lean.Expr)) :=
+    if a.hasLooseBVars || b.hasLooseBVars || acc.any (fun (x, y) => x == a && y == b) then acc
+    else acc.push (a, b)
+  let acc := match e.getAppFnArgs with
+    | (``HDiv.hDiv, #[ty, _, _, _, a, b]) | (``HMod.hMod, #[ty, _, _, _, a, b]) =>
+      if ty.isConstOf ``Nat then add a b acc
+      else if ty.isConstOf ``Int then
+        match natOfCast a, natOfCast b with
+        | some a, some b => add a b acc
+        | _, _ => acc
+      else acc
+    | _ => acc
+  let acc := match e.getAppFnArgs with
+    | (``Int.tmod, #[a, b]) | (``Int.tdiv, #[a, b]) =>
+      match natOfCast a, natOfCast b with
+      | some a, some b => add a b acc
+      | _, _ => acc
+    | _ => acc
+  match e with
+  | .app f x => divModPairs x (divModPairs f acc)
+  | .lam _ t b _ | .forallE _ t b _ => divModPairs b (divModPairs t acc)
+  | .letE _ t v b _ => divModPairs b (divModPairs v (divModPairs t acc))
+  | .mdata _ b => divModPairs b acc
+  | .proj _ _ b => divModPairs b acc
+  | _ => acc
+
+open Lean Elab Tactic Meta in
+/-- Adds the division bounds of every `a / b` and `a % b` in the goal and its hypotheses. -/
+elab "div_bounds" : tactic => withMainContext do
+  let mut pairs : Array (Lean.Expr × Lean.Expr) := divModPairs (← instantiateMVars (← getMainTarget)) #[]
+  for d in ← getLCtx do
+    unless d.isImplementationDetail do
+      pairs := divModPairs (← instantiateMVars d.type) pairs
+  for (a, b) in pairs do
+    for (n, c) in [(``Nat.div_le_self, true), (``Nat.mod_le, true), (``mod_bound, true),
+        (``div_add_mod_le, true), (``Int.natCast_ediv, true), (``Int.natCast_emod, true),
+        (``Int.ofNat_tdiv, true), (``Int.ofNat_tmod, true), (``cast_div_nonneg, true),
+        (``cast_mod_nonneg, true), (``cast_div_le, true)] do
+      let _ := c
+      let pf ← mkAppM n #[a, b]
+      let ty ← inferType pf
+      liftMetaTactic fun g => do
+        let (_, g) ← (← g.assert (← mkFreshUserName `h) ty pf).intro1P
+        return [g]
+
 /-- `ts` joined by `<;>` from the left, `t₀ <;> t₁ <;> …`: the case split of a tree tactic. -/
 def chainTactics (ts : Array (Lean.TSyntax `tactic)) : Lean.MacroM (Lean.TSyntax `tactic) :=
   ts.foldlM (fun a b => `(tactic| $a <;> $b)) ts[0]! 1
@@ -257,7 +336,8 @@ def treeMeetsStepsWith (ds : Lean.Syntax.TSepArray `Lean.Parser.Tactic.simpLemma
 /-- What `tree_meets` and `tree_meets_fixed` do once they have named the call's parts. -/
 def treeMeetsSteps (ds : Lean.Syntax.TSepArray `Lean.Parser.Tactic.simpLemma ",") :
     Lean.MacroM (Array (Lean.TSyntax `tactic)) := do
-  treeMeetsStepsWith ds (← `(tactic| omega))
+  treeMeetsStepsWith ds (← `(tactic| first | omega |
+    ((try simp (disch := omega) only [Nat.mod_eq_of_lt] at *); all_goals div_bounds; all_goals omega)))
 
 macro "tree_meets" "[" ds:Lean.Parser.Tactic.simpLemma,* "]" : tactic => do
   seqTactics (#[← `(tactic| intro args s iargs pre g hl hargs hs hdec hst ht hreq hinv)] ++

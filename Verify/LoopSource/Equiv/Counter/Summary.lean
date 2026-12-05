@@ -42,8 +42,15 @@ theorem summary_ok : SummaryOk sel (2 ^ 256 + 8) shape bumpBr := by
     have : widthsOf fn.params fn.paramAbiCleanups = some [2 ^ 256 - 1] := rfl
     rw [this] at hw; exact (Option.some.inj hw).symm
   subst hw'
-  rw [envOf_eq hfields]
-  exact Contracts.VerifyCounter.LoopVC.body_runs_vc _ _ fn rfl rfl fuel hfu
+  -- `envOf` carries the contract's custom errors, which the shape does not fix: `bumpBr` raises
+  -- none, so `body_runs_vc`'s run (with none) holds under any.
+  have henv : ({ envOf c.core with facts := argFacts [2 ^ 256 - 1] 0 } : EraseEnv) =
+      { env c.core.eventDecls c.core.table with errors := c.core.errorDecls } := by
+    simp only [envOf, env, hfields]
+    rfl
+  rw [henv]
+  exact bodyRuns_errors (E := env c.core.eventDecls c.core.table) (b := bumpBr) rfl _
+    (Contracts.VerifyCounter.LoopVC.body_runs_vc _ _ fn rfl rfl fuel hfu)
 
 /-- **Counter.bump's summary.** -/
 def summary : Summary :=

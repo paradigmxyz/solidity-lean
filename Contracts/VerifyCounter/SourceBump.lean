@@ -67,9 +67,10 @@ def env (ev : List EventDecl) (tbl : FunctionTable) : EraseEnv :=
   { fields := vcFields, events := ev, tbl := tbl, facts := [] }
 
 /-- A checked contract with `Counter`'s storage fields erases bump's body in `env`. -/
-theorem envOf_eq {c : SolidCore.Solidity.TypeCheck.CheckedContract} (hf : c.core.storageFields = vcFields) :
+theorem envOf_eq {c : SolidCore.Solidity.TypeCheck.CheckedContract} (hf : c.core.storageFields = vcFields)
+    (her : c.core.errorDecls = []) :
     ({ envOf c.core with facts := argFacts [2 ^ 256 - 1] 0 } : EraseEnv) = env c.core.eventDecls c.core.table := by
-  simp only [envOf, env, hf]
+  simp only [envOf, env, hf, her]
   rfl
 
 theorem e1 (ev : List EventDecl) (tbl : FunctionTable) :
