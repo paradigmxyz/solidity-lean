@@ -6,8 +6,8 @@ Certify.Main's), so that one module compiles and the other is up to date under t
 
 Certify.Schema.Sha256 and Certify.Audit.Canon (which imports it) import only Lean, so this needs no
 Mathlib build, only the workspace's packages. The 6000 build runs under strace with the check's
-whole trace set (TRACE_SET), as receipt.sh runs it, and the check reads that capture (--execve) with
-the toolchain's lean (lean --print-prefix). Two properties:
+whole trace set (TRACE_SET) and its reads raw (RAW_SET), as receipt.sh runs it, and the check
+reads that capture (--execve) with the toolchain's lean (lean --print-prefix). Two properties:
 
 - the check never passes while Sha256 was reused from the 7000 build: it was rebuilt under -M 6000,
   or the check refuses it (the replayed compile and its recorded trace show -M 7000);
@@ -87,7 +87,7 @@ def lake(*args: str, capture: str | None = None) -> str:
         if strace is None:
             raise AssertionError("no strace on PATH: nothing would be tested")
         prefix = [strace, "-f", "-q", "-e", "signal=none", "-xx", "-y", "-v", "-s", "268435456"]
-        prefix += ["-e", "trace=" + ",".join(lcc.TRACE_SET), "-o", capture]
+        prefix += ["-e", "trace=" + ",".join(lcc.TRACE_SET), "-e", "raw=" + ",".join(lcc.RAW_SET), "-o", capture]
     env = root_env()
     p = subprocess.run([*prefix, lake_bin, *args], cwd=REPO, capture_output=True, text=True, env=env)
     out = p.stdout + p.stderr
