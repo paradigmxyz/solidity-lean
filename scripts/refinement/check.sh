@@ -9,12 +9,13 @@
 # SolidCore.Refinement.Facts, which checks every fact's Lean theorem.
 # LAKE_BUILD_FLAGS (default none) go to both builds, such as -KleanMemory=7000: the memory cap is
 # part of each root module's trace (lakefile.lean), so a build under the cap the modules were
-# built with reuses them.
+# built with reuses them. Both builds reconfigure (-R), so the cap is the one given here, not the
+# one in Lake's saved configuration.
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/../.."
 
 scripts/refinement/gen.sh --check
 scripts/refinement/facts.sh --check
 lake exe cache get
-lake build ${LAKE_BUILD_FLAGS:-} SolidCore.Refinement
-lake build ${LAKE_BUILD_FLAGS:-} SolidCore.Refinement.Facts
+lake -R build ${LAKE_BUILD_FLAGS:-} SolidCore.Refinement
+lake -R build ${LAKE_BUILD_FLAGS:-} SolidCore.Refinement.Facts

@@ -179,7 +179,7 @@ jobs:
           LEAN_NUM_THREADS: "2"
         run: |
           python3 -m unittest conformance/evm/context/test_compare.py
-          lake build -KleanMemory=7000 Verify.Generic.Expected
+          lake -R build -KleanMemory=7000 Verify.Generic.Expected
           uv_dir="$RUNNER_TEMP/uv"
           mkdir -p "$uv_dir"
           curl -fLsS -o "$uv_dir/uv.tar.gz" \
