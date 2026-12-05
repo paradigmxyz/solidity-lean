@@ -190,11 +190,19 @@ jobs:
           conformance/evm/context/run.sh "$dir" "$RUNNER_TEMP/context"
 
       # Every headline's #print axioms, the sweep over their modules and the closure grep for
-      # sorry, native_decide, bv_decide and ofReduceBool.
+      # sorry, native_decide, bv_decide and ofReduceBool, on the build above. axiom-audit.sh runs
+      # the Lean and search paths it is given (the receipt step gives its sealed copy's), here the
+      # toolchain's and Lake's for this checkout.
       - name: Audit the headlines' axioms
         env:
           AXIOM_MEMORY: "6000"
-        run: scripts/refinement/axiom-audit.sh
+        run: |
+          set -euo pipefail
+          AXIOM_TOOLCHAIN="$(lean --print-prefix)"
+          AXIOM_LEAN_PATH="$(lake env printenv LEAN_PATH)"
+          AXIOM_SRC_PATH="$(lake env printenv LEAN_SRC_PATH)"
+          export AXIOM_TOOLCHAIN AXIOM_LEAN_PATH AXIOM_SRC_PATH
+          scripts/refinement/axiom-audit.sh
       - name: Install strace
         run: |
           sudo apt-get update -q
