@@ -6,7 +6,8 @@
 
 The inventory reads every file of the repository (git ls-files when REPO is a git checkout, else
 every file outside hidden directories) except under tests/, whose fixtures quote made-up Lean
-sources inside strings. It extracts each runtime literal bound by a name the repository's Lean
+sources inside strings, and Certify/Tests/, whose test modules bind toy and deliberately
+malformed runtimes to exercise the certifier. It extracts each runtime literal bound by a name the repository's Lean
 files use for a runtime:
 
 * def runtimeHex / bytecodeHex : String := "<hex>"
@@ -16,7 +17,8 @@ files use for a runtime:
 * every bytecode.hex file
 
 A definition of one of these names whose value starts like a literal but does not parse is an
-error, never a silent omission; one that refers to another definition (an identifier) binds no
+error, never a silent omission. One that refers to another definition (an identifier), or a
+syntax quotation whose items are all antiquotation splices (such as [$lits,*]), binds no
 literal of its own. Each runtime is keyed by the sha256 of its bytes, with the repository paths
 that bind it.
 
@@ -48,11 +50,13 @@ from diff_schema import RuntimeCode, RuntimeSet  # noqa: E402
 
 # The source name the manifest once gave runtimes known only from the certified corpus; refused.
 CORPUS = "corpus"
-EXCLUDED = ("tests/",)
+EXCLUDED = ("tests/", "Certify/Tests/")
 NAMES = r"(?:runtimeHex|bytecodeHex|runtimeBytes|bytecode|runtimeNat|runtime)"
 ANY_DEF = re.compile(r"\bdef\s+(" + NAMES + r")\s*:\s*([^:=]+?)\s*:=\s*(\S)")
 HEX_DEF = re.compile(r'\bdef\s+(runtimeHex|bytecodeHex)\s*:\s*String\s*:=\s*"([0-9a-fA-F]*)"')
 LIST_DEF = re.compile(r"\bdef\s+(runtimeBytes|bytecode)\s*:\s*List\s+Nat\s*:=\s*\[([^\]]*)\]")
+# The items of a syntax quotation that splices its list in, such as [$lits,*]: no literal.
+SPLICE = re.compile(r"\$[A-Za-z_][\w']*(?:,\*)?(?:\s*,\s*\$[A-Za-z_][\w']*(?:,\*)?)*")
 NAT_DEF = re.compile(r"\bdef\s+runtimeNat\s*:\s*Nat\s*:=\s*(0x[0-9a-fA-F]+|[0-9]+)")
 NAT_SIZE = re.compile(r"\bdef\s+runtimeSize\s*:\s*Nat\s*:=\s*([0-9]+)|NatCode\.ofNat\s+runtimeNat\s+"
                       r"([0-9]+)")
@@ -84,6 +88,10 @@ def literals(path: str, text: str) -> list[bytes]:
         found.append(bytes.fromhex(m.group(2)))
         spans.append(m.start())
     for m in LIST_DEF.finditer(text):
+        # A quotation whose items are all antiquotation splices binds no literal of its own.
+        if SPLICE.fullmatch(m.group(2).strip()):
+            spans.append(m.start())
+            continue
         items = [i.strip() for i in m.group(2).split(",") if i.strip()]
         try:
             values = [int(i, 0) for i in items]

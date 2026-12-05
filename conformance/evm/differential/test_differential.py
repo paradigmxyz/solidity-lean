@@ -546,7 +546,15 @@ class Inventory(unittest.TestCase):
             "x", "def runtime : ByteArray := NatCode.ofNat 255 2"), [b"\0\xff"])
         # A reference to another definition binds no literal of its own.
         self.assertEqual(inventory.literals("x", "def runtimeBytes : List Nat := A.bytecode"), [])
-        for bad in ('def runtimeHex : String := "abc"', 'def runtimeHex : String := "zz"',
+        # So does a syntax quotation that splices its items in.
+        for quote in ("`(command| def runtimeBytes : List Nat := [$lits,*]))",
+                      "def bytecode : List Nat := [$a, $bs,*]"):
+            self.assertEqual(inventory.literals("x", quote), [], msg=quote)
+        for bad in ("def runtimeBytes : List Nat := [$lits, 0x60]",
+                    "def runtimeBytes : List Nat := [$lits,*, x]",
+                    "def runtimeBytes : List Nat := [$]",
+                    "def runtimeBytes : List Nat := [lits,*]",
+                    'def runtimeHex : String := "abc"', 'def runtimeHex : String := "zz"',
                     "def runtimeBytes : List Nat := [0x100]",
                     "def runtimeBytes : List Nat := [0x34, x]"):
             with self.assertRaises(SchemaError, msg=bad):
@@ -557,10 +565,12 @@ class Inventory(unittest.TestCase):
             t = Path(tmp)
             (t / "Certified/a").mkdir(parents=True)
             (t / "tests").mkdir()
+            (t / "Certify/Tests").mkdir(parents=True)
             (t / ".hidden").mkdir()
             (t / "Certified/a/bytecode.hex").write_text("34f3\n")
             (t / "Certified/a/Final.lean").write_text('def runtimeHex : String := "34f3"\n')
             (t / "tests/T.lean").write_text('def runtimeHex : String := "5f5f"\n')
+            (t / "Certify/Tests/T.lean").write_text("def runtimeBytes : List Nat := [256]\n")
             (t / ".hidden/H.lean").write_text('def runtimeHex : String := "6000"\n')
             inv = inventory.inventory(t)
             self.assertEqual([paths for _, paths in inv.values()],

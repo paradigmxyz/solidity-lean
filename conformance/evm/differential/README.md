@@ -16,7 +16,8 @@ StrategyVault (`4666ac4c`) of the call-trace model, for instance, have only cond
 proofs ([docs/CALL_TRACE_SLICE1.md](../../../docs/CALL_TRACE_SLICE1.md)).
 
 [inventory.py](inventory.py) reads every file of the repository (outside `tests/`, whose fixtures
-quote made-up sources inside strings) and extracts each runtime literal bound by a name the
+quote made-up sources inside strings, and `Certify/Tests/`, whose test modules bind toy and
+deliberately malformed runtimes to exercise the certifier) and extracts each runtime literal bound by a name the
 repository's Lean files use for one: `runtimeHex` and `bytecodeHex` strings, `runtimeBytes` and
 `bytecode` byte lists, `runtimeNat` numbers with their size, `runtime` from `NatCode.ofNat`, and
 every `bytecode.hex`. It finds 28 distinct runtimes, in `Certified/**` and in the other Lean
