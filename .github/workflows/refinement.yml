@@ -17,7 +17,8 @@ jobs:
   refinement:
     name: Refinement
     runs-on: ubuntu-latest
-    timeout-minutes: 240
+    # The receipt step rebuilds the Certify library and the axiom pass's imports from nothing.
+    timeout-minutes: 360
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -57,7 +58,7 @@ jobs:
           LEAN_NUM_THREADS: "2"
         run: |
           lake exe cache get || true
-          lake build -KleanMemory=3000 EvmRules SolarTV W1Proofs
+          lake -R build -KleanMemory=3000 EvmRules SolarTV W1Proofs
 
       # Contracts.VerifyCounter.Source's kernel_rfl copies the type checker's closure; with the
       # create2 additions its peak is about 2.9 GB, at the 3000 MB cap, so it builds first alone.
@@ -65,14 +66,22 @@ jobs:
         env:
           LEAN_NUM_THREADS: "2"
         run: |
-          lake build -KleanMemory=4500 Contracts.VerifyCounter.Source
-          lake build -KleanMemory=3000 W1 counter w4 masks bank c4 mulx events reader verify_token verify_counter callsqrt arraymax
+          lake -R build -KleanMemory=4500 Contracts.VerifyCounter.Source
+          lake -R build -KleanMemory=3000 W1 counter w4 masks bank c4 mulx events reader verify_token verify_counter callsqrt arraymax
 
       - name: Build the verification libraries and Contracts
         env:
           LEAN_NUM_THREADS: "2"
         run: |
-          lake build -KleanMemory=6000 Loom Verify VerifySpec VerifySpecTrustedBase VerifyLoom VerifyDischarge VerifyVC ContractsVC ContractsCounter ContractsArrayMaxVault ContractsVerifyCounter ContractsCallSqrt ContractsToken ContractsCallFamilies ContractsShapes ContractsCallSqrt
+          lake -R build -KleanMemory=6000 Loom Verify VerifySpec VerifySpecTrustedBase VerifyLoom VerifyDischarge VerifyVC ContractsVC ContractsCounter ContractsArrayMaxVault ContractsVerifyCounter ContractsCallSqrt ContractsToken ContractsCallFamilies ContractsShapes ContractsCallSqrt
+
+      # Verify/Gas/Path's controls (harness.py): the harness's own tests, then each positive control
+      # accepted and each mutation of Budget, W4, W4Value, Nonvacuous, W4Paths and PriceCheck refused
+      # with its expected diagnostic, compiled alone against the modules the step above built.
+      - name: Run Verify/Gas/Path's controls
+        run: |
+          python3 -I Verify/Gas/Path/Controls/test_harness.py
+          python3 -I Verify/Gas/Path/Controls/controls.py . "$RUNNER_TEMP/gas-path-controls"
 
       # The Uniswap V2 port's sources and checked cores are generated from the pinned port, not
       # committed (v2-core is GPL-3.0), so they are generated here before their build.
@@ -81,11 +90,11 @@ jobs:
           LEAN_NUM_THREADS: "2"
         run: |
           scripts/verify/uniswap_v2_gen.sh
-          lake build -KleanMemory=6000 ContractsUniswapV2
+          lake -R build -KleanMemory=6000 ContractsUniswapV2
           # UniswapV2Pair's source acceptance in 22 generated stage modules; the largest (swap's
           # lowering) peaks at 5.98 GB under -M 6000, so this step has little memory margin.
-          lake build -KleanMemory=6000 ContractsUniswapV2Pair
-          lake build -KleanMemory=6000 ContractsUniswapV2Factory
+          lake -R build -KleanMemory=6000 ContractsUniswapV2Pair
+          lake -R build -KleanMemory=6000 ContractsUniswapV2Factory
 
       # The ERC20 specs' connection needs solar-verify and solar's spec tooling
       # (crates/verify/uniswap-v2, tools/certify/spec_connect.py) at the commit pinned in
@@ -105,7 +114,7 @@ jobs:
             cargo build --release --locked --manifest-path "$dir/Cargo.toml" --bin solar-verify
           fi
           SOLAR_DIR="$dir" SOLAR_VERIFY="$dir/target/release/solar-verify" scripts/verify/uniswap_v2_spec.sh
-          lake build -KleanMemory=6000 ContractsUniswapV2ERC20Spec
+          lake -R build -KleanMemory=6000 ContractsUniswapV2ERC20Spec
 
       # UniswapV2ERC20.transfer's slice (docs/CERTIFICATION_TARGET.md): the source stage (E3), the
       # backend stages for transfer's calls (E4), the bytes and gas certificates (E5, E8). The stages
@@ -117,7 +126,7 @@ jobs:
           LEAN_NUM_THREADS: "2"
         run: |
           scripts/verify/uniswap_v2_stages.sh
-          lake build -KleanMemory=6000 uv2_erc20 ContractsUniswapV2ERC20SourceMir
+          lake -R build -KleanMemory=6000 uv2_erc20 ContractsUniswapV2ERC20SourceMir
 
       # UniswapV2ERC20's approve and transferFrom: the source stage (E3) of each against the same
       # stage0, its refused mutants and the slot-level posts. The trees, like the stages, come from the
@@ -128,29 +137,22 @@ jobs:
         run: |
           python3 scripts/verify/uniswap_v2_stage0_mutants.py
           python3 scripts/verify/uniswap_v2_trees.py
-          lake build -KleanMemory=6000 uv2_erc20 ContractsUniswapV2ERC20Nested
+          lake -R build -KleanMemory=6000 uv2_erc20 ContractsUniswapV2ERC20Nested
 
       - name: Build SolidCore's refinement milestones
         env:
           LEAN_NUM_THREADS: "2"
         run: |
-          lake build -KleanMemory=7000 SolidCore SolidCoreSolarW4 SolidCoreSolarC4 SolidCoreSolarMulX SolidCoreSolarBank SolidCoreSolarBankSource SolidCoreSolarTotality SolidCoreSolarAssemblyEnv SolidCoreSolarRunOracle SolidCoreSolarRevert SolidCoreSolarCreate ContractsC4Spec SolidCore.Refinement.Axioms.Audit SolidCore.Refinement.Axioms.Main SolidCore.Refinement.Axioms.C4 SolidCore.Refinement.Axioms.MulX SolidCore.Refinement.Axioms.W4 SolidCore.Refinement.Axioms.CounterGeneric SolidCore.Refinement.Axioms.Contracts SolidCore.Refinement.Axioms.Token SolidCore.Refinement.Axioms.VerifyCounter SolidCore.Refinement.Axioms.Lanes
+          lake -R build -KleanMemory=7000 SolidCore SolidCoreSolarW4 SolidCoreSolarC4 SolidCoreSolarMulX SolidCoreSolarBank SolidCoreSolarBankSource SolidCoreSolarTotality SolidCoreSolarAssemblyEnv SolidCoreSolarRunOracle SolidCoreSolarRevert SolidCoreSolarCreate ContractsC4Spec SolidCore.Refinement.Axioms.Audit SolidCore.Refinement.Axioms.Main SolidCore.Refinement.Axioms.C4 SolidCore.Refinement.Axioms.MulX SolidCore.Refinement.Axioms.W4 SolidCore.Refinement.Axioms.CounterGeneric SolidCore.Refinement.Axioms.Contracts SolidCore.Refinement.Axioms.Token SolidCore.Refinement.Axioms.VerifyCounter SolidCore.Refinement.Axioms.Lanes
 
-      # The certification library solar's certify driver runs (Certify/README.md): every module,
-      # its tests (#guard_msgs) and lake exe certifyTest, the audit commands' fixtures. The replay
-      # cases run in a delegated cgroup: a scope with a memory cap and no swap, owned by the
-      # runner's user, in which the tests cap each replay shard (Certify/README.md).
-      - name: Build and test the Certify library
+      - name: Check the refinement proofs and analysis facts
         env:
-          LEAN_NUM_THREADS: "2"
-        run: |
-          lake build -KleanMemory=6000 Certify certify certifyTest
-          sudo systemd-run --scope --quiet -p Delegate=yes -p MemoryMax=12G -p MemorySwapMax=0 \
-            env "PATH=$PATH" "HOME=$HOME" "U=$(id -u)" "G=$(id -g)" bash -c '
-              d=/sys/fs/cgroup$(sed -n "s/^0:://p" /proc/self/cgroup)
-              chown "$U:$G" "$d" "$d/cgroup.procs" "$d/cgroup.subtree_control" "$d/cgroup.threads"
-              exec setpriv --reuid="$U" --regid="$G" --init-groups lake exe certifyTest'
+          # Each Z3 process may use up to 8 GB; the runner has 16 GB.
+          FACTS_JOBS: 1
+        run: scripts/refinement/check.sh
 
+      # Saved before the receipt step, which removes the root package's outputs and rebuilds only
+      # what it checks, so the cache keeps every module the steps above built.
       - name: Save the Lake build
         if: always()
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -193,12 +195,47 @@ jobs:
         env:
           AXIOM_MEMORY: "6000"
         run: scripts/refinement/axiom-audit.sh
+      - name: Install strace
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q strace
+          strace -V | head -1
 
-      - name: Check the refinement proofs and analysis facts
+      # The certification library solar's certify driver runs (Certify/README.md): every module,
+      # its tests (#guard_msgs), lake exe certifyTest (the audit commands' fixtures) and every
+      # headline's #print axioms with the closure grep for sorry, native_decide, bv_decide and
+      # ofReduceBool, made by scripts/refinement/receipt.sh as the lane's receipts are: the root
+      # package's outputs are removed, each build runs verbose under strace with
+      # lean-cap-check.py's trace set, and lean-cap-check.py fails the step unless every root
+      # module in each log was compiled by the toolchain's lean with -M 6000 (its exact argv in the
+      # capture, its command line and its recorded trace), every Lean process ran a mode the check
+      # reads, and every credited olean was written and put in place by such a compile with no
+      # other process writing a root artifact. The tests and the axiom pass then read exactly what
+      # the check credited (--verify-snapshot). The replay cases run in a delegated cgroup: a scope
+      # with a memory cap and no swap, owned by the runner's user (Certify/README.md).
+      # test_lean_cap_check.py and test_lean_cap_rebuild.py test the check (the second with this
+      # Lake, under strace), and tests/test_yul_ast.py the source_facts reader beside Certify's.
+      - name: Build, test and audit the Certify library
         env:
-          # Each Z3 process may use up to 8 GB; the runner has 16 GB.
-          FACTS_JOBS: 1
-        run: scripts/refinement/check.sh
+          LEAN_NUM_THREADS: "2"
+        run: |
+          set -euo pipefail
+          python3 -I scripts/refinement/test_lean_cap_check.py
+          python3 -I scripts/refinement/test_lean_cap_rebuild.py
+          python3 -I tests/test_yul_ast.py
+          RECEIPT_REV="$GITHUB_SHA" scripts/refinement/receipt.sh "$RUNNER_TEMP/receipts" 6000
+
+      # receipt.sh's receipts (the builds' logs and redacted captures, the cap check, certifyTest's
+      # output, the axiom pass's logs) and the Gas/Path controls' logs, kept even when a step fails.
+      - name: Upload the receipts
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: refinement-receipts
+          path: |
+            ${{ runner.temp }}/receipts
+            ${{ runner.temp }}/gas-path-controls
+          if-no-files-found: warn
 
   # Loop-invariant CTIs (Verify/Infer/CTI.md): regenerate the corpus byte for byte, re-check every
   # record from its inputs, and require corrupted records to be refused. No Lean, a few seconds.

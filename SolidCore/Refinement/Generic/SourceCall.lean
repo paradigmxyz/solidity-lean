@@ -218,6 +218,8 @@ def leafTree (fn : FunctionDef) (K : Facts) : Leaf → Option Tree
   | .reverted .empty => some (.halt false [] [] [])
   | .reverted (.panic c) => some (.halt false (panicBytes c) [] [])
   | .reverted (.error m) => (errorBytes m).map fun bs => .halt false bs [] []
+  -- the generic checks make a raised revert's tree (`leafTreeR`)
+  | .raised _ => none
 
 /-- The call's tree from its body's branch tree. -/
 def brTree (fn : FunctionDef) (K : Facts) : Br → Option Tree
@@ -225,6 +227,22 @@ def brTree (fn : FunctionDef) (K : Facts) : Br → Option Tree
   | .ite c t e => do
     let t' ← brTree fn K t
     let e' ← brTree fn K e
+    some (.ite c t' e')
+
+/-- The tree of a leaf for the generic checks: `leafTree`'s, and a raised revert's
+bytes (`Leaf.raised`) with no writes and no logs. -/
+def leafTreeR (fn : FunctionDef) (K : Facts) : Leaf → Option Tree
+  | .raised out => some (.halt false out [] [])
+  | .normal S => leafTree fn K (.normal S)
+  | .returned S vs ts => leafTree fn K (.returned S vs ts)
+  | .reverted f => leafTree fn K (.reverted f)
+
+/-- `brTree` with `leafTreeR` at the leaves. -/
+def brTreeR (fn : FunctionDef) (K : Facts) : Br → Option Tree
+  | .leaf l => leafTreeR fn K l
+  | .ite c t e => do
+    let t' ← brTreeR fn K t
+    let e' ← brTreeR fn K e
     some (.ite c t' e')
 
 /-- The erasure of an external call of `fn` in the contract `E` describes: its argument checks,
@@ -235,7 +253,7 @@ def eraseFn (E : EraseEnv) (fuel : Nat) (fn : FunctionDef) : Option Tree :=
   | some ws =>
     if fn.returns.all retBinding && tagsOk fn then do
       let b ← eraseStmt { E with facts := argFacts ws 0 } fuel fn.body (initState fn)
-      let t ← brTree fn (argFacts ws 0) b
+      let t ← brTreeR fn (argFacts ws 0) b
       some (paramGuards ws 0 t)
     else none
 

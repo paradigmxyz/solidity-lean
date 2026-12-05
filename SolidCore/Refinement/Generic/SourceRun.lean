@@ -36,7 +36,8 @@ open SolidCore.Solidity SolidCore.Solidity.Source SolidCore.Refinement
 /-- The erasure environment of a contract: its storage fields, its events and its function
 table. -/
 def envOf (core : Contract) : EraseEnv :=
-  { fields := core.storageFields, events := core.eventDecls, tbl := core.table }
+  { fields := core.storageFields, events := core.eventDecls, tbl := core.table,
+    errors := core.errorDecls }
 
 /-! ## The shape of the parameters -/
 
@@ -1182,6 +1183,58 @@ theorem encode_panic (ρ : Val) (core : Contract) (c : Nat) :
   simp only [ABI.Contract.encodeRevertData?, h2, panicBytes, List.map_append]
   congr 2
 
+/-- A word's 32 bytes, as `ABI.encodeWord` encodes it. -/
+theorem wordOBytes_encodeWord (ρ : Val) (e : WExpr) :
+    (wordOBytes e).map (OByte.eval ρ) = ABI.encodeWord (e.eval ρ) := by
+  rw [encodeWord_eq, wordOBytes, List.map_map]
+  apply List.map_congr_left
+  intro i hi
+  simp [OByte.eval]
+
+/-- The ABI encoding of a custom error's arguments the erasure raises: their words. -/
+theorem encodeAux_errArgs (ρ : Val) {K : Facts} (hK : K.Hold ρ) :
+    ∀ (tys : List Source.Ty) (ws : List WExpr) (off : Nat), errArgsOk K tys ws = true →
+      ABI.Ty.listAbiHeadWords? tys = some ws.length ∧
+      ABI.encodeValuesAux? tys (ws.map fun e => Value.word (e.eval ρ)) off =
+        some ((ws.flatMap wordOBytes).map (OByte.eval ρ), [], off)
+  | [], [], _, _ => ⟨rfl, rfl⟩
+  | t :: ts, w :: ws, off, h => by
+    simp only [errArgsOk, Bool.and_eq_true] at h
+    obtain ⟨ih1, ih2⟩ := encodeAux_errArgs ρ hK ts ws off h.2
+    have ht : t = .uint256 ∨ (t = .address ∧ w.eval ρ < 2 ^ 160) := by
+      cases t <;> simp only [errArgOk, Bool.false_eq_true, false_and, decide_eq_true_eq] at h
+      · exact Or.inr ⟨rfl, Nat.lt_of_le_of_lt (bound_sound hK w) h.1⟩
+      · exact Or.inl rfl
+    have hw := w.eval_lt ρ
+    rcases ht with rfl | ⟨rfl, ha⟩
+    all_goals
+      refine ⟨?_, ?_⟩
+      · simp [ABI.Ty.listAbiHeadWords?, ABI.Ty.abiHeadWords?, ABI.Ty.isDynamicAbi,
+          ABI.Ty.staticAbiHeadWords?, ih1, bind, Option.bind, Nat.add_comm]
+      · simp [ABI.encodeValuesAux?, ABI.Ty.isDynamicAbi, ABI.encodeStaticValue?, ABI.addressFits,
+          norm_lt hw, ih2, wordOBytes_encodeWord, List.flatMap_cons, List.map_append]
+        try simp [show w.eval ρ < 1461501637330902918203684832716283019655932542976 by simpa using ha]
+  | [], _ :: _, _, h | _ :: _, [], _, h => by simp [errArgsOk] at h
+
+/-- A custom error's revert data, raised by the erasure, are its raised bytes. -/
+theorem encode_raised (ρ : Val) {K : Facts} (hK : K.Hold ρ) (core : Contract) {name : String}
+    {d : Source.ErrorDecl} {ws : List WExpr}
+    (hd : core.errorDecls.find? (fun d => d.name == name) = some d)
+    (hok : errArgsOk K d.fields ws = true) (hsel : d.selector < 2 ^ 32) :
+    ABI.Contract.encodeRevertData? core
+        (RevertData.custom name (ws.map fun e => Value.word (e.eval ρ))).untagFixedBytes =
+      some ((errBytes d.selector ws).map (OByte.eval ρ)) := by
+  obtain ⟨h1, h2⟩ := encodeAux_errArgs ρ hK d.fields ws (ABI.wordBytes * ws.length) hok
+  have hsel' : ABI.encodeSelector d.selector = (litBytes 4 d.selector).map (OByte.eval ρ) := by
+    rw [ABI.encodeSelector, ABI.selectorBytes, wordToBytesBE_eq, litBytes, List.map_map]
+    apply List.map_congr_left
+    intro i hi
+    simp [OByte.eval, SolidCore.Solidity.Shared.norm, modulus_eq,
+      Nat.mod_eq_of_lt (Nat.lt_trans hsel (by decide : 2 ^ 32 < wordSize))]
+  simp [RevertData.untagFixedBytes, Value.untagFixedBytes, List.map_map, Function.comp_def,
+    ABI.Contract.encodeRevertData?, ABI.Contract.findErrorDecl?, hd, ABI.encodeValues?, h1, h2, bind, Option.bind, errBytes,
+    hsel', List.map_append]
+
 /-- SolidCore's `Error(msg)` revert data are `errorBytes msg`. -/
 theorem encode_error (ρ : Val) (core : Contract) {m : String} {bs : List OByte}
     (h : errorBytes m = some bs) :
@@ -1687,6 +1740,180 @@ theorem abi_clean {c : TypeCheck.CheckedContract} {sel : Nat} (hsel : sel < 2 ^ 
       obtain ⟨bs, hbs, rfl⟩ := hT'
       simp [FunctionDef.callBodyResult, RevertData.untagFixedBytes, Fail.data, encode_error ρ _ hbs,
         Source.observe, Tree.eval, Res.obs, hρ, hcs]
+  | raised out => simp [leafTree] at hT'
+
+theorem brTreeR_eval (fn : FunctionDef) (K : Facts) (ρ : Val) :
+    ∀ (b : Br) (T : Tree), brTreeR fn K b = some T →
+      ∃ T', leafTreeR fn K (b.eval ρ) = some T' ∧ T'.eval ρ = T.eval ρ
+  | .leaf l, T, h => ⟨T, h, rfl⟩
+  | .ite c t e, T, h => by
+    simp only [brTreeR, Option.bind_eq_bind, Option.bind_eq_some_iff, Option.some.injEq] at h
+    obtain ⟨t', ht, e', he, rfl⟩ := h
+    simp only [Br.eval, Tree.eval]
+    split
+    · exact brTreeR_eval fn K ρ e e' he
+    · exact brTreeR_eval fn K ρ t t' ht
+
+/-- `abi_clean` for `brTreeR`'s tree, whose raised reverts need the context's custom errors to be
+the contract's. -/
+theorem abi_cleanR {c : TypeCheck.CheckedContract} {sel : Nat} (hsel : sel < 2 ^ 32)
+    {fn : FunctionDef} (hfind : c.core.findFunctionBySelector? sel = some fn) {ws : List Nat}
+    (hw : widthsOfT fn.params fn.paramAbiCleanups = some ws)
+    (hret : fn.returns.all retBinding = true) (fuel : Nat) (base : Source.Context)
+    (hbase : base.errorDecls = c.core.errorDecls) (a : Nat)
+    {st0 : Source.State} {σ : List (Nat × Nat)}
+    (hstore : ∀ k, (st0.storage[k % 2 ^ 256]?).getD 0 = slotValue σ k) (hev : st0.events = [])
+    {K : Facts} {args : List Nat} {rc : Nat} (cw : WExpr)
+    (hlen : args.length = fn.params.length) (hargs : ∀ a ∈ args, a < 2 ^ 256)
+    (hK : K.Hold ⟨args, slotValue σ, solHash, rc⟩)
+    (hcw : SolidCore.Solidity.Shared.norm a = cw.eval ⟨args, slotValue σ, solHash, rc⟩)
+    (htags : tagsOk fn = true)
+    (hdec : ABI.decodeFunctionArgs? fn (Dirty.argBytes args) =
+      .ok (tyVals (fn.params.map BindingDecl.ty) args))
+    {b : Br} {T : Tree} (hT : brTreeR fn K b = some T)
+    (hb : ∀ rt, StmtRel ⟨args, slotValue σ, solHash, rc⟩ { envOf c.core with facts := K }
+        (ABI.Contract.callContextAtWithBase c.core base selfAddress a 0
+          ((EthLib.Base.natToBytes 4 sel).map (·.toNat) ++ Dirty.argBytes args)) rt
+        { initState fn with caller := cw } →
+      ∃ r, Stmt.eval fuel c.core.table (ABI.Contract.callContextAtWithBase c.core base selfAddress a 0
+          ((EthLib.Base.natToBytes 4 sel).map (·.toNat) ++ Dirty.argBytes args)) rt fn.body =
+          .done (.ok r) ∧
+        LeafRel ⟨args, slotValue σ, solHash, rc⟩ { envOf c.core with facts := K }
+          (ABI.Contract.callContextAtWithBase c.core base selfAddress a 0
+            ((EthLib.Base.natToBytes 4 sel).map (·.toNat) ++ Dirty.argBytes args)) r
+          (b.eval ⟨args, slotValue σ, solHash, rc⟩))
+    (call : Call) (hcs : call.storage = σ) :
+    (∃ R, fn.call fuel c.core.table (ABI.Contract.callContextAtWithBase c.core base selfAddress a 0
+        ((EthLib.Base.natToBytes 4 sel).map (·.toNat) ++ Dirty.argBytes args)) st0 (argVals (fn.params.map BindingDecl.ty) args) =
+        some (.done (.ok R))) ∧
+      Option.map (Source.observe call) (ABI.Contract.callCalldataAtFromWithContext? fuel c.core base
+        st0 selfAddress a 0 ((EthLib.Base.natToBytes 4 sel).map (·.toNat) ++ Dirty.argBytes args)) =
+        some (T.eval ⟨args, slotValue σ, solHash, rc⟩).obs := by
+  set ρ : Val := ⟨args, slotValue σ, solHash, rc⟩ with hρ
+  have hρok : ρ.Ok := slotValue_store σ
+  have hclean : argsClean ws args = true := by
+    have hd := decode_argsT hw args hlen hargs
+    rw [hdec] at hd
+    by_contra hn
+    rw [if_neg hn] at hd
+    exact absurd hd (by simp)
+  obtain ⟨rt, hrel, hcall⟩ := call_entry (c := c) hw hret htags fuel base a
+    ((EthLib.Base.natToBytes 4 sel).map (·.toNat) ++ Dirty.argBytes args) hstore hev cw hlen hargs
+    hclean hK hcw
+  have hbind : BindingDecl.bindArgs? fn.params (tyVals (fn.params.map BindingDecl.ty) args) =
+      BindingDecl.bindArgs? fn.params (argVals (fn.params.map BindingDecl.ty) args) :=
+    bindArgs_tyVals fn.params args (widthsOf_spec hw).2.2.1 hargs hlen
+  obtain ⟨r, hrun, hleaf⟩ := hb rt hrel
+  rw [hrun] at hcall
+  refine ⟨⟨_, hcall⟩, ?_⟩
+  have hdrop : ((EthLib.Base.natToBytes 4 sel).map (·.toNat) ++ Dirty.argBytes args).drop
+      ABI.selectorBytes = Dirty.argBytes args := by
+    simp [ABI.selectorBytes, EthLib.Base.natToBytes_length]
+  simp only [ABI.Contract.callCalldataAtFromWithContext?, Dirty.readSelector_calldata _ hsel, hfind,
+    hdrop, hdec]
+  have hacc : fn.acceptsValue 0 = true := by simp [FunctionDef.acceptsValue, wordEq]
+  have hcall' : fn.call? fuel c.core.table (ABI.Contract.callContextAtWithBase c.core base
+      selfAddress a 0 ((EthLib.Base.natToBytes 4 sel).map (·.toNat) ++ Dirty.argBytes args)) st0
+      (argVals (fn.params.map BindingDecl.ty) args) = some (fn.callBodyResult st0 r) := by
+    simp only [FunctionDef.call?, hcall]
+    rfl
+  have hcallT : fn.call? fuel c.core.table (ABI.Contract.callContextAtWithBase c.core base
+      selfAddress a 0 ((EthLib.Base.natToBytes 4 sel).map (·.toNat) ++ Dirty.argBytes args)) st0
+      (tyVals (fn.params.map BindingDecl.ty) args) = some (fn.callBodyResult st0 r) := by
+    rw [← hcall']
+    simp only [FunctionDef.call?, FunctionDef.call, FunctionDef.evalBodyEntry,
+      FunctionDef.initialFrame?, hbind]
+  obtain ⟨T', hT', hTe⟩ := brTreeR_eval fn K ρ b T hT
+  rw [hacc, if_pos rfl, hcallT, ← hTe]
+  generalize b.eval ρ = l at hT' hleaf
+  cases l with
+  | normal S =>
+    simp only [leafTreeR] at hT'
+    cases r <;> simp only [LeafRel] at hleaf
+    rename_i rt
+    simp only [leafTree, Option.bind_eq_bind, Option.bind_eq_some_iff] at hT'
+    obtain ⟨ws, hws, hT'⟩ := hT'
+    split at hT'
+    case isFalse => simp at hT'
+    rename_i hok
+    simp only [Option.some.injEq] at hT'
+    subst hT'
+    simp only [FunctionDef.callBodyResult, FunctionDef.collectReturns, collectReturnBindings,
+      collect_vals ρ rt S hK hleaf fn.returns ws hok hws, untag_vals ρ _ ws hK hok,
+      encode_vals ρ hK fn.returns _ ws hok, bind, Option.bind, Option.map_some]
+    simp only [Source.observe, Tree.eval, Res.obs, ↓reduceIte, logEntries_map,
+      hleaf.logs, Option.some.injEq, Observable.mk.injEq, true_and]
+    funext slot
+    exact loadSlot_eq _ S.writes ρ hρok hleaf.store slot
+  | returned S vs ts =>
+    simp only [leafTreeR] at hT'
+    cases r <;> simp only [LeafRel] at hleaf
+    rename_i rt vals
+    obtain ⟨hst', rfl⟩ := hleaf
+    by_cases hv : vs = []
+    · subst hv
+      simp only [retVals_nil_vals]
+      simp only [leafTree, if_true, Option.bind_eq_bind, Option.bind_eq_some_iff] at hT'
+      obtain ⟨ws, hws, hT'⟩ := hT'
+      split at hT'
+      case isFalse => simp at hT'
+      rename_i hok
+      simp only [Option.some.injEq] at hT'
+      subst hT'
+      simp only [FunctionDef.callBodyResult, List.map_nil, List.isEmpty_nil, if_true,
+        FunctionDef.collectReturns, collectReturnBindings,
+        collect_vals ρ rt S hK hst' fn.returns ws hok hws, untag_vals ρ _ ws hK hok,
+        encode_vals ρ hK fn.returns _ ws hok, bind, Option.bind, Option.map_some]
+      simp only [Source.observe, Tree.eval, Res.obs, ↓reduceIte, logEntries_map,
+        hst'.logs, Option.some.injEq, Observable.mk.injEq, true_and]
+      funext slot
+      exact loadSlot_eq _ S.writes ρ hρok hst'.store slot
+    · simp only [leafTree, hv, if_false] at hT'
+      split at hT'
+      case isFalse => simp at hT'
+      rename_i hok
+      simp only [Option.some.injEq] at hT'
+      subst hT'
+      have hne : (retVals ρ ts vs).isEmpty = false := by
+        cases vs with
+        | nil => exact absurd rfl hv
+        | cons _ _ => cases ts <;> rfl
+      simp only [FunctionDef.callBodyResult, hne, Bool.false_eq_true, if_false,
+        FunctionDef.coerceReturnValues, coerceReturnBindings,
+        coerce_vals ρ rt hK fn.returns ts vs hok, untag_vals ρ ts vs hK hok,
+        encode_vals ρ hK fn.returns ts vs hok, bind, Option.bind, Option.map_some]
+      simp only [Source.observe, Tree.eval, Res.obs, ↓reduceIte, logEntries_map,
+        hst'.logs, Option.some.injEq, Observable.mk.injEq, true_and]
+      funext slot
+      exact loadSlot_eq _ S.writes ρ hρok hst'.store slot
+  | reverted p =>
+    simp only [leafTreeR] at hT'
+    cases r <;> simp only [LeafRel] at hleaf
+    subst hleaf
+    cases p with
+    | empty =>
+      simp only [leafTree, Option.some.injEq] at hT'
+      subst hT'
+      simp [FunctionDef.callBodyResult, RevertData.untagFixedBytes, Fail.data,
+        ABI.Contract.encodeRevertData?, Source.observe, Tree.eval, Res.obs, hρ, hcs]
+    | panic c =>
+      simp only [leafTree, Option.some.injEq] at hT'
+      subst hT'
+      simp [FunctionDef.callBodyResult, RevertData.untagFixedBytes, Fail.data, encode_panic ρ,
+        Source.observe, Tree.eval, Res.obs, hρ, hcs]
+    | error m =>
+      simp only [leafTree, Option.map_eq_some_iff] at hT'
+      obtain ⟨bs, hbs, rfl⟩ := hT'
+      simp [FunctionDef.callBodyResult, RevertData.untagFixedBytes, Fail.data, encode_error ρ _ hbs,
+        Source.observe, Tree.eval, Res.obs, hρ, hcs]
+  | raised out =>
+    cases r <;> simp only [LeafRel] at hleaf
+    obtain ⟨hKρ, name, d, ws, hd, hok, hsel, rfl, rfl⟩ := hleaf hbase
+    simp only [leafTreeR, Option.some.injEq] at hT'
+    subst hT'
+    have he := encode_raised ρ hKρ c.core hd hok hsel
+    rw [hρ] at he
+    simp [FunctionDef.callBodyResult, he, Source.observe, Tree.eval, Res.obs, hρ, hcs]
 
 /-- **SolidCore runs a call of a function of the fragment as its erased tree**, from any storage
 `σ` that writes every slot the constructor's entries `s` write, on any argument words below
@@ -1715,7 +1942,7 @@ theorem source_run {fuel : Nat} {c : TypeCheck.CheckedContract} {d : Source.Stat
   · rw [if_pos hclean]
     rw [if_pos hclean] at hdec
     rw [Wide.callAt_of_args sel args hargs σ, Wide.run_eq_at hd, Wide.map_ofNat_toNat args hargs]
-    exact (abi_clean hsel hfind hw hret fuel _ callerAddress
+    exact (abi_cleanR hsel hfind hw hret fuel _ rfl callerAddress
       (st0 := { d with storage := σ.foldl (fun acc kv => acc.insertLoop kv.1 kv.2) d.storage })
       (getD_storage_cover hd hcov) hd.events
       (.lit callerWord) hlen hargs (argFacts_hold _ hargs ws 0 (by simpa using hclean)) rfl htags

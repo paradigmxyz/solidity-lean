@@ -18,9 +18,13 @@ require «evm-interaction» from "vendor" / "evm-interaction"
 require "leanprover-community" / "mathlib" @ git "v4.35.0"
 
 package «solidity-lean» where
-  -- `lake build -KleanMemory=4500` caps each Lean process's memory in MB, without changing
-  -- the build's traces.
-  weakLeanArgs := match get_config? leanMemory with
+  -- `lake build -KleanMemory=4500` caps each Lean process's memory in MB. The cap is part of
+  -- every root module's build trace: Lake 4.35 hashes a module's moreLeanArgs (its package's,
+  -- then its library's) into the trace as `Module.leanArgs`, and not its weakLeanArgs, so a
+  -- module built under one cap is rebuilt, never reused, by a build under another or none
+  -- (scripts/refinement/lean-cap-check.py reads the recorded cap back). A library's own cap
+  -- follows this one on the command line, and Lean keeps the last.
+  moreLeanArgs := match get_config? leanMemory with
     | some mb => #["-M", mb]
     | none => #[]
   leanOptions := #[
@@ -36,7 +40,11 @@ lean_lib SolidCore where
   -- Outside SolidCore.lean's closure: the lemmas generated modules (solar's tools/certify) use.
   roots := #[`SolidCore, `SolidCore.Refinement.KernelTable, `SolidCore.Refinement.Generic.Shape,
     `SolidCore.Refinement.AbiStatic, `SolidCore.Refinement.Generic.CallStage,
-    `SolidCore.Refinement.Generic.BytesWords]
+    `SolidCore.Refinement.Generic.BytesWords,
+    -- Kernel checks of the generic stage that nothing imports: built here so they run.
+    `SolidCore.Refinement.Generic.CanonCmpTests, `SolidCore.Refinement.Generic.CleanHighTests,
+    `SolidCore.Refinement.Generic.CommTests, `SolidCore.Refinement.Generic.FieldTests,
+    `SolidCore.Refinement.Generic.ModTests]
 
 -- c1's hand-written refinement evaluates SolidCore with `native_decide`, which trusts Lean's
 -- compiler, so it stays out of the default library: `lake build SolidCoreNative`.
@@ -191,7 +199,8 @@ lean_lib SolidCoreSolarAssemblyEnv where
 -- (Solar/AssembleRun.lean), met by every program the loop checker accepts
 -- (Solar/AssembleRunLoop.lean), and by every program the checker with contexts accepts, which
 -- types an internal function once per call site (Solar/AssembleCtx.lean), also with a gas bound and
--- constants known across blocks (Solar/AssembleCtxKnown.lean).
+-- constants known across blocks (Solar/AssembleCtxKnown.lean), at every gas
+-- (Solar/AssembleCtxKnownWithin.lean).
 lean_lib SolidCoreSolarRunOracle where
   roots := #[`SolidCore.Refinement.Solar.RunOracle, `SolidCore.Refinement.Solar.AssembleEffects,
     `SolidCore.Refinement.Solar.AssembleRun, `SolidCore.Refinement.Solar.AssembleRunLoop,
@@ -210,6 +219,7 @@ lean_lib SolidCoreSolarRunOracle where
     `SolidCore.Refinement.Solar.AssembleCtxGas, `SolidCore.Refinement.Solar.AssembleCtxGasFrom,
     `SolidCore.Refinement.Solar.AssembleCheckFast, `SolidCore.Refinement.Solar.AssembleCutCheckFast,
     `SolidCore.Refinement.Solar.AssembleCtxKnown, `SolidCore.Refinement.Solar.AssembleCtxKnownExample,
+    `SolidCore.Refinement.Solar.AssembleCtxKnownWithin,
     `SolidCore.Refinement.Solar.AssembleCtxMem, `SolidCore.Refinement.Solar.AssembleCtxMemSim,
     `SolidCore.Refinement.Solar.AssembleCtxMemExample]
 
@@ -769,6 +779,8 @@ lean_lib VerifyLoopSource where
   globs := #[.submodules `Verify.LoopSource, .submodules `Verify.Partial, .submodules `Verify.AllValue,
     .one `SolidCore.Refinement.Generic.CtorAll, .one `SolidCore.Refinement.Generic.StageFromValue,
     .one `Verify.Lifecycle.Symbolic, .one `Verify.Lifecycle.Deploy.CtorsAll, .one `Verify.VC.Cert,
+    -- constructors that read storage, log and revert (SLOAD, LOGn and REVERT on the creation frame)
+    .one `Verify.Lifecycle.Deploy.OwnableCtor,
     -- Built on the cone: the spec tree through loops (Verify/Spec/TreeLoop*.lean) and the
     -- caller and value contexts (Verify/Phase2).
     .one `Verify.Spec.TreeLoop, .one `Verify.Spec.TreeLoopCheck, .one `Verify.Spec.TreeLoopCounter,

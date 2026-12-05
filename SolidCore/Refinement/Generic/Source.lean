@@ -119,6 +119,22 @@ def addrFieldOf? (fields : List StorageField) (x : String) : Option (Nat × Nat)
   | some f => if addrFieldOk f then some (f.slot, f.packedOffset) else none
   | none => none
 
+/-- A `bool` field the fragment reads and writes: one byte at byte offset `packedOffset` of its
+slot, not transient. -/
+def boolFieldOk (f : StorageField) : Bool :=
+  (match f.layout? with | some (.scalar .bool) => true | _ => false) && !f.transient &&
+    decide (f.packedBytes = 1) && decide (f.packedOffset + 1 ≤ 32) && decide (f.slot < wordSize)
+
+/-- The slot and byte offset of the `bool` field `x`, when the fragment reads and writes it. -/
+def boolFieldOf? (fields : List StorageField) (x : String) : Option (Nat × Nat) :=
+  match fields.find? (fun f => f.name == x) with
+  | some f => if boolFieldOk f then some (f.slot, f.packedOffset) else none
+  | none => none
+
+/-- The `bool` SolidCore reads from a field's byte `b`: whether it is not zero, spelled as
+solar's `ne b 0`. -/
+def boolOfByte (b : WExpr) : WExpr := .un .iszero (.bin .eq b (.lit 0))
+
 /-- The `bool` SolidCore reads from a storage word: whether its low byte is not zero, spelled
 as solar's `ne (and w 255) 0`. -/
 def boolOfWord (w : WExpr) : WExpr := .un .iszero (.bin .eq (.bin .and w (.lit 255)) (.lit 0))
@@ -129,6 +145,14 @@ def fieldOf? (fields : List StorageField) (x : String) : Option (Nat × Nat × N
   match fields.find? (fun f => f.name == x) with
   | some f => if fieldOk f then some (f.slot, f.packedOffset, f.packedBytes) else none
   | none => none
+
+/-- The slot, byte offset and size of the storage field `x` the fragment writes a word to: an
+unsigned field it reads and writes (`fieldOf?`), or an `address` field (`addrFieldOf?`), whose
+20 bytes SolidCore stores the word's low 160 bits in, as `writeField` does. -/
+def storeFieldOf? (fields : List StorageField) (x : String) : Option (Nat × Nat × Nat) :=
+  match fieldOf? fields x with
+  | some r => some r
+  | none => (addrFieldOf? fields x).map fun (k, off) => (k, off, 20)
 
 /-- The mask of a field of `bytes` bytes. -/
 def fieldMask (bytes : Nat) : Nat := 2 ^ (bytes * 8) - 1
@@ -693,15 +717,22 @@ def eraseExpr (fields : List StorageField) (S : SymState) : Expr → Option (Lis
     | none =>
       match addrFieldOf? fields x with
       | some (k, off) => some ([], readField (S.writes.read (.lit k)) off 20)
-      -- the length of a dynamic array of words: the word of its slot
-      | none => (dynOf? fields x).map fun k => ([], S.writes.read (.lit k))
+      | none =>
+        match boolFieldOf? fields x with
+        -- a `bool` field: whether its byte is not zero
+        | some (k, off) => some ([], boolOfByte (readField (S.writes.read (.lit k)) off 1))
+        -- the length of a dynamic array of words: the word of its slot
+        | none => (dynOf? fields x).map fun k => ([], S.writes.read (.lit k))
   | .storageRead .ref x [] =>
     match fieldOf? fields x with
     | some (k, off, bytes) => some ([], readField (S.writes.read (.lit k)) off bytes)
     | none =>
       match addrFieldOf? fields x with
       | some (k, off) => some ([], readField (S.writes.read (.lit k)) off 20)
-      | none => (dynOf? fields x).map fun k => ([], S.writes.read (.lit k))
+      | none =>
+        match boolFieldOf? fields x with
+        | some (k, off) => some ([], boolOfByte (readField (S.writes.read (.lit k)) off 1))
+        | none => (dynOf? fields x).map fun k => ([], S.writes.read (.lit k))
   | .storageRead .element x [idx] =>
     match mapOf? fields x with
     | some k => do
@@ -1669,6 +1700,83 @@ theorem addrFieldOf?_spec {fields : List StorageField} {ctx : Context} (hf : ctx
   obtain ⟨⟨⟨⟨hl, ht⟩, hb⟩, ho⟩, hsl⟩ := hok
   exact ⟨f, ⟨hfind, by split at hl <;> simp_all, ht, hb, ho, hsl⟩, rfl, rfl⟩
 
+/-- What the fragment knows of a field it writes a word to: an unsigned field or an `address`. -/
+structure StoreFieldOk (ctx : Context) (x : String) (f : StorageField) : Prop where
+  find : ctx.storageField? x = some f
+  layout : f.layout? = some (.scalar .uint256) ∨ f.layout? = some (.scalar .address)
+  transient : f.transient = false
+  bytes : 0 < f.packedBytes
+  fits : f.packedOffset + f.packedBytes ≤ 32
+  slot : f.slot < wordSize
+
+theorem FieldOk.store {ctx : Context} {x : String} {f : StorageField} (h : FieldOk ctx x f) :
+    StoreFieldOk ctx x f :=
+  ⟨h.find, .inl h.layout, h.transient, h.bytes, h.fits, h.slot⟩
+
+theorem AddrFieldOk.store {ctx : Context} {x : String} {f : StorageField} (h : AddrFieldOk ctx x f) :
+    StoreFieldOk ctx x f :=
+  ⟨h.find, .inr h.layout, h.transient, by rw [h.bytes]; decide, by rw [h.bytes]; exact h.fits, h.slot⟩
+
+theorem storeFieldOf?_spec {fields : List StorageField} {ctx : Context}
+    (hf : ctx.storageFields = fields) {x : String} {k off bytes : Nat}
+    (h : storeFieldOf? fields x = some (k, off, bytes)) :
+    ∃ f, StoreFieldOk ctx x f ∧ f.slot = k ∧ f.packedOffset = off ∧ f.packedBytes = bytes := by
+  unfold storeFieldOf? at h
+  split at h
+  · rename_i r hr
+    simp only [Option.some.injEq] at h
+    subst h
+    obtain ⟨f, hok, h1, h2, h3⟩ := fieldOf?_spec hf hr
+    exact ⟨f, hok.store, h1, h2, h3⟩
+  · simp only [Option.map_eq_some_iff, Prod.exists] at h
+    obtain ⟨k', off', ha, hkk⟩ := h
+    simp only [Prod.mk.injEq] at hkk
+    obtain ⟨rfl, rfl, rfl⟩ := hkk
+    obtain ⟨f, hok, h1, h2⟩ := addrFieldOf?_spec hf ha
+    exact ⟨f, hok.store, h1, h2, hok.bytes⟩
+
+/-! Controls of the fields the erasure writes a word to: an unsigned word field fills its slot, an
+`address` field writes its 20 bytes, and a `bool` field, a packed field or a transient one has no
+word write. A `bool` field takes only a word the facts bound by 1, through `boolFieldOf?` (below;
+`FieldTests` checks both writes in `eraseStmt`). -/
+
+example : storeFieldOf? [{ name := "x", slot := 0, layout? := some (.scalar .uint256) }] "x" =
+    some (0, 0, 32) := by decide
+
+example : storeFieldOf?
+    [{ name := "owner", slot := 1, layout? := some (.scalar .address), packedBytes := 20 }] "owner" =
+    some (1, 0, 20) := by decide
+
+example : storeFieldOf?
+    [{ name := "flag", slot := 0, layout? := some (.scalar .bool), packedBytes := 1 }] "flag" =
+    none := by decide
+
+example : storeFieldOf?
+    [{ name := "owner", slot := 1, layout? := some (.scalar .address), packedBytes := 20,
+       transient := true }] "owner" = none := by decide
+
+example : storeFieldOf?
+    [{ name := "owner", slot := 1, layout? := some (.scalar .address), packedBytes := 20,
+       packedOffset := 13 }] "owner" = none := by decide
+
+example : storeFieldOf? [{ name := "x", slot := 0, layout? := some (.scalar .uint256) }] "y" =
+    none := by decide
+
+/-! Controls of the `bool` write path: a `bool` field has it, an `address` field (the word path's)
+and a transient `bool` field do not, so each field kind has one write path. -/
+
+example : boolFieldOf?
+    [{ name := "flag", slot := 2, layout? := some (.scalar .bool), packedBytes := 1, packedOffset := 20 }]
+    "flag" = some (2, 20) := by decide
+
+example : boolFieldOf?
+    [{ name := "owner", slot := 1, layout? := some (.scalar .address), packedBytes := 20 }] "owner" =
+    none := by decide
+
+example : boolFieldOf?
+    [{ name := "flag", slot := 0, layout? := some (.scalar .bool), packedBytes := 1,
+       transient := true }] "flag" = none := by decide
+
 theorem load_addrField {ctx : Context} {rt : Runtime} {x : String} {f : StorageField}
     (hf : AddrFieldOk ctx x f) (hw : rt.state.loadSlot f.slot < wordSize) :
     rt.loadStorageField ctx x =
@@ -1695,6 +1803,51 @@ theorem loadHeader_addrField {ctx : Context} {rt : Runtime} {x : String} {f : St
       .ok (.word (fieldValue (rt.state.loadSlot f.slot) f.packedOffset 20)) := by
   simp only [Runtime.loadStorageFieldHeader, hf.find, hf.layout]
   exact load_addrField hf hw
+
+/-- What the fragment knows of a `bool` field it reads and writes. -/
+structure BoolFieldOk (ctx : Context) (x : String) (f : StorageField) : Prop where
+  find : ctx.storageField? x = some f
+  layout : f.layout? = some (.scalar .bool)
+  transient : f.transient = false
+  bytes : f.packedBytes = 1
+  fits : f.packedOffset + 1 ≤ 32
+  slot : f.slot < wordSize
+
+theorem boolFieldOf?_spec {fields : List StorageField} {ctx : Context} (hf : ctx.storageFields = fields)
+    {x : String} {k off : Nat} (h : boolFieldOf? fields x = some (k, off)) :
+    ∃ f, BoolFieldOk ctx x f ∧ f.slot = k ∧ f.packedOffset = off := by
+  obtain ⟨f, hfind, hok, hg⟩ :=
+    of_find (ok := boolFieldOk) (g := fun f => (f.slot, f.packedOffset)) hf h
+  simp only [Prod.mk.injEq] at hg
+  obtain ⟨rfl, rfl⟩ := hg
+  simp only [boolFieldOk, Bool.and_eq_true, Bool.not_eq_true', decide_eq_true_eq] at hok
+  obtain ⟨⟨⟨⟨hl, ht⟩, hb⟩, ho⟩, hsl⟩ := hok
+  exact ⟨f, ⟨hfind, by split at hl <;> simp_all, ht, hb, ho, hsl⟩, rfl, rfl⟩
+
+/-- SolidCore reads a `bool` field as 1 when its byte is not zero, else 0. -/
+theorem load_boolField {ctx : Context} {rt : Runtime} {x : String} {f : StorageField}
+    (hf : BoolFieldOk ctx x f) (hw : rt.state.loadSlot f.slot < wordSize) :
+    rt.loadStorageField ctx x =
+      .ok (.word (if fieldValue (rt.state.loadSlot f.slot) f.packedOffset 1 = 0 then 0 else 1)) := by
+  have := hf.fits
+  have hlt : rt.state.loadSlot f.slot / 2 ^ (f.packedOffset * 8) % 256 < wordSize :=
+    Nat.lt_of_lt_of_le (Nat.mod_lt _ (by decide)) (by decide)
+  simp [Runtime.loadStorageField, hf.find, hf.layout, StorageField.storageValueFromWord?,
+    Ty.storageValueFromWord?, State.loadFieldWord, StorageField.isPacked,
+    SolidCore.Solidity.Source.wordBytes, State.loadFieldSlot, hf.transient, fieldValue, wordBitRange,
+    StorageField.packedBitWidth, StorageField.packedBitOffset, norm_lt hw, hf.bytes, norm_lt hlt]
+
+theorem loadHeader_boolField {ctx : Context} {rt : Runtime} {x : String} {f : StorageField}
+    (hf : BoolFieldOk ctx x f) (hw : rt.state.loadSlot f.slot < wordSize) :
+    rt.loadStorageFieldHeader ctx x =
+      .ok (.word (if fieldValue (rt.state.loadSlot f.slot) f.packedOffset 1 = 0 then 0 else 1)) := by
+  simp only [Runtime.loadStorageFieldHeader, hf.find, hf.layout]
+  exact load_boolField hf hw
+
+theorem boolOfByte_eval (ρ : Val) (b : WExpr) :
+    (boolOfByte b).eval ρ = if b.eval ρ = 0 then 0 else 1 := by
+  simp only [boolOfByte, WExpr.eval, UnOp.eval, BinOp.eval, Nat.zero_mod]
+  by_cases h : b.eval ρ = 0 <;> simp [h]
 
 
 /-! ## The hash of two words -/
@@ -2583,14 +2736,29 @@ theorem eval_erase (ρ : Val) (fields : List StorageField) (ctx : Context) (rt :
             readField_eval ρ _ hfx.fits (by decide)]
           try rfl
         | none =>
-          simp only [hk, hk', Option.map_eq_some_iff, Prod.mk.injEq] at h
-          obtain ⟨k, hk'', rfl, rfl⟩ := h
-          obtain ⟨f, hD, rfl⟩ := dynOf?_spec hrel.fields hk''
-          have hsl := slot_read hrel hD.slot
-          simp only [Expr.evalFuel, loadHeader_dyn hD, load_dyn hD, bind,
-            EvmCompiler.Simulation.Interaction.bind, liftM, monadLift, MonadLift.monadLift,
-            SolI.ofExcept, exprResult, List.any_nil, Bool.false_eq_true, ↓reduceIte, hsl]
-          try rfl
+          cases hkb : boolFieldOf? fields x with
+          | some p =>
+            obtain ⟨k, off⟩ := p
+            simp only [hk, hk', hkb, Option.some.injEq, Prod.mk.injEq] at h
+            obtain ⟨rfl, rfl⟩ := h
+            obtain ⟨f, hfx, rfl, rfl⟩ := boolFieldOf?_spec hrel.fields hkb
+            have hsl := slot_read hrel hfx.slot
+            have hw : rt.state.loadSlot f.slot < wordSize := by
+              rw [hsl]; exact WExpr.eval_lt _ _
+            simp only [Expr.evalFuel, loadHeader_boolField hfx hw, load_boolField hfx hw, bind,
+              EvmCompiler.Simulation.Interaction.bind, liftM, monadLift, MonadLift.monadLift,
+              SolI.ofExcept, exprResult, List.any_nil, Bool.false_eq_true, ↓reduceIte, hsl,
+              boolOfByte_eval, readField_eval ρ _ hfx.fits (by decide)]
+            try rfl
+          | none =>
+            simp only [hk, hk', hkb, Option.map_eq_some_iff, Prod.mk.injEq] at h
+            obtain ⟨k, hk'', rfl, rfl⟩ := h
+            obtain ⟨f, hD, rfl⟩ := dynOf?_spec hrel.fields hk''
+            have hsl := slot_read hrel hD.slot
+            simp only [Expr.evalFuel, loadHeader_dyn hD, load_dyn hD, bind,
+              EvmCompiler.Simulation.Interaction.bind, liftM, monadLift, MonadLift.monadLift,
+              SolI.ofExcept, exprResult, List.any_nil, Bool.false_eq_true, ↓reduceIte, hsl]
+            try rfl
   | index base i2 =>
     cases base
     case var p =>

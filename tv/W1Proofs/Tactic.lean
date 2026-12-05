@@ -219,9 +219,36 @@ programs. -/
 
 theorem word_add_comm (a b : Word) : Evm.add a b = Evm.add b a := BitVec.add_comm a b
 theorem word_mul_comm (a b : Word) : Evm.mul a b = Evm.mul b a := BitVec.mul_comm a b
+
+/-- A word other than 0, in two spellings: solar's passes write `gt(x, 0)` as `ne(x, 0)` in one
+stage and `lt(0, x)` in another. -/
+theorem ne_zero_eq_lt_zero (a : Word) : Evm.ne a 0 = Evm.lt 0 a := by
+  unfold Evm.ne Evm.lt
+  by_cases h : a = 0
+  · subst h; decide
+  · have hp : 0 < a.toNat := Nat.pos_of_ne_zero (fun h' => h (BitVec.eq_of_toNat_eq (by simpa using h')))
+    have hu : (0 : Word).ult a = true := by simp [BitVec.ult, hp]
+    have hb : (a == 0) = false := beq_eq_false_iff_ne.mpr h
+    rw [hb, hu]; rfl
+
+theorem zero_ne_eq_lt_zero (a : Word) : Evm.ne 0 a = Evm.lt 0 a := by
+  rw [← ne_zero_eq_lt_zero]; unfold Evm.ne
+  by_cases h : a = 0
+  · subst h; rfl
+  · have hb1 : ((0 : Word) == a) = false := beq_eq_false_iff_ne.mpr (fun e => h e.symm)
+    have hb2 : (a == 0) = false := beq_eq_false_iff_ne.mpr h
+    rw [hb1, hb2]
 theorem word_and_comm (a b : Word) : Evm.and a b = Evm.and b a := BitVec.and_comm a b
 theorem word_or_comm (a b : Word) : Evm.or a b = Evm.or b a := BitVec.or_comm a b
 theorem word_xor_comm (a b : Word) : Evm.xor a b = Evm.xor b a := BitVec.xor_comm a b
+
+/-- The pair for any spelling of the zero word (a numeral the folds wrote with another instance),
+the zero discharged by `decide`. -/
+theorem ne_z_eq_lt_z (a z : Word) (hz : z = 0) : Evm.ne a z = Evm.lt z a := by
+  subst hz; exact ne_zero_eq_lt_zero a
+
+theorem z_ne_eq_lt_z (a z : Word) (hz : z = 0) : Evm.ne z a = Evm.lt z a := by
+  subst hz; exact zero_ne_eq_lt_zero a
 
 /-! Evaluation steps, each definitional. -/
 
@@ -1128,7 +1155,11 @@ macro "sym_expand" : tactic => `(tactic| (
 set_option hygiene false in
 /-- Symbolic execution to one result: evaluate, decide what the cases decide, split on the
 next condition, and close each leaf by reflexivity or a contradiction between its cases. A leaf
-it cannot close fails with its goal, the two ends on that path. -/
+it cannot close fails with its goal, the two ends on that path. Last of all a leaf closes by
+`rfl` at default transparency, for two ends equal only once a definition unfolds: a STOP that
+keeps `State.initial call` against one that rebuilds it with `memory := Mem.initial`
+(`W1Proofs.Tests.SymExecRfl`). It comes after every other alternative, so a leaf one of them
+closes keeps its proof. -/
 macro "sym_exec" : tactic => `(tactic| (
   obtain ⟨cd, hcd⟩ : ∃ cd, cd = calldataWord call := ⟨_, rfl⟩
   sym_norm
@@ -1141,6 +1172,10 @@ macro "sym_exec" : tactic => `(tactic| (
     | sym_select
     | sym_agree
     | sym_expand
+    | (simp (disch := decide) only [SolarTV.Milestone.W1.ne_z_eq_lt_z,
+        SolarTV.Milestone.W1.z_ne_eq_lt_z] at * <;> first
+        | with_reducible rfl
+        | sym_agree)
     | (sym_mem_order <;> first
         | with_reducible rfl
         | (exfalso; bv_omega)

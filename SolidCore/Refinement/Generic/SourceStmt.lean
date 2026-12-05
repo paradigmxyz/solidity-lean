@@ -44,6 +44,9 @@ inductive Leaf where
   shorter). -/
   | returned (S : SymState) (vals : List WExpr) (tags : List Tag)
   | reverted (f : Fail)
+  /-- A revert whose data are the bytes `out`, words of the call: a custom error's selector and
+  its arguments' words, as `revert E(a, b)` raises it (`eraseRevert`). -/
+  | raised (out : List OByte)
   deriving DecidableEq, Repr
 
 /-- A statement's outcome as a tree of branches on words. -/
@@ -166,6 +169,8 @@ structure EraseEnv where
   events : List EventDecl
   tbl : FunctionTable
   facts : Facts := []
+  /-- The contract's custom errors, which `revert E(...)` raises (`eraseRevert`). -/
+  errors : List ErrorDecl := []
 
 /-- The erasure of a list of expressions: their overflow conditions and their words. -/
 def eraseExprs (fields : List StorageField) (S : SymState) : List Expr → Option (List WExpr × List WExpr)
@@ -282,6 +287,7 @@ def callLeaf (fn : InternalFunction) (targets : List String) (S : SymState) : Le
     else if vs.length = fn.returns.length then callAssign targets S S1 vs
     else none
   | .reverted p => some (.leaf (.reverted p))
+  | .raised out => some (.leaf (.raised out))
 
 /-- A binding of a signed internal call: an `int256`, not a storage reference. -/
 def intDecl (b : BindingDecl) : Bool :=
@@ -306,6 +312,7 @@ def callLeafI (fn : InternalFunction) (targets : List String) (S : SymState) : L
       callAssignI targets S S1 vs
     else none
   | .reverted p => some (.leaf (.reverted p))
+  | .raised out => some (.leaf (.raised out))
   | .normal _ => none
 
 /-- The number of words of a memory array type of words. -/
@@ -489,6 +496,7 @@ def callLeafR (fn : InternalFunction) (targets : List String) (S : SymState) : L
       let S' ← retagMany S targets ts
       some (.leaf (.normal { S' with writes := S1.writes, logs := S1.logs, mem := S1.mem, next := S1.next }))
   | .reverted p => some (.leaf (.reverted p))
+  | .raised out => some (.leaf (.raised out))
   | .returned _ _ _ => none
 
 /-- The end of a `captureReturn`: a return of words assigned to its names. -/
@@ -528,6 +536,105 @@ theorem unschedule_map {α β : Type} (f : α → β) (sched : List Nat) (vals :
     unschedule sched (vals.map f) n = (unschedule sched vals n).map f := by
   simp only [unschedule, List.map_filterMap, List.zip_map_right, List.find?_map, Option.map_map]
   rfl
+
+/-- A literal word of 0 or 1, as a `bool` local takes `true` or `false`. -/
+def litBool : WExpr → Bool
+  | .lit n => decide (n % wordSize ≤ 1)
+  | _ => false
+
+/-! ## Internal calls with `bool` parameters
+
+An internal function whose parameters are words or `bool`s and whose returns are words: each
+`bool` parameter's argument a word the facts bound by 1, which SolidCore binds as it is
+(`Ty.coerceValue?` keeps a `bool` word of 0 or 1). It refuses a `bool` argument the erasure
+cannot bound by 1. -/
+
+/-- A parameter and its argument's word, for a call of word and `bool` parameters. -/
+def wbArgOk (K : Facts) (p : BindingDecl) (v : WExpr) : Bool :=
+  wordDecl p || ((match p.ty with | .bool => true | _ => false) && !p.isStorageRef &&
+    decide (bound K v ≤ 1))
+
+/-- Whether every parameter takes its argument's word, one argument per parameter. -/
+def wbArgsOk (K : Facts) : List BindingDecl → List WExpr → Bool
+  | [], [] => true
+  | p :: ps, v :: vs => wbArgOk K p v && wbArgsOk K ps vs
+  | _, _ => false
+
+/-- A return of an internal call of word and `bool` returns: a word, or a `bool` (whose word
+SolidCore's return checks is 0 or 1), not a storage reference. -/
+def retWB (r : BindingDecl) : Bool :=
+  wordDecl r || ((match r.ty with | .bool => true | _ => false) && !r.isStorageRef)
+
+/-- Whether the end of a callee of word and `bool` returns returns words its returns take, each
+`bool` one a word the facts bound by 1 (`wbArgsOk`): its named returns' words, or the returned
+words. -/
+def retWordsOk (K : Facts) (fn : InternalFunction) : Leaf → Bool
+  | .normal S1 =>
+    match fn.returns.mapM fun r => S1.word? r.name with
+    | some ws => wbArgsOk K fn.returns ws
+    | none => false
+  | .returned S1 vs _ =>
+    if vs = [] then
+      match fn.returns.mapM fun r => S1.word? r.name with
+      | some ws => wbArgsOk K fn.returns ws
+      | none => false
+    else wbArgsOk K fn.returns vs
+  | _ => true
+
+/-- `callLeaf` of a callee of word and `bool` returns, when its end returns words its returns
+take. -/
+def callLeafB (K : Facts) (fn : InternalFunction) (targets : List String) (S : SymState)
+    (l : Leaf) : Option Br :=
+  if retWordsOk K fn l then callLeaf fn targets S l else none
+
+/-- The erasure of an internal call of word and `bool` parameters and word and `bool` returns,
+its body erased by `rec`, as the call of word parameters is. -/
+def eraseCallB (E : EraseEnv) (rec : Stmt → SymState → Option Br) (S : SymState)
+    (fn : InternalFunction) (targets : List String) (args : List Expr) : Option Br :=
+  if fn.returns.all retWB then do
+    let (gs, vs) ← eraseExprs E.fields S args
+    if wbArgsOk E.facts fn.params vs then do
+      let S0 : SymState := { scopes := [callFrame fn vs], writes := S.writes, logs := S.logs,
+                             caller := S.caller, mem := S.mem, next := S.next }
+      let b ← rec fn.body S0
+      let b' ← b.bindLeaf (callLeafB E.facts fn targets S)
+      some (guards gs b')
+    else none
+  else none
+
+/-! ## Custom errors
+
+`revert E(es)` of a custom error `E` the contract declares, whose arguments are static words:
+each a `uint256` word, or an `address` word that fits in 160 bits on every path the facts hold on
+(`errArgOk`, the rule `evFieldOk` applies to a log's fields). SolidCore evaluates the arguments in
+order, then reverts with `RevertData.custom E` of their words, which the call returns ABI-encoded:
+`E`'s selector, then the words. The erasure raises those bytes (`Leaf.raised`). It refuses an
+error the contract does not declare, a dynamic or other argument type, an address it cannot
+bound, and a selector that is not four bytes. -/
+
+/-- An argument of a custom error the erasure raises, with its word. -/
+def errArgOk (K : Facts) (ty : Ty) (w : WExpr) : Bool :=
+  match ty with
+  | .uint256 => true
+  | .address => decide (bound K w < 2 ^ 160)
+  | _ => false
+
+/-- Whether every argument is one the erasure raises, one word per field. -/
+def errArgsOk (K : Facts) : List Ty → List WExpr → Bool
+  | [], [] => true
+  | t :: ts, w :: ws => errArgOk K t w && errArgsOk K ts ws
+  | _, _ => false
+
+/-- The bytes of a custom error's revert data: its selector, then its argument words. -/
+def errBytes (sel : Nat) (ws : List WExpr) : List OByte := litBytes 4 sel ++ ws.flatMap wordOBytes
+
+/-- The erasure of `revert name(es)`: the arguments' overflow conditions, then the raised bytes. -/
+def eraseRevert (E : EraseEnv) (S : SymState) (name : String) (es : List Expr) : Option Br := do
+  let d ← E.errors.find? (fun d => d.name == name)
+  let (gs, ws) ← eraseExprs E.fields S es
+  if errArgsOk E.facts d.fields ws && decide (d.selector < 2 ^ 32) then
+    some (guards gs (.leaf (.raised (errBytes d.selector ws))))
+  else none
 
 /-! ## `unchecked` blocks of the fragment
 
@@ -605,6 +712,133 @@ def eraseUnchecked (S : SymState) : Stmt → Option Br
   | .block [.returnValues [e]] => do
     let v ← wrapRead S.push e
     some (Br.mapS SymState.pop (.leaf (.returned S.push [v] [])))
+  | _ => none
+
+/-! ### `unchecked` blocks of one storage write
+
+`unchecked { m[k] = e; }`, `unchecked { x op= e; }` and `unchecked { m[k] op= e; }` of a
+`uint256` state variable or mapping entry, `op` `+` or `-`: the words the wrapping operators of
+the block compute (`wrapRead`), written with no overflow check, as OpenZeppelin's ERC20
+`_update` moves balances. The block's other statements and other operators stay refused. -/
+
+/-- The wrapping compound operators of an `unchecked` storage write. -/
+def uwrapOf : BinaryOp → Option BinOp
+  | .add => some .add
+  | .sub => some .sub
+  | _ => none
+
+/-! ## Writes to a slot the facts bound below its field -/
+
+/-- A word below `2 ^ n` has no bit of `clearMask 0 n`. -/
+theorem and_clearMask_zero {x n : Nat} (hx : x < 2 ^ n) (hn : n ≤ 256) : x &&& clearMask 0 n = 0 := by
+  apply Nat.eq_of_testBit_eq
+  intro i
+  rw [Nat.testBit_and, testBit_clearMask 0 n i (by omega), Nat.zero_testBit]
+  by_cases hi : n ≤ i
+  · rw [Nat.testBit_lt_two_pow (Nat.lt_of_lt_of_le hx (Nat.pow_le_pow_right (by decide) hi))]
+    simp
+  · simp [hi]
+
+/-- The write of `v` to the field at byte `off` of `bytes` bytes of slot `k`, whose word is `old`:
+`writeField`, or, for a field at byte 0 of fewer than 32 bytes where the facts `K` bound the slot's
+initial word `init k` and `old` below `2 ^ (8 * bytes)`, the field's masked word alone, since the
+bits `writeField` keeps are zero there. Only a fact on `init k` itself (a clean sub-word slot,
+`loneFacts`) gives that bound, so without one this is `writeField`. -/
+def writeFieldK (K : Facts) (k : Nat) (old v : WExpr) (off bytes : Nat) : WExpr :=
+  if off = 0 ∧ bytes < 32 ∧ K.bound (.init k) < 2 ^ (bytes * 8) ∧ bound K old < 2 ^ (bytes * 8) then
+    .bin .and v (.lit (fieldMask bytes))
+  else writeField old v off bytes
+
+/-- On a call the facts hold on, `writeFieldK` is `writeField`. -/
+theorem writeFieldK_eval {ρ : Val} {K : Facts} (h : K.Hold ρ) (k : Nat) (old v : WExpr)
+    (off bytes : Nat) :
+    (writeFieldK K k old v off bytes).eval ρ = (writeField old v off bytes).eval ρ := by
+  unfold writeFieldK
+  split
+  · rename_i hc
+    obtain ⟨rfl, hb, -, hold⟩ := hc
+    have hx : old.eval ρ < 2 ^ (bytes * 8) := Nat.lt_of_le_of_lt (bound_sound h old) hold
+    rw [writeField, if_neg (by omega)]
+    simp only [↓reduceIte, WExpr.eval, BinOp.eval, Nat.zero_mul]
+    rw [Nat.mod_eq_of_lt (clearMask_lt 0 (bytes * 8) (by omega)), and_clearMask_zero hx (by omega)]
+    simp
+  · rfl
+
+/-- The erasure of the one statement of an `unchecked` block that writes storage, in the block's
+state `S`. -/
+def eraseUStore (E : EraseEnv) (S : SymState) : Stmt → Option Br
+  | .assign (.storageIndex x i) e => do
+    let k ← mapOf? E.fields x
+    let v ← wrapRead S e
+    let key ← wrapRead S i
+    some (.leaf (.normal { S with writes := S.writes.set (mkHash key (.lit k)) v }))
+  | .exprStmt (.assignment (some op) (some (.uint 256)) (.storageRead .header x []) rhs) => do
+    let (k, off, bytes) ← fieldOf? E.fields x
+    let o ← uwrapOf op
+    let v ← wrapRead S rhs
+    let w := WExpr.bin o (readField (S.writes.read (.lit k)) off bytes) v
+    some (.leaf (.normal
+      { S with writes := S.writes.set (.lit k) (writeFieldK E.facts k (S.writes.read (.lit k)) w off bytes) }))
+  | .exprStmt (.assignment (some op) (some (.uint 256)) (.storageRead .element x [idx]) rhs) => do
+    let k ← mapOf? E.fields x
+    let o ← uwrapOf op
+    let v ← wrapRead S rhs
+    let key ← wrapRead S idx
+    let w := WExpr.bin o (S.writes.read (mkHash key (.lit k))) v
+    some (.leaf (.normal { S with writes := S.writes.set (mkHash key (.lit k)) w }))
+  | _ => none
+
+/-- The erasure of an `unchecked` block of one storage write. -/
+def eraseUncheckedW (E : EraseEnv) (S : SymState) : Stmt → Option Br
+  | .block [s] => (eraseUStore E S.push s).map (Br.mapS SymState.pop)
+  | _ => none
+
+/-! ### `unchecked` blocks of one internal call
+
+`unchecked { f(e1, ..., en); }` as the lowering hoists it: a block of a block of declarations of
+the arguments, each a new `uint256` or `address` local of a literal, `msg.sender` or a word of the
+wrapping operators of the block (`wrapReadL`), or a `bool` local of a literal 0 or 1, then the
+call of those locals, whose callee runs checked (SolidCore's `Stmt.internalCall`), as
+OpenZeppelin's ERC20 `_spendAllowance` calls `_approve`. The callee is erased as the call
+of the checked fragment is; other statements in the block stay refused. -/
+
+/-- The word of an argument declaration of an `unchecked` call. -/
+def wrapReadL (S : SymState) : Expr → Option WExpr
+  | .word n => some (.lit n)
+  | .caller => some S.caller
+  | e => wrapRead S e
+
+/-- Whether a declaration of an `unchecked` call's argument binds its word as it is. -/
+def declUOk (ty : Ty) (v : WExpr) : Bool :=
+  wordTy ty || (match ty, v with
+    | .bool, .lit n => decide (n % wordSize ≤ 1)
+    | _, _ => false)
+
+/-- The state after the argument declarations of an `unchecked` call. -/
+def declsU (S : SymState) : List Stmt → Option SymState
+  | [] => some S
+  | .varDecl ty x (some e) :: rest => do
+    let v ← wrapReadL S e
+    if declUOk ty v && S.tags.get x == .word then
+      declsU { S with scopes := S.scopes.declare x v } rest
+    else none
+  | _ => none
+
+/-- Whether an argument is a local. -/
+def isVarArg : Expr → Bool
+  | .var _ => true
+  | _ => false
+
+/-- The erasure of the inner block `ss` of an `unchecked` call, the call erased by `rec`. -/
+def eraseUCall (rec : Stmt → SymState → Option Br) (S : SymState) (ss : List Stmt) : Option Br :=
+  match ss.reverse with
+  | .captureReturn names (.internalCall targets callee args) :: rdecls =>
+    if args.all isVarArg then do
+      let S2 ← declsU S.push.push rdecls.reverse
+      let b ← rec (.internalCall targets callee args) S2
+      let b' ← b.bindLeaf (captureLeaf names)
+      some ((b'.mapS SymState.pop).mapS SymState.pop)
+    else none
   | _ => none
 
 /-- Whether a word is written as a sign extension from `b` bits (`sextW b x`). -/
@@ -714,6 +948,210 @@ def eraseIntCleaned (S : SymState) : Expr → Option (List WExpr × WExpr)
   | .var x => (eraseIntExpr S (.var x)).map fun v => ([], v)
   | _ => none
 
+/-! ## Inline assembly of the fragment
+
+`eraseYul` erases an inline assembly block (`Stmt.yul refs body`) of straight-line Yul: `let`,
+assignments to Yul variables and to the block's locals, `sstore`, `mstore` of a word at `0x00`
+or `0x20`, and nested blocks, over literals, Yul variables, the block's locals and literals, the
+word operations of `BinOp` and `UnOp`, `sload`, `caller`, `mload` of a word the block stored at
+`0x00` or `0x20`, and `keccak256(0x00, 0x40)` of both, which is `WExpr.hash` (a mapping's
+slot). The block's Yul variables are locals of the scope it pushes, under `Yul.varKey`, as
+SolidCore holds them. It refuses the rest of the Yul fragment (`if`, `switch`, `for`, `mod`,
+`calldataload`, slot references), which SolidCore's semantics runs. Each step takes one unit of
+the fuel SolidCore's `yulExecList` takes for it, so an erased block never runs out of fuel. -/
+
+/-- The scratch words an erased block wrote: at `0x00` and at `0x20`. -/
+structure YMem where
+  m0 : Option WExpr := none
+  m1 : Option WExpr := none
+  deriving DecidableEq, Repr
+
+/-- The Yul word operations of `BinOp`. -/
+def yulBinOf : YOp → Option BinOp
+  | .add => some .add
+  | .sub => some .sub
+  | .mul => some .mul
+  | .div => some .div
+  | .lt => some .lt
+  | .gt => some .gt
+  | .eq => some .eq
+  | .and => some .and
+  | .or => some .or
+  | .xor => some .xor
+  | .shl => some .shl
+  | .shr => some .shr
+  | .byte => some .byte
+  | .mod => some .mod
+  | _ => none
+
+/-- The Yul word operations of `UnOp`. -/
+def yulUnOf : YOp → Option UnOp
+  | .iszero => some .iszero
+  | .not => some .not
+  | _ => none
+
+/-- The slot of the state variable `x`, when it is a storage field of a word's slot. -/
+def yulSlotOf? (fields : List StorageField) (x : String) : Option Nat :=
+  match fields.find? (fun f => f.name == x) with
+  | some f => if f.slot < wordSize then some f.slot else none
+  | none => none
+
+/-- The word of the block's `i`-th reference: a local's (a word, a signed word's two's complement
+or a `bytes32`, which Yul reads as they are; a local of any other tag, such as a storage pointer,
+is not a word here), a literal's, or a state variable's slot. -/
+def yulRefWord (fields : List StorageField) (refs : List Expr) (S : SymState) (i : Nat) :
+    Option WExpr :=
+  match refs[i]? with
+  | some (.var y) =>
+    match S.tags.get y with
+    | .word | .int | .bytes32 => Scopes.get? S.scopes y
+    | _ => none
+  | some (.word n) => some (.lit n)
+  | some (.storageSlot x) => (yulSlotOf? fields x).map .lit
+  | _ => none
+
+/-- A binary word operation's erasure, its operands erased by `rec`. -/
+def yulBinErase (rec : YExpr → Option WExpr) (op : YOp) : List YExpr → Option WExpr
+  | [a, b] => do
+    let o ← yulBinOf op
+    let va ← rec a
+    let vb ← rec b
+    some (.bin o va vb)
+  | _ => none
+
+/-- A unary word operation's erasure, its operand erased by `rec`. -/
+def yulUnErase (rec : YExpr → Option WExpr) (op : YOp) : List YExpr → Option WExpr
+  | [a] => do
+    let o ← yulUnOf op
+    let va ← rec a
+    some (.un o va)
+  | _ => none
+
+/-- `mload` of a word the block stored at `0x00` or `0x20`. -/
+def yulMloadErase (M : YMem) : List YExpr → Option WExpr
+  | [.lit o] => if o = 0 then M.m0 else if o = 32 then M.m1 else none
+  | _ => none
+
+/-- `keccak256(0x00, 0x40)` of the two words the block stored. -/
+def yulKeccakErase (M : YMem) : List YExpr → Option WExpr
+  | [.lit o, .lit l] =>
+    if o = 0 ∧ l = 64 then do
+      let a ← M.m0
+      let b ← M.m1
+      some (.hash a b)
+    else none
+  | _ => none
+
+/-- `caller()`. -/
+def yulCallerErase (S : SymState) : List YExpr → Option WExpr
+  | [] => some S.caller
+  | _ => none
+
+/-- `sload(k)`: the word the writes leave in the slot. -/
+def yulSloadErase (S : SymState) (rec : YExpr → Option WExpr) : List YExpr → Option WExpr
+  | [a] => (rec a).map S.writes.read
+  | _ => none
+
+/-- The erasure of a call of a builtin, its arguments erased by `rec`. -/
+def eraseYulCall (S : SymState) (M : YMem) (rec : YExpr → Option WExpr) :
+    YOp → List YExpr → Option WExpr
+  | .mload, args => yulMloadErase M args
+  | .keccak256, args => yulKeccakErase M args
+  | .caller, args => yulCallerErase S args
+  | .sload, args => yulSloadErase S rec args
+  | .iszero, args => yulUnErase rec .iszero args
+  | .not, args => yulUnErase rec .not args
+  | .sstore, _ | .mstore, _ | .calldataload, _ => none
+  | op, args => yulBinErase rec op args
+
+/-- The erasure of a Yul expression of the fragment with fuel `k`. -/
+def eraseYulExpr (fields : List StorageField) (refs : List Expr) (S : SymState) (M : YMem) :
+    Nat → YExpr → Option WExpr
+  | 0, _ => none
+  | _ + 1, .lit n => some (.lit n)
+  | _ + 1, .var x => S.word? (SolidCore.Solidity.Yul.varKey x)
+  | _ + 1, .ext i => yulRefWord fields refs S i
+  | k + 1, .call op args => eraseYulCall S M (eraseYulExpr fields refs S M k) op args
+
+/-- The state after declaring the Yul variable `x` with the word `v`, when its name is a word's. -/
+def yulDeclare (S : SymState) (x : String) (v : WExpr) : Option SymState :=
+  if S.tags.get (SolidCore.Solidity.Yul.varKey x) = .word then
+    some { S with scopes := S.scopes.declare (SolidCore.Solidity.Yul.varKey x) v }
+  else none
+
+/-- The local an assignment's target writes: a Yul variable's, or the referenced local. -/
+def yulTargetName (refs : List Expr) : YTarget → Option String
+  | .var x => some (SolidCore.Solidity.Yul.varKey x)
+  | .ext i =>
+    match refs[i]? with
+    | some (.var y) => some y
+    | _ => none
+
+/-- `sstore(k, v)` and `mstore(o, v)` at `0x00` or `0x20`, their operands erased by `rec`. -/
+def eraseYulEffect (S : SymState) (M : YMem) (rec : YExpr → Option WExpr) :
+    YExpr → Option (SymState × YMem)
+  | .call .sstore [k, v] => do
+    let vk ← rec k
+    let vv ← rec v
+    some ({ S with writes := S.writes.set vk vv }, M)
+  | .call .mstore [.lit o, v] => do
+    let vv ← rec v
+    if o = 0 then some (S, { M with m0 := some vv })
+    else if o = 32 then some (S, { M with m1 := some vv })
+    else none
+  | _ => none
+
+mutual
+
+/-- The erasure of a Yul statement of the fragment with fuel `n`, as SolidCore's `yulExec`. -/
+def eraseYulStmt (fields : List StorageField) (refs : List Expr) :
+    Nat → YStmt → SymState × YMem → Option (SymState × YMem)
+  | 0, _, _ => none
+  | _ + 1, .letVar x none, (S, M) => do
+    let S' ← yulDeclare S x (.lit 0)
+    some (S', M)
+  | n + 1, .letVar x (some e), (S, M) => do
+    let v ← eraseYulExpr fields refs S M n e
+    let S' ← yulDeclare S x v
+    some (S', M)
+  | n + 1, .assign t e, (S, M) => do
+    let v ← eraseYulExpr fields refs S M n e
+    let y ← yulTargetName refs t
+    let L ← S.setW y v
+    some ({ S with scopes := L }, M)
+  | n + 1, .expr e, (S, M) => eraseYulEffect S M (eraseYulExpr fields refs S M n) e
+  | n + 1, .block body, SM => eraseYulList fields refs n body SM
+  | _ + 1, .ifStmt _ _, _ | _ + 1, .switch _ _ _, _ | _ + 1, .forLoop _ _ _ _, _
+  | _ + 1, .brk, _ | _ + 1, .cont, _ => none
+
+/-- The erasure of Yul statements in order, as SolidCore's `yulExecList`. -/
+def eraseYulList (fields : List StorageField) (refs : List Expr) :
+    Nat → List YStmt → SymState × YMem → Option (SymState × YMem)
+  | _, [], SM => some SM
+  | 0, _ :: _, _ => none
+  | n + 1, s :: rest, SM => do
+    let SM' ← eraseYulStmt fields refs n s SM
+    eraseYulList fields refs n rest SM'
+
+end
+
+/-- Whether every reference of a block is a local, a literal or a state variable's slot, which
+the erasure reads. -/
+def yulRefsOk (fields : List StorageField) (refs : List Expr) : Bool :=
+  refs.all fun e => match e with
+    | .var _ | .word _ => true
+    | .storageSlot x => (yulSlotOf? fields x).isSome
+    | _ => false
+
+/-- The erasure of an inline assembly block of the fragment with fuel `n`: the state after it,
+its Yul variables' scope popped. -/
+def eraseYul (fields : List StorageField) (n : Nat) (refs : List Expr) (body : List YStmt)
+    (S : SymState) : Option SymState :=
+  if yulRefsOk fields refs then do
+    let (S', _) ← eraseYulList fields refs n body (S.push, {})
+    some S'.pop
+  else none
+
 /-- The erasure of a statement of the fragment with fuel `n`, the fuel SolidCore runs it with:
 skips, blocks (a scope each), assignments to locals and to storage fields, compound assignments
 to storage fields (`v += x`, `w ^= x`: the operation's overflow check, then the cleanup's range
@@ -749,25 +1187,35 @@ def eraseStmt (E : EraseEnv) : Nat → Stmt → SymState → Option Br
         let (gs, v) ← eraseExpr E.fields S e
         let L ← S.setW x v
         some (guards gs (.leaf (.normal { S with scopes := L })))
-    | .assign (.storage x) e => do
-      let (k, off, bytes) ← fieldOf? E.fields x
-      let (gs, v) ← eraseExpr E.fields S e
-      some (guards gs (.leaf (.normal
-        { S with writes := S.writes.set (.lit k) (writeField (S.writes.read (.lit k)) v off bytes) })))
+    | .assign (.storage x) e =>
+      match storeFieldOf? E.fields x with
+      -- an unsigned word field or an `address` field: the word into its bytes
+      | some (k, off, bytes) => do
+        let (gs, v) ← eraseExpr E.fields S e
+        some (guards gs (.leaf (.normal
+          { S with writes := S.writes.set (.lit k) (writeFieldK E.facts k (S.writes.read (.lit k)) v off bytes) })))
+      -- a `bool` field: a word the facts bound by 1 into its byte
+      | none => do
+        let (k, off) ← boolFieldOf? E.fields x
+        let (gs, v) ← eraseExpr E.fields S e
+        if bound E.facts v ≤ 1 then
+          some (guards gs (.leaf (.normal
+            { S with writes := S.writes.set (.lit k) (writeFieldK E.facts k (S.writes.read (.lit k)) v off 1) })))
+        else none
     | .exprStmt (.assignment op? cleanup? (.storageRead .header x []) rhs) => do
       let (k, off, bytes) ← fieldOf? E.fields x
       let (gs, v) ← eraseExpr E.fields S rhs
       match op?, cleanup? with
       | none, none =>
         some (guards gs (.leaf (.normal
-          { S with writes := S.writes.set (.lit k) (writeField (S.writes.read (.lit k)) v off bytes) })))
+          { S with writes := S.writes.set (.lit k) (writeFieldK E.facts k (S.writes.read (.lit k)) v off bytes) })))
       | some op, some (.uint b) => do
         let o ← binOf op
         let w := WExpr.bin o (readField (S.writes.read (.lit k)) off bytes) v
         let cg ← cleanupGuard b w
         some (guards (gs ++ (overflow o (readField (S.writes.read (.lit k)) off bytes) v).toList ++ cg)
           (.leaf (.normal
-            { S with writes := S.writes.set (.lit k) (writeField (S.writes.read (.lit k)) w off bytes) })))
+            { S with writes := S.writes.set (.lit k) (writeFieldK E.facts k (S.writes.read (.lit k)) w off bytes) })))
       | _, _ => none
     | .exprStmt (.assignment (some op) (some (.uint b)) (.storageRead .element x [idx]) rhs) => do
       let k ← mapOf? E.fields x
@@ -785,7 +1233,7 @@ def eraseStmt (E : EraseEnv) : Nat → Stmt → SymState → Option Br
       let cg ← cleanupGuard b w
       some (guards ((overflow o (readField (S.writes.read (.lit k)) off bytes) (.lit 1)).toList ++ cg)
         (.leaf (.normal
-          { S with writes := S.writes.set (.lit k) (writeField (S.writes.read (.lit k)) w off bytes) })))
+          { S with writes := S.writes.set (.lit k) (writeFieldK E.facts k (S.writes.read (.lit k)) w off bytes) })))
     | .exprStmt e => do
       let (gs, _) ← eraseExpr E.fields S e
       some (guards gs (.leaf (.normal S)))
@@ -813,7 +1261,8 @@ def eraseStmt (E : EraseEnv) : Nat → Stmt → SymState → Option Br
             | none => some (.leaf (.normal { S with scopes := S.scopes.declare x (.lit 0) }))
             | some e => do
               let (gs, v) ← eraseExpr E.fields S e
-              if boolish v then some (guards gs (.leaf (.normal { S with scopes := S.scopes.declare x v })))
+              if boolish v || litBool v then
+                some (guards gs (.leaf (.normal { S with scopes := S.scopes.declare x v })))
               else none
           else none
         -- `bytes32 h = e` of a `bytes32` the fragment computes (`eraseB32`): a new `bytes32` local
@@ -899,7 +1348,7 @@ def eraseStmt (E : EraseEnv) : Nat → Stmt → SymState → Option Br
             tags := refTags fn, mem := S.mem, next := S.next }
         let b' ← b.bindLeaf (callLeafR fn targets S)
         some (guards gs b')
-      else none
+      else eraseCallB E (eraseStmt E n) S fn targets args
     | .captureReturn names body => do
       let b ← eraseStmt E n body S
       b.bindLeaf (captureLeaf names)
@@ -914,7 +1363,13 @@ def eraseStmt (E : EraseEnv) : Nat → Stmt → SymState → Option Br
           [⟨.lit t :: evTopics decl.fields ws, (evData decl.fields ws).flatMap wordOBytes⟩] })))
       else none
     | .unchecked body =>
-      if 2 ≤ n then (eraseUnchecked S body).orElse fun _ => eraseUncheckedI S body else none
+      if 2 ≤ n then
+        (((eraseUnchecked S body).orElse fun _ => eraseUncheckedI S body).orElse fun _ =>
+          eraseUncheckedW E S body).orElse fun _ =>
+          match n, body with
+          | k + 3, .block [.block ss] => eraseUCall (eraseStmt E k) S ss
+          | _, _ => none
+      else none
     -- `T[n] memory a;` of words: a new local referring to a new memory object of `n` zero words at
     -- the next memory id
     | .memoryVarDecl ty x none => do
@@ -1042,6 +1497,8 @@ def eraseStmt (E : EraseEnv) : Nat → Stmt → SymState → Option Br
           if rhsPlain e ∧ j < ws.length ∧ j < wordSize then
             some (guards gs (.leaf (.normal { S with mem := (id, ws.set j v) :: S.mem })))
           else none
+    | .yul refs body => (eraseYul E.fields n refs body S).map fun S' => .leaf (.normal S')
+    | .revert name es => eraseRevert E S name es
     | _ => none
 
 
@@ -2369,6 +2826,11 @@ def LeafRel (ρ : Val) (E : EraseEnv) (ctx : Context) : Result → Leaf → Prop
   | .returned rt vs, .returned S ws ts =>
     StmtRel ρ E ctx rt S ∧ vs = retVals ρ ts ws
   | .reverted _ r, .reverted f => r = f.data
+  -- a raised revert's data encode to its bytes, for a contract of the erasure's errors
+  | .reverted _ r, .raised out => ctx.errorDecls = E.errors → E.facts.Hold ρ ∧
+      ∃ name d ws, E.errors.find? (fun d => d.name == name) = some d ∧
+        errArgsOk E.facts d.fields ws = true ∧ d.selector < 2 ^ 32 ∧ out = errBytes d.selector ws ∧
+        r = .custom name (ws.map fun e => Value.word (e.eval ρ))
   | _, _ => False
 
 /-- Split on whether the overflow conditions `c` fire: then the statement reverts with
@@ -2406,6 +2868,7 @@ theorem Br.bind_eval (ρ : Val) {b b' : Br} {k : SymState → Option Br} (h : b.
     | normal S => exact ⟨b', h, rfl⟩
     | returned S vs ts => simp only [Br.bind, Option.some.injEq] at h; subst h; rfl
     | reverted p => simp only [Br.bind, Option.some.injEq] at h; subst h; rfl
+    | raised out => simp only [Br.bind, Option.some.injEq] at h; subst h; rfl
   | ite c t e iht ihe =>
     simp only [Br.bind, Option.bind_eq_bind, Option.bind_eq_some_iff, Option.some.injEq] at h
     obtain ⟨t', ht, e', he, rfl⟩ := h
@@ -2450,6 +2913,10 @@ theorem eval_seq_of (ρ : Val) (E : EraseEnv) (ctx : Context) (n : Nat)
       intro hl1 hbe
       cases p <;> cases r1 <;> simp only [LeafRel] at hl1
       all_goals exact ⟨_, rfl, by rw [hbe]; exact hl1⟩
+    | raised out =>
+      intro hl1 hbe
+      cases r1 <;> simp only [LeafRel] at hl1
+      exact ⟨_, rfl, by rw [hbe]; exact hl1⟩
 
 theorem StmtRel.popScope {ρ : Val} {E : EraseEnv} {ctx : Context} {rt : Runtime} {S : SymState}
     (hr : StmtRel ρ E ctx rt S) : StmtRel ρ E ctx rt.popScope S.pop :=
@@ -2474,6 +2941,29 @@ theorem caught_done_ok {α : Type} (a : α) :
 theorem bind_done_ok {α β : Type} (a : α) (k : α → SolI β) :
     ((EvmCompiler.Simulation.Interaction.done (.ok a) : SolI α) >>= k) = k a := rfl
 
+/-- SolidCore stores a word to an unsigned or `address` field as `fieldWrite` of its slot's word. -/
+theorem store_storeField {ctx : Context} {rt : Runtime} {x : String} {f : StorageField}
+    (hf : StoreFieldOk ctx x f) (hw : rt.state.loadSlot f.slot < wordSize) (v : Nat)
+    (hv : v < wordSize) (sx : Bool) :
+    rt.storeStorageFieldWithDeepClear ctx x (.word v) sx =
+      .ok { rt with state := (rt.state.storeSlot f.slot
+        (fieldWrite (rt.state.loadSlot f.slot) v f.packedOffset f.packedBytes)) } := by
+  have := hf.bytes
+  have := hf.fits
+  rcases hf.layout with hl | hl <;>
+  · simp [Runtime.storeStorageFieldWithDeepClear, hf.find, hl, Runtime.storageMaterializedValue,
+      Runtime.derefMemoryValueDeep, Runtime.derefMemoryValueWithFuel, Runtime.storeStorageField,
+      coerceStorageWordAs, Value.forceAbiLazy, Ty.coerceValue?, Value.asStorageWord?, norm_lt hv,
+      State.storeFieldWord, StorageField.isPacked, SolidCore.Solidity.Source.wordBytes,
+      State.storeFieldSlot, hf.transient, bind, Except.bind, pure, Except.pure, State.loadFieldSlot,
+      fieldWrite, wordReplaceBitRange, StorageField.packedBitWidth, StorageField.packedBitOffset,
+      norm_lt hw]
+    by_cases h : f.packedOffset = 0 ∧ f.packedBytes = 32
+    · simp [h]
+    · have hob8 : f.packedOffset * 8 + f.packedBytes * 8 ≤ 256 := by omega
+      rw [if_pos (by omega), if_neg h, if_neg (by omega),
+        replace_eq hw v _ _ hob8, norm_lt (replace_lt hw v _ _ hob8)]
+
 theorem store_field {ctx : Context} {rt : Runtime} {x : String} {f : StorageField}
     (hf : FieldOk ctx x f) (hw : rt.state.loadSlot f.slot < wordSize) (v : Nat)
     (hv : v < wordSize) (sx : Bool) :
@@ -2495,6 +2985,72 @@ theorem store_field {ctx : Context} {rt : Runtime} {x : String} {f : StorageFiel
     rw [if_pos (by omega), if_neg h, if_neg (by omega),
       replace_eq hw v _ _ hob8, norm_lt (replace_lt hw v _ _ hob8)]
 
+theorem store_boolField {ctx : Context} {rt : Runtime} {x : String} {f : StorageField}
+    (hf : BoolFieldOk ctx x f) (hw : rt.state.loadSlot f.slot < wordSize) (v : Nat)
+    (hv : v ≤ 1) (sx : Bool) :
+    rt.storeStorageFieldWithDeepClear ctx x (.word v) sx =
+      .ok { rt with state := (rt.state.storeSlot f.slot
+        (fieldWrite (rt.state.loadSlot f.slot) v f.packedOffset 1)) } := by
+  have := hf.fits
+  have hob8 : f.packedOffset * 8 + 1 * 8 ≤ 256 := by omega
+  have hv' : v < wordSize := Nat.lt_of_le_of_lt hv (by decide)
+  have hwe : (wordEq v 0 = true ∨ wordEq v 1 = true) := by
+    rcases (show v = 0 ∨ v = 1 by omega) with rfl | rfl <;> decide
+  simp [Runtime.storeStorageFieldWithDeepClear, hf.find, hf.layout, Runtime.storageMaterializedValue,
+    Runtime.derefMemoryValueDeep, Runtime.derefMemoryValueWithFuel, Runtime.storeStorageField,
+    coerceStorageWordAs, Value.forceAbiLazy, Ty.coerceValue?, Value.asStorageWord?, norm_lt hv',
+    State.storeFieldWord, StorageField.isPacked, SolidCore.Solidity.Source.wordBytes,
+    State.storeFieldSlot, hf.transient, bind, Except.bind, State.loadFieldSlot,
+    fieldWrite, wordReplaceBitRange, StorageField.packedBitWidth, StorageField.packedBitOffset,
+    norm_lt hw, hf.bytes, hwe]
+  have h1 := replace_eq hw v _ _ hob8
+  have h2 := replace_lt hw v _ _ hob8
+  simp only [Nat.one_mul, show (2:Nat) ^ 8 = 256 from rfl] at h1 h2
+  rw [h1, norm_lt h2]
+
+/-- Writing the word `w` to the literal slot `k` keeps the relation. -/
+theorem StmtRel.writeLit {ρ : Val} {E : EraseEnv} {ctx : Context} {rt : Runtime} {S : SymState}
+    (hrel : StmtRel ρ E ctx rt S) {k : Nat} (hk : k < wordSize) (w : WExpr) :
+    StmtRel ρ E ctx { rt with state := rt.state.storeSlot k (w.eval ρ) }
+      { S with writes := S.writes.set (.lit k) w } := by
+  have h := hrel.write (.lit k) w
+  simp only [WExpr.eval, Nat.mod_eq_of_lt hk] at h
+  exact h
+
+/-- Writing `writeFieldK` to the literal slot `k` keeps the relation with the storage that
+holds `writeField` there. -/
+theorem StmtRel.writeLitK {ρ : Val} {E : EraseEnv} {ctx : Context} {rt : Runtime} {S : SymState}
+    (hrel : StmtRel ρ E ctx rt S) {k : Nat} (hk : k < wordSize) (old w : WExpr) (off bytes : Nat) :
+    StmtRel ρ E ctx { rt with state := rt.state.storeSlot k ((Generic.writeField old w off bytes).eval ρ) }
+      { S with writes := S.writes.set (.lit k) (Generic.writeFieldK E.facts k old w off bytes) } := by
+  have h := hrel.writeLit hk (Generic.writeFieldK E.facts k old w off bytes)
+  rwa [writeFieldK_eval hrel.facts] at h
+
+/-- `StmtRel.writeField` with the slot set to `writeFieldK`. -/
+theorem StmtRel.writeFieldK {ρ : Val} {E : EraseEnv} {ctx : Context}
+    {rt : Runtime} {S : SymState} (hrel : StmtRel ρ E ctx rt S) {x : String}
+    {f : StorageField} (hfx : FieldOk ctx x f) (w : WExpr) :
+    StmtRel ρ E ctx
+      { rt with state := (rt.state.storeSlot f.slot
+        ((Generic.writeField (S.writes.read (.lit f.slot)) w f.packedOffset f.packedBytes).eval ρ)) }
+      { S with writes := (S.writes.set (.lit f.slot)
+        (Generic.writeFieldK E.facts f.slot (S.writes.read (.lit f.slot)) w f.packedOffset
+          f.packedBytes)) } :=
+  hrel.writeLitK hfx.slot _ w _ _
+
+/-- A `bool` field writes its `writeField` of the slot's symbolic word, of a word at most 1. -/
+theorem StmtRel.bool_w {ρ : Val} {E : EraseEnv} {ctx : Context} {rt : Runtime} {S : SymState}
+    (hrel : StmtRel ρ E ctx rt S) {x : String} {f : StorageField} (hfx : BoolFieldOk ctx x f)
+    (w : WExpr) (hw : w.eval ρ ≤ 1) (sx : Bool) :
+    rt.storeStorageFieldWithDeepClear ctx x (.word (w.eval ρ)) sx =
+      .ok { rt with state := (rt.state.storeSlot f.slot
+        ((Generic.writeField (S.writes.read (.lit f.slot)) w f.packedOffset 1).eval ρ)) } := by
+  have hsl : rt.state.loadSlot f.slot = (S.writes.read (.lit f.slot)).eval ρ :=
+    slot_read hrel.expr hfx.slot
+  have hslw : rt.state.loadSlot f.slot < wordSize := hsl ▸ WExpr.eval_lt _ _
+  have := hfx.fits
+  simp only [store_boolField hfx hslw _ hw, writeField_eval ρ _ _ (by omega) (by decide), hsl]
+
 /-- A word field reads its `readField` and writes its `writeField` of the slot's symbolic word. -/
 theorem StmtRel.field_rw {ρ : Val} {E : EraseEnv} {ctx : Context} {rt : Runtime} {S : SymState}
     (hrel : StmtRel ρ E ctx rt S) {x : String} {f : StorageField} (hfx : FieldOk ctx x f) :
@@ -2510,6 +3066,17 @@ theorem StmtRel.field_rw {ρ : Val} {E : EraseEnv} {ctx : Context} {rt : Runtime
   · simp [ResolvedLValue.read, ResolvedLValue.readRaw, load_field hfx hslw, hsl,
       Runtime.derefMemoryValue, bind, Except.bind, readField_eval ρ _ hfx.fits hfx.bytes]
   · simp only [store_field hfx hslw _ (w.eval_lt ρ), writeField_eval ρ _ _ hfx.fits hfx.bytes, hsl]
+
+/-- A field the fragment writes a word to stores its `writeField` of the slot's symbolic word. -/
+theorem StmtRel.storeField_w {ρ : Val} {E : EraseEnv} {ctx : Context} {rt : Runtime} {S : SymState}
+    (hrel : StmtRel ρ E ctx rt S) {x : String} {f : StorageField} (hfx : StoreFieldOk ctx x f)
+    (w : WExpr) (sx : Bool) : rt.storeStorageFieldWithDeepClear ctx x (.word (w.eval ρ)) sx =
+        .ok { rt with state := (rt.state.storeSlot f.slot
+          ((Generic.writeField (S.writes.read (.lit f.slot)) w f.packedOffset f.packedBytes).eval ρ)) } := by
+  have hsl : rt.state.loadSlot f.slot = (S.writes.read (.lit f.slot)).eval ρ :=
+    slot_read hrel.expr hfx.slot
+  have hslw : rt.state.loadSlot f.slot < wordSize := hsl ▸ WExpr.eval_lt _ _
+  simp only [store_storeField hfx hslw _ (w.eval_lt ρ), writeField_eval ρ _ _ hfx.fits hfx.bytes, hsl]
 
 /-- The overflow check of a checked binary operation of the fragment on two words. -/
 theorem apply_erased (ρ : Val) {op : BinaryOp} {o : BinOp} (ho : binOf op = some o) (l r : WExpr) :
@@ -3125,8 +3692,102 @@ theorem initialFrame_words (ρ : Val) (fn : InternalFunction) (vs : List WExpr)
     frameOf, List.map_append, List.map_map]
   rfl
 
+theorem wbArgsOk_length {K : Facts} : ∀ {ps : List BindingDecl} {vs : List WExpr},
+    wbArgsOk K ps vs = true → vs.length = ps.length
+  | [], [], _ => rfl
+  | _ :: _, _ :: _, h => by
+    simp only [wbArgsOk, Bool.and_eq_true] at h
+    simp [wbArgsOk_length h.2]
+  | [], _ :: _, h | _ :: _, [], h => by simp [wbArgsOk] at h
+
+theorem wbArg_coerce {K : Facts} {ρ : Val} (hK : K.Hold ρ) {p : BindingDecl} {v : WExpr}
+    (h : wbArgOk K p v = true) : p.ty.coerceValue? (.word (v.eval ρ)) = some (.word (v.eval ρ)) := by
+  unfold wbArgOk at h
+  simp only [Bool.or_eq_true, Bool.and_eq_true, Bool.not_eq_true', decide_eq_true_eq] at h
+  rcases h with h | ⟨⟨hty, -⟩, hb⟩
+  · exact (wordDecl_spec h _).1
+  · have hle := Nat.le_trans (bound_sound hK v) hb
+    revert hty
+    cases hpt : p.ty <;> simp only [reduceCtorEq, imp_false, not_true_eq_false, forall_const, IsEmpty.forall_iff]
+    all_goals first | (intro h; cases h) | skip
+    rcases (by omega : v.eval ρ = 0 ∨ v.eval ρ = 1) with h0 | h0 <;>
+      simp [Ty.coerceValue?, wordEq, h0, SolidCore.Solidity.Shared.norm]
+
+theorem bindArgsRef_wb (ρ : Val) {K : Facts} (hK : K.Hold ρ) : ∀ (ps : List BindingDecl) (vs : List WExpr),
+    wbArgsOk K ps vs = true →
+    BindingDecl.bindArgsRef? ps (vs.map fun e => .word (e.eval ρ)) =
+      some ((ps.zip vs).map fun p => (p.1.name, Value.word (p.2.eval ρ)))
+  | [], [], _ => rfl
+  | p :: ps, v :: vs, h => by
+    simp only [wbArgsOk, Bool.and_eq_true] at h
+    have ih := bindArgsRef_wb ρ hK ps vs h.2
+    simp [BindingDecl.bindArgsRef?, BindingDecl.bindArgRef?, BindingDecl.bindArg?,
+      wbArg_coerce hK h.1, ih, bind, Option.bind]
+  | [], _ :: _, h | _ :: _, [], h => by simp [wbArgsOk] at h
+
+theorem initialFrame_wb (ρ : Val) {K : Facts} (hK : K.Hold ρ) (fn : InternalFunction) (vs : List WExpr)
+    (hp : wbArgsOk K fn.params vs = true) (hr : fn.returns.all wordDecl = true) :
+    fn.initialFrame? (vs.map fun e => .word (e.eval ρ)) = some (frameOf ρ (callFrame fn vs)) := by
+  have hd : fn.returnDefaultBindings = fn.returns.map fun r => (r.name, Value.word 0) := by
+    simp only [InternalFunction.returnDefaultBindings]
+    apply List.map_congr_left
+    intro r hrm
+    exact (wordDecl_spec (List.all_eq_true.mp hr r hrm) 0).2
+  simp only [InternalFunction.initialFrame?, bindArgsRef_wb ρ hK fn.params vs hp, hd, callFrame,
+    frameOf, List.map_append, List.map_map]
+  rfl
+
 theorem deref_word' (rt : Runtime) (v : Nat) : rt.derefMemoryValueDeep (.word v) = .ok (.word v) := by
   simp [Runtime.derefMemoryValueDeep, Runtime.derefMemoryValueWithFuel]
+
+theorem retWB_default {r : BindingDecl} (h : retWB r = true) : r.defaultBinding = (r.name, .word 0) := by
+  unfold retWB at h
+  simp only [Bool.or_eq_true, Bool.and_eq_true, Bool.not_eq_true'] at h
+  rcases h with h | ⟨hty, hs⟩
+  · exact (wordDecl_spec h 0).2
+  · revert hty
+    cases hpt : r.ty <;> simp only [reduceCtorEq, imp_false, not_true_eq_false, forall_const, IsEmpty.forall_iff]
+    all_goals first | (intro h; cases h) | skip
+    simp [BindingDecl.defaultBinding, hs, hpt, Ty.defaultValue]
+
+theorem initialFrame_wbR (ρ : Val) {K : Facts} (hK : K.Hold ρ) (fn : InternalFunction) (vs : List WExpr)
+    (hp : wbArgsOk K fn.params vs = true) (hr : fn.returns.all retWB = true) :
+    fn.initialFrame? (vs.map fun e => .word (e.eval ρ)) = some (frameOf ρ (callFrame fn vs)) := by
+  have hd : fn.returnDefaultBindings = fn.returns.map fun r => (r.name, Value.word 0) := by
+    simp only [InternalFunction.returnDefaultBindings]
+    apply List.map_congr_left
+    intro r hrm
+    exact retWB_default (List.all_eq_true.mp hr r hrm)
+  simp only [InternalFunction.initialFrame?, bindArgsRef_wb ρ hK fn.params vs hp, hd, callFrame,
+    frameOf, List.map_append, List.map_map]
+  rfl
+
+theorem collectRef_wb (ρ : Val) {K : Facts} (hK : K.Hold ρ) (rt : Runtime) (S : SymState)
+    (hfr : rt.locals = S.scopes.map (frameOfT ρ S.tags)) : ∀ (rs : List BindingDecl) (ws : List WExpr),
+    wbArgsOk K rs ws = true → rs.mapM (fun r => S.word? r.name) = some ws →
+    collectReturnBindingsRef.collect rt rs = .ok (ws.map fun e => .word (e.eval ρ))
+  | [], ws, _, h => by
+    simp only [List.mapM_nil, Option.pure_def, Option.some.injEq] at h
+    subst h; rfl
+  | r :: rs, ws, hr, h => by
+    simp only [List.mapM_cons, Option.bind_eq_bind, Option.bind_eq_some_iff, Option.pure_def,
+      Option.some.injEq] at h
+    obtain ⟨w, hw, ws', hws', rfl⟩ := h
+    simp only [wbArgsOk, Bool.and_eq_true] at hr
+    have hl : rt.lookupLocal? r.name = some (.word (w.eval ρ)) := lookup_word hfr hw
+    simp [collectReturnBindingsRef.collect, hl, deref_word', wbArg_coerce hK hr.1,
+      collectRef_wb ρ hK rt S hfr rs ws' hr.2 hws', bind, Except.bind, pure, Except.pure]
+
+theorem coerceRef_wb (ρ : Val) {K : Facts} (hK : K.Hold ρ) (rt : Runtime) :
+    ∀ (rs : List BindingDecl) (vs : List WExpr), wbArgsOk K rs vs = true →
+    coerceReturnBindingsRef.coerce rt rs (vs.map fun e => .word (e.eval ρ)) =
+      .ok (vs.map fun e => .word (e.eval ρ))
+  | [], [], _ => rfl
+  | r :: rs, v :: vs, hr => by
+    simp only [wbArgsOk, Bool.and_eq_true] at hr
+    simp [coerceReturnBindingsRef.coerce, deref_word', wbArg_coerce hK hr.1,
+      coerceRef_wb ρ hK rt rs vs hr.2, bind, Except.bind, pure, Except.pure]
+  | [], _ :: _, h | _ :: _, [], h => by simp [wbArgsOk] at h
 
 theorem collectRef_words (ρ : Val) (rt : Runtime) (S : SymState)
     (hfr : rt.locals = S.scopes.map (frameOfT ρ S.tags)) : ∀ (rs : List BindingDecl) (ws : List WExpr),
@@ -3226,9 +3887,82 @@ theorem finish_call {ρ : Val} {E : EraseEnv} {ctx : Context} {rt : Runtime} {S 
     simp only [callLeaf, Option.some.injEq] at h
     subst h
     exact ⟨.reverted rt1 err, rfl, h1⟩
+  | .reverted rt1 err, .raised out, c, h1, h => by
+    simp only [callLeaf, Option.some.injEq] at h
+    subst h
+    exact ⟨.reverted rt1 err, rfl, h1⟩
   | .normal _, .returned _ _ _, _, h1, _ | .normal _, .reverted _, _, h1, _
   | .returned _ _, .normal _, _, h1, _ | .returned _ _, .reverted _, _, h1, _
   | .reverted _ _, .normal _, _, h1, _ | .reverted _ _, .returned _ _ _, _, h1, _
+  | .normal _, .raised _, _, h1, _ | .returned _ _, .raised _, _, h1, _
+  | .broke _, _, _, h1, _ | .continued _, _, _, h1, _ | .selfdestructed _, _, _, h1, _ => by
+    first | (cases h1) | (rename_i l; cases l <;> cases h1) | skip
+
+/-- `finish_call` of a callee of word and `bool` returns (`callLeafB`). -/
+theorem finish_callB {ρ : Val} {E : EraseEnv} {ctx : Context} {rt : Runtime} {S : SymState}
+    (hrel : StmtRel ρ E ctx rt S) {fn : InternalFunction} {targets : List String} :
+    ∀ (rc : Result) (l : Leaf) (c : Br), LeafRel ρ E ctx rc l →
+      callLeafB E.facts fn targets S l = some c →
+      ∃ r, internalCallFinish fn targets rt.locals rc = .done (.ok r) ∧ LeafRel ρ E ctx r (c.eval ρ)
+  | .normal rt1, .normal S1, c, h1, h => by
+    simp only [LeafRel] at h1
+    unfold callLeafB at h
+    split at h
+    case isFalse => simp at h
+    rename_i hok
+    simp only [callLeaf, Option.bind_eq_bind, Option.bind_eq_some_iff] at h
+    obtain ⟨ws, hws, h⟩ := h
+    simp only [retWordsOk, hws] at hok
+    simp only [internalCallFinish, collectReturnBindingsRef,
+      collectRef_wb ρ hrel.facts rt1 S1 h1.frames fn.returns ws hok hws]
+    exact callAssign_ok hrel h1 h
+  | .returned rt1 vals, .returned S1 vs ts, c, h1, h => by
+    simp only [LeafRel] at h1
+    obtain ⟨h1, rfl⟩ := h1
+    unfold callLeafB at h
+    split at h
+    case isFalse => simp at h
+    rename_i hok
+    simp only [callLeaf] at h
+    split at h
+    · simp at h
+    rename_i hts
+    have hts' : ts = [] := by simpa using hts
+    subst hts'
+    simp only [retVals_nil]
+    split at h
+    · rename_i hv
+      subst hv
+      simp only [Option.bind_eq_bind, Option.bind_eq_some_iff] at h
+      obtain ⟨ws, hws, h⟩ := h
+      simp only [retWordsOk, ↓reduceIte, hws] at hok
+      simp only [internalCallFinish, List.map_nil, List.isEmpty_nil, ↓reduceIte, collectReturnBindingsRef,
+        collectRef_wb ρ hrel.facts rt1 S1 h1.frames fn.returns ws hok hws]
+      exact callAssign_ok hrel h1 h
+    · rename_i hv
+      split at h
+      · rename_i hl
+        simp only [retWordsOk, hv, ↓reduceIte] at hok
+        have hne : (vs.map fun e => Value.word (e.eval ρ)).isEmpty = false := by
+          cases vs with
+          | nil => exact absurd rfl hv
+          | cons _ _ => rfl
+        simp only [internalCallFinish, hne, Bool.false_eq_true, ↓reduceIte, coerceReturnBindingsRef,
+          coerceRef_wb ρ hrel.facts rt1 fn.returns vs hok]
+        exact callAssign_ok hrel h1 h
+      · simp at h
+  | .reverted rt1 err, .reverted p, c, h1, h => by
+    simp only [callLeafB, retWordsOk, ↓reduceIte, callLeaf, Option.some.injEq] at h
+    subst h
+    exact ⟨.reverted rt1 err, rfl, h1⟩
+  | .reverted rt1 err, .raised out, c, h1, h => by
+    simp only [callLeafB, retWordsOk, ↓reduceIte, callLeaf, Option.some.injEq] at h
+    subst h
+    exact ⟨.reverted rt1 err, rfl, h1⟩
+  | .normal _, .returned _ _ _, _, h1, _ | .normal _, .reverted _, _, h1, _
+  | .returned _ _, .normal _, _, h1, _ | .returned _ _, .reverted _, _, h1, _
+  | .reverted _ _, .normal _, _, h1, _ | .reverted _ _, .returned _ _ _, _, h1, _
+  | .normal _, .raised _, _, h1, _ | .returned _ _, .raised _, _, h1, _
   | .broke _, _, _, h1, _ | .continued _, _, _, h1, _ | .selfdestructed _, _, _, h1, _ => by
     first | (cases h1) | (rename_i l; cases l <;> cases h1) | skip
 
@@ -3279,9 +4013,14 @@ theorem capture_ok {ρ : Val} {E : EraseEnv} {ctx : Context} (names : List Strin
     simp only [captureLeaf, Option.some.injEq] at h
     subst h
     exact ⟨_, rfl, h1⟩
+  | .reverted rt1 err, .raised out, c, h1, h => by
+    simp only [captureLeaf, Option.some.injEq] at h
+    subst h
+    exact ⟨_, rfl, h1⟩
   | .normal _, .returned _ _ _, _, h1, _ | .normal _, .reverted _, _, h1, _
   | .returned _ _, .normal _, _, h1, _ | .returned _ _, .reverted _, _, h1, _
   | .reverted _ _, .normal _, _, h1, _ | .reverted _ _, .returned _ _ _, _, h1, _
+  | .normal _, .raised _, _, h1, _ | .returned _ _, .raised _, _, h1, _
   | .broke _, _, _, h1, _ | .continued _, _, _, h1, _ | .selfdestructed _, _, _, h1, _ => by
     first | (cases h1) | (rename_i l; cases l <;> cases h1) | skip
 
@@ -4382,10 +5121,15 @@ theorem finish_callI {ρ : Val} {E : EraseEnv} {ctx : Context} {rt : Runtime} {S
     simp only [callLeafI, Option.some.injEq] at h
     subst h
     exact ⟨.reverted rt1 err, rfl, h1⟩
+  | .reverted rt1 err, .raised out, c, h1, h => by
+    simp only [callLeafI, Option.some.injEq] at h
+    subst h
+    exact ⟨.reverted rt1 err, rfl, h1⟩
   | .normal _, .normal _, _, _, h => by simp [callLeafI] at h
   | .normal _, .returned _ _ _, _, h1, _ | .normal _, .reverted _, _, h1, _
   | .returned _ _, .normal _, _, h1, _ | .returned _ _, .reverted _, _, h1, _
   | .reverted _ _, .normal _, _, h1, _ | .reverted _ _, .returned _ _ _, _, h1, _
+  | .normal _, .raised _, _, h1, _ | .returned _ _, .raised _, _, h1, _
   | .broke _, _, _, h1, _ | .continued _, _, _, h1, _ | .selfdestructed _, _, _, h1, _ => by
     first | (cases h1) | (rename_i l; cases l <;> cases h1) | skip
 
@@ -4686,10 +5430,15 @@ theorem finish_callR {ρ : Val} {E : EraseEnv} {ctx : Context} {rt : Runtime} {S
     simp only [callLeafR, Option.some.injEq] at h
     subst h
     exact ⟨.reverted rt1 err, rfl, h1⟩
+  | .reverted rt1 err, .raised out, c, h1, h => by
+    simp only [callLeafR, Option.some.injEq] at h
+    subst h
+    exact ⟨.reverted rt1 err, rfl, h1⟩
   | .returned _ _, .returned _ _ _, _, _, h => by simp [callLeafR] at h
   | .normal _, .returned _ _ _, _, h1, _ | .normal _, .reverted _, _, h1, _
   | .returned _ _, .normal _, _, h1, _ | .returned _ _, .reverted _, _, h1, _
   | .reverted _ _, .normal _, _, h1, _ | .reverted _ _, .returned _ _ _, _, h1, _
+  | .normal _, .raised _, _, h1, _ | .returned _ _, .raised _, _, h1, _
   | .broke _, _, _, h1, _ | .continued _, _, _, h1, _ | .selfdestructed _, _, _, h1, _ => by
     first | (cases h1) | (rename_i l; cases l <;> cases h1) | skip
 
@@ -5055,13 +5804,1224 @@ theorem eval_uncheckedI (ρ : Val) (E : EraseEnv) (ctx : Context) (k : Nat) (bod
     exact (show StmtRel ρ E ctx { rt.pushScope with locals := L.map (frameOfT ρ S.push.tags) }
       { S.push with scopes := L } from { hrel' with frames := rfl }).popScope
 
+/-! ## Inline assembly: simulation -/
+
+/-- What SolidCore's state of an inline assembly block holds of the erasure's: the statement
+relation of its runtime, and the bytes of the scratch words the erasure knows. -/
+structure YulRel (ρ : Val) (E : EraseEnv) (ctx : Context) (st : YulState) (S : SymState)
+    (M : YMem) : Prop where
+  rel : StmtRel ρ E ctx st.runtime S
+  m0 : ∀ w, M.m0 = some w → ∀ i, i < 32 →
+    st.scratch.lookup i = (wordToBytesBE 32 (w.eval ρ))[i]?
+  m1 : ∀ w, M.m1 = some w → ∀ i, i < 32 →
+    st.scratch.lookup (32 + i) = (wordToBytesBE 32 (w.eval ρ))[i]?
+
+/-- The literal and slot references' words: what `yulConsts` gives. -/
+structure YulConsts (fields : List StorageField) (refs : List Expr) (cs : List Word) : Prop where
+  lit : ∀ (i n : Nat), refs[i]? = some (Expr.word n) → cs[i]? = some (n % wordSize)
+  slot : ∀ (i : Nat) (x : String) (k : Nat), refs[i]? = some (Expr.storageSlot x) →
+    yulSlotOf? fields x = some k → cs[i]? = some k
+
+/-- SolidCore evaluates a state variable's slot to it. -/
+theorem eval_storageSlot {ctx : Context} {rt : Runtime} {fields : List StorageField}
+    (hf : ctx.storageFields = fields) {x : String} {k : Nat} (h : yulSlotOf? fields x = some k) :
+    Expr.eval ctx rt (.storageSlot x) = .done (.ok (.word k, rt)) := by
+  simp only [yulSlotOf?] at h
+  split at h
+  · rename_i f hfind
+    split at h
+    · simp only [Option.some.injEq] at h
+      subst h
+      have hs : ctx.storageSlot? x = some f.slot := by
+        simp [Context.storageSlot?, Context.storageField?, hf, hfind]
+      simp only [Expr.eval, Expr.orderFuel]
+      rw [Expr.evalFuel]
+      simp only [hs]
+      rfl
+    · simp at h
+  · simp at h
+
+theorem wordModulus_eq : wordModulus = wordSize := rfl
+
+theorem wordSize_pos : 0 < wordSize := Nat.two_pow_pos 256
+
+theorem length_wordToBytesBE : ∀ (n v : Nat), (wordToBytesBE n v).length = n
+  | 0, _ => rfl
+  | n + 1, v => by simp [wordToBytesBE, length_wordToBytesBE n]
+
+theorem lookup_scratchWrite : ∀ (bs : List Byte) (o : Nat) (rest : List (Nat × Byte)) (j : Nat),
+    (scratchWrite o bs rest).lookup j =
+      if o ≤ j ∧ j < o + bs.length then bs[j - o]? else rest.lookup j
+  | [], o, rest, j => by simp [scratchWrite]
+  | b :: bs, o, rest, j => by
+    simp only [scratchWrite, List.lookup, List.length_cons]
+    by_cases hj : j = o
+    · subst hj; simp
+    · have hne : (j == o) = false := by simpa using hj
+      simp only [hne, lookup_scratchWrite bs (o + 1) rest j]
+      by_cases hr : o + 1 ≤ j ∧ j < o + 1 + bs.length
+      · have h1 : o ≤ j ∧ j < o + (bs.length + 1) := by omega
+        have h2 : j - o = (j - (o + 1)) + 1 := by omega
+        simp [hr, h1, h2]
+      · have h1 : ¬ (o ≤ j ∧ j < o + (bs.length + 1)) := by omega
+        simp [hr, h1]
+
+theorem scratchBytes_of (s : List (Nat × Byte)) : ∀ (bs : List Byte) (o : Nat),
+    (∀ i, i < bs.length → s.lookup (o + i) = bs[i]?) → scratchBytes? s o bs.length = some bs
+  | [], _, _ => rfl
+  | b :: bs, o, h => by
+    have h0 := h 0 (by simp)
+    simp only [Nat.add_zero, List.getElem?_cons_zero] at h0
+    have ih := scratchBytes_of s bs (o + 1) (fun i hi => by
+      have := h (i + 1) (by simp; omega)
+      rw [show o + (i + 1) = o + 1 + i by omega] at this
+      simpa using this)
+    simp [scratchBytes?, h0, ih]
+
+theorem bytesToWord_wordToBytes32 {v : Nat} (hv : v < wordSize) :
+    bytesToWordBE (wordToBytesBE 32 v) = v :=
+  bytesToWord_wordToBytes hv
+
+theorem yulOp2_eq {op : YOp} {o : BinOp} (h : yulBinOf op = some o) {a b : Nat}
+    (ha : a < wordSize) (hb : b < wordSize) : yulOp2 op a b = o.eval a b % wordSize := by
+  cases op <;> simp only [yulBinOf, Option.some.injEq, reduceCtorEq] at h <;> subst h <;>
+    simp only [yulOp2, BinOp.eval, wordModulus_eq, Nat.mod_mod]
+  · split <;> simp [Nat.mod_eq_of_lt (Nat.lt_of_le_of_lt (Nat.div_le_self _ _) ha)]
+  · split <;> simp [Nat.mod_eq_of_lt (Nat.lt_of_le_of_lt (Nat.mod_le _ _) ha)]
+  · split <;> simp
+  · split <;> simp
+  · split <;> simp
+  · exact (Nat.mod_eq_of_lt (Nat.lt_of_le_of_lt Nat.and_le_left ha)).symm
+  · exact (Nat.mod_eq_of_lt (Nat.or_lt_two_pow ha hb)).symm
+  · exact (Nat.mod_eq_of_lt (Nat.xor_lt_two_pow ha hb)).symm
+  · split <;> simp
+  · split
+    · exact (Nat.mod_eq_of_lt (Nat.lt_of_le_of_lt (Nat.div_le_self _ _) hb)).symm
+    · simp
+  · split
+    · exact (Nat.mod_eq_of_lt (Nat.lt_of_lt_of_le (Nat.mod_lt _ (by decide)) (by decide))).symm
+    · simp
+
+theorem yulBinary_of {op : YOp} {o : BinOp} (h : yulBinOf op = some o) :
+    yulBinary op = true ∧ op ≠ .keccak256 := by
+  cases op <;> simp_all [yulBinOf, yulBinary]
+
+theorem yulCall_un {ctx : Context} {st : YulState} {op : YOp} {o : UnOp} (h : yulUnOf op = some o)
+    {a : Nat} (ha : a < wordSize) : yulCall ctx st op [a] = .ok (o.eval a % wordSize) := by
+  cases op <;> simp only [yulUnOf, Option.some.injEq, reduceCtorEq] at h <;> subst h
+  · simp only [yulCall, yulOp1, UnOp.eval]
+    split <;> simp
+  · simp only [yulCall, yulOp1, UnOp.eval, wordModulus_eq]
+    rw [Nat.mod_eq_of_lt (by have := wordSize_pos; omega)]
+
+theorem yulEval_call_of (ctx : Context) (refs : List Expr) (cs : List Word) (st : YulState)
+    (op : YOp) (args : List YExpr) (ws : List Word) (h : yulEvalArgs ctx refs cs st args = .ok ws) :
+    yulEval ctx refs cs st (.call op args) = yulCall ctx st op ws := by
+  simp only [yulEval, h]
+  rfl
+
+theorem yulEvalArgs_one (ctx : Context) (refs : List Expr) (cs : List Word) (st : YulState)
+    (a : YExpr) {w : Word} (h : yulEval ctx refs cs st a = .ok w) :
+    yulEvalArgs ctx refs cs st [a] = .ok [w] := by
+  simp only [yulEvalArgs, h]
+  rfl
+
+theorem yulEvalArgs_two (ctx : Context) (refs : List Expr) (cs : List Word) (st : YulState)
+    (a b : YExpr) {wa wb : Word} (ha : yulEval ctx refs cs st a = .ok wa)
+    (hb : yulEval ctx refs cs st b = .ok wb) :
+    yulEvalArgs ctx refs cs st [a, b] = .ok [wa, wb] := by
+  simp only [yulEvalArgs, ha, hb]
+  rfl
+
+theorem yulEval_lit (ctx : Context) (refs : List Expr) (cs : List Word) (st : YulState) (n : Nat) :
+    yulEval ctx refs cs st (.lit n) = .ok (n % wordSize) := by
+  simp only [yulEval, wordModulus_eq]
+
+theorem yulCall_mload {ctx : Context} {st : YulState} {o x : Nat} (ho : o + 32 ≤ 64)
+    (hx : x < wordSize) (hw : ∀ i, i < 32 → st.scratch.lookup (o + i) = (wordToBytesBE 32 x)[i]?) :
+    yulCall ctx st .mload [o] = .ok x := by
+  have hr : st.readScratch? o 32 = some (wordToBytesBE 32 x) := by
+    simp only [YulState.readScratch?, ho, ↓reduceIte]
+    have := scratchBytes_of st.scratch (wordToBytesBE 32 x) o (fun i hi => by
+      rw [length_wordToBytesBE] at hi; exact hw i hi)
+    rwa [length_wordToBytesBE] at this
+  simp only [yulCall, hr, bytesToWord_wordToBytes32 hx]
+
+section YulCases
+
+variable {ρ : Val} {E : EraseEnv} {ctx : Context} {refs : List Expr} {cs : List Word}
+  {st : YulState} {S : SymState} {M : YMem} {rec : YExpr → Option WExpr}
+
+theorem yulBin_erase
+    (hrec : ∀ a va, rec a = some va → yulEval ctx refs cs st a = .ok (va.eval ρ))
+    {op : YOp} {args : List YExpr} {v : WExpr} (h : yulBinErase rec op args = some v) :
+    yulEval ctx refs cs st (.call op args) = .ok (v.eval ρ) := by
+  match args, h with
+  | [a, b], h =>
+    simp only [yulBinErase, Option.bind_eq_bind, Option.bind_eq_some_iff, Option.some.injEq] at h
+    obtain ⟨o, ho, va, ha, vb, hb, rfl⟩ := h
+    obtain ⟨hbin, hkec⟩ := yulBinary_of ho
+    rw [yulEval_call_of _ _ _ _ _ _ _ (yulEvalArgs_two _ _ _ _ a b (hrec a va ha) (hrec b vb hb))]
+    simp only [yulCall, hkec, ↓reduceIte, hbin]
+    rw [yulOp2_eq ho (va.eval_lt ρ) (vb.eval_lt ρ)]
+    rfl
+  | [], h | [_], h | _ :: _ :: _ :: _, h => simp [yulBinErase] at h
+
+theorem yulUn_erase
+    (hrec : ∀ a va, rec a = some va → yulEval ctx refs cs st a = .ok (va.eval ρ))
+    {op : YOp} {args : List YExpr} {v : WExpr} (h : yulUnErase rec op args = some v) :
+    yulEval ctx refs cs st (.call op args) = .ok (v.eval ρ) := by
+  match args, h with
+  | [a], h =>
+    simp only [yulUnErase, Option.bind_eq_bind, Option.bind_eq_some_iff, Option.some.injEq] at h
+    obtain ⟨o, ho, va, ha, rfl⟩ := h
+    rw [yulEval_call_of _ _ _ _ _ _ _ (yulEvalArgs_one _ _ _ _ a (hrec a va ha)),
+      yulCall_un ho (va.eval_lt ρ)]
+    rfl
+  | [], h | _ :: _ :: _, h => simp [yulUnErase] at h
+
+theorem yulMload_erase (hy : YulRel ρ E ctx st S M) {args : List YExpr} {v : WExpr}
+    (h : yulMloadErase M args = some v) :
+    yulEval ctx refs cs st (.call .mload args) = .ok (v.eval ρ) := by
+  match args, h with
+  | [.lit o], h =>
+    simp only [yulMloadErase] at h
+    split at h
+    · rename_i ho
+      subst ho
+      rw [yulEval_call_of _ _ _ _ _ _ _ (yulEvalArgs_one _ _ _ _ _ (yulEval_lit ctx refs cs st 0))]
+      exact yulCall_mload (by decide) (v.eval_lt ρ) (fun i hi => by simpa using hy.m0 v h i hi)
+    · split at h
+      · rename_i ho
+        subst ho
+        rw [yulEval_call_of _ _ _ _ _ _ _ (yulEvalArgs_one _ _ _ _ _ (yulEval_lit ctx refs cs st 32))]
+        rw [Nat.mod_eq_of_lt (by decide : (32 : Nat) < wordSize)]
+        exact yulCall_mload (by decide) (v.eval_lt ρ) (hy.m1 v h)
+      · simp at h
+  | [], h | [.var _], h | [.ext _], h | [.call _ _], h | _ :: _ :: _, h =>
+    simp [yulMloadErase] at h
+
+theorem yulKeccak_erase (hy : YulRel ρ E ctx st S M) {args : List YExpr} {v : WExpr}
+    (h : yulKeccakErase M args = some v) :
+    yulEval ctx refs cs st (.call .keccak256 args) = .ok (v.eval ρ) := by
+  match args, h with
+  | [.lit o, .lit l], h =>
+    simp only [yulKeccakErase] at h
+    split at h
+    · rename_i hol
+      obtain ⟨rfl, rfl⟩ := hol
+      simp only [Option.bind_eq_bind, Option.bind_eq_some_iff, Option.some.injEq] at h
+      obtain ⟨a, ha, b, hb, rfl⟩ := h
+      have h0 := hy.m0 a ha
+      have h1 := hy.m1 b hb
+      have hr : st.readScratch? 0 64 =
+          some (wordToBytesBE 32 (a.eval ρ) ++ wordToBytesBE 32 (b.eval ρ)) := by
+        simp only [YulState.readScratch?, show 0 + 64 ≤ 64 by decide, ↓reduceIte]
+        have := scratchBytes_of st.scratch
+          (wordToBytesBE 32 (a.eval ρ) ++ wordToBytesBE 32 (b.eval ρ)) 0
+          (fun i hi => by
+            simp only [List.length_append, length_wordToBytesBE] at hi
+            by_cases hi32 : i < 32
+            · rw [List.getElem?_append_left (by rw [length_wordToBytesBE]; exact hi32)]
+              simpa using h0 i hi32
+            · rw [List.getElem?_append_right (by rw [length_wordToBytesBE]; omega),
+                length_wordToBytesBE]
+              have := h1 (i - 32) (by omega)
+              rw [show 32 + (i - 32) = i by omega] at this
+              simpa using this)
+        rwa [List.length_append, length_wordToBytesBE, length_wordToBytesBE] at this
+      have hkey : keccakWord (wordToBytesBE 32 (a.eval ρ) ++ wordToBytesBE 32 (b.eval ρ)) =
+          (WExpr.hash a b).eval ρ := by
+        simp only [WExpr.eval, hy.rel.hash]
+        rw [Nat.mod_eq_of_lt (solHash_lt _ _)]
+        rfl
+      rw [yulEval_call_of _ _ _ _ _ _ _ (yulEvalArgs_two _ _ _ _ _ _
+        (yulEval_lit ctx refs cs st 0) (yulEval_lit ctx refs cs st 64))]
+      rw [Nat.mod_eq_of_lt (by decide : (64 : Nat) < wordSize), Nat.zero_mod]
+      simp only [yulCall, ↓reduceIte, hr, hkey]
+    · simp at h
+  | [], h | [_], h | [.var _, _], h | [.ext _, _], h | [.call _ _, _], h
+  | [.lit _, .var _], h | [.lit _, .ext _], h | [.lit _, .call _ _], h | _ :: _ :: _ :: _, h =>
+    simp [yulKeccakErase] at h
+
+theorem yulCaller_erase (hy : YulRel ρ E ctx st S M) {args : List YExpr} {v : WExpr}
+    (h : yulCallerErase S args = some v) :
+    yulEval ctx refs cs st (.call .caller args) = .ok (v.eval ρ) := by
+  match args, h with
+  | [], h =>
+    simp only [yulCallerErase, Option.some.injEq] at h
+    subst h
+    rw [yulEval_call_of _ _ _ _ _ _ [] (by simp [yulEvalArgs])]
+    simp [yulCall, hy.rel.sender, norm_lt (S.caller.eval_lt ρ)]
+  | _ :: _, h => simp [yulCallerErase] at h
+
+theorem yulSload_erase (hy : YulRel ρ E ctx st S M)
+    (hrec : ∀ a va, rec a = some va → yulEval ctx refs cs st a = .ok (va.eval ρ))
+    {args : List YExpr} {v : WExpr} (h : yulSloadErase S rec args = some v) :
+    yulEval ctx refs cs st (.call .sload args) = .ok (v.eval ρ) := by
+  match args, h with
+  | [a], h =>
+    simp only [yulSloadErase, Option.map_eq_some_iff] at h
+    obtain ⟨va, ha, rfl⟩ := h
+    have hlt := va.eval_lt ρ
+    rw [yulEval_call_of _ _ _ _ _ _ _ (yulEvalArgs_one _ _ _ _ a (hrec a va ha))]
+    simp only [yulCall, hy.rel.store _ hlt, ← Writes.eval_read hy.rel.ok va S.writes]
+    rw [norm_lt (WExpr.eval_lt ρ _)]
+  | [], h | _ :: _ :: _, h => simp [yulSloadErase] at h
+
+end YulCases
+
+/-- The literal references' words, as `yulConsts` computes them for a block whose references are
+locals and literals. -/
+theorem yulConsts_ok (ρ : Val) (E : EraseEnv) (ctx : Context) (rt : Runtime) (S : SymState)
+    (hrel : StmtRel ρ E ctx rt S) : ∀ refs : List Expr, yulRefsOk E.fields refs = true →
+    ∃ cs, yulConsts ctx rt refs = .done (.ok cs) ∧ YulConsts E.fields refs cs
+  | [], _ => ⟨[], rfl, fun i n h => by simp at h, fun i x k h => by simp at h⟩
+  | e :: rest, hok => by
+    simp only [yulRefsOk, List.all_cons, Bool.and_eq_true] at hok
+    obtain ⟨cs, hcs, hlit⟩ := yulConsts_ok ρ E ctx rt S hrel rest hok.2
+    have he : (∃ y, e = .var y) ∨ (∃ n, e = .word n) ∨
+        (∃ x k, e = .storageSlot x ∧ yulSlotOf? E.fields x = some k) := by
+      have := hok.1
+      cases e <;> simp_all [Option.isSome_iff_exists]
+    rcases he with ⟨y, rfl⟩ | ⟨n, rfl⟩ | ⟨x, k, rfl, hk⟩
+    · refine ⟨0 :: cs, ?_, ?_, ?_⟩
+      · simp only [yulConsts, hcs]
+        rfl
+      · intro i m h
+        cases i with
+        | zero => simp at h
+        | succ i => simpa using hlit.lit i m (by simpa using h)
+      · intro i z m h hz
+        cases i with
+        | zero => simp at h
+        | succ i => simpa using hlit.slot i z m (by simpa using h) hz
+    · have hev := eval_eq ρ E.fields ctx rt S hrel.expr (e := .word n) (gs := []) (v := .lit n)
+        (by simp [eraseExpr])
+      refine ⟨(n % wordSize) :: cs, ?_, ?_, ?_⟩
+      · simp only [yulConsts, hev, exprResult, List.any_nil, Bool.false_eq_true, ↓reduceIte]
+        simp only [WExpr.eval, bind, EvmCompiler.Simulation.Interaction.bind, SolI.ofExcept,
+          Value.expectWord, norm_mod, Nat.mod_mod, hcs]
+        rfl
+      · intro i m h
+        cases i with
+        | zero =>
+          simp only [List.getElem?_cons_zero, Option.some.injEq, Expr.word.injEq] at h
+          subst h
+          rfl
+        | succ i => simpa using hlit.lit i m (by simpa using h)
+      · intro i z m h hz
+        cases i with
+        | zero => simp at h
+        | succ i => simpa using hlit.slot i z m (by simpa using h) hz
+    · have hev := eval_storageSlot (rt := rt) hrel.fields hk
+      have hkw : k < wordSize := by
+        simp only [yulSlotOf?] at hk
+        split at hk
+        · split at hk
+          · simp only [Option.some.injEq] at hk; subst hk; assumption
+          · simp at hk
+        · simp at hk
+      refine ⟨k :: cs, ?_, ?_, ?_⟩
+      · simp only [yulConsts, hev]
+        simp only [bind, EvmCompiler.Simulation.Interaction.bind, SolI.ofExcept,
+          Value.expectWord, norm_lt hkw, hcs]
+        rfl
+      · intro i m h
+        cases i with
+        | zero => simp at h
+        | succ i => simpa using hlit.lit i m (by simpa using h)
+      · intro i z m h hz
+        cases i with
+        | zero =>
+          simp only [List.getElem?_cons_zero, Option.some.injEq, Expr.storageSlot.injEq] at h
+          subst h
+          rw [hk] at hz
+          simp only [Option.some.injEq] at hz
+          subst hz
+          rfl
+        | succ i => simpa using hlit.slot i z m (by simpa using h) hz
+
+theorem yulEval_erase (ρ : Val) (E : EraseEnv) (ctx : Context) (refs : List Expr) (cs : List Word)
+    (st : YulState) (S : SymState) (M : YMem) (hy : YulRel ρ E ctx st S M)
+    (hcs : YulConsts E.fields refs cs) :
+    ∀ k e v, eraseYulExpr E.fields refs S M k e = some v →
+      yulEval ctx refs cs st e = .ok (v.eval ρ) := by
+  intro k
+  induction k with
+  | zero => intro e v h; simp [eraseYulExpr] at h
+  | succ k ih =>
+    intro e v h
+    have hrel := hy.rel
+    cases e with
+    | lit n =>
+      simp only [eraseYulExpr, Option.some.injEq] at h
+      subst h
+      rw [yulEval_lit]
+      rfl
+    | var x =>
+      simp only [eraseYulExpr] at h
+      have hl := lookup_word hrel.frames h
+      simp [yulEval, hl, norm_lt (v.eval_lt ρ)]
+    | ext i =>
+      simp only [eraseYulExpr, yulRefWord] at h
+      split at h
+      · rename_i y hi
+        have hv := norm_lt (v.eval_lt ρ)
+        cases ht : S.tags.get y <;> simp only [ht] at h <;> try (simp at h; done)
+        all_goals
+          have hl : st.runtime.lookupLocal? y = some ((S.tags.get y).val (v.eval ρ)) := by
+            simp [Runtime.lookupLocal?, hrel.frames, envT_lookup, h]
+          rw [ht] at hl
+          simp [yulEval, yulExt, hi, hl, yulWordOf, yulWordOfForced, Tag.val, Value.expectWord, hv,
+            wordModulus_eq, Nat.mod_eq_of_lt (v.eval_lt ρ)]
+      · rename_i n hi
+        simp only [Option.some.injEq] at h
+        subst h
+        simp [yulEval, yulExt, hi, hcs.lit i n hi, WExpr.eval]
+      · rename_i x hi
+        simp only [Option.map_eq_some_iff] at h
+        obtain ⟨k, hk, rfl⟩ := h
+        have hkw : k < wordSize := by
+          simp only [yulSlotOf?] at hk
+          split at hk
+          · split at hk
+            · simp only [Option.some.injEq] at hk; subst hk; assumption
+            · simp at hk
+          · simp at hk
+        simp [yulEval, yulExt, hi, hcs.slot i x k hi hk, WExpr.eval, Nat.mod_eq_of_lt hkw]
+      · simp at h
+    | call op args =>
+      simp only [eraseYulExpr] at h
+      cases op
+      case mload => exact yulMload_erase hy h
+      case keccak256 => exact yulKeccak_erase hy h
+      case caller => exact yulCaller_erase hy h
+      case sload => exact yulSload_erase hy ih h
+      case iszero => exact yulUn_erase (op := .iszero) ih h
+      case not => exact yulUn_erase (op := .not) ih h
+      case sstore => simp [eraseYulCall] at h
+      case mstore => simp [eraseYulCall] at h
+      case calldataload => simp [eraseYulCall] at h
+      all_goals exact yulBin_erase ih h
+
+/-- A Yul expression of the fragment's word, as a failure of SolidCore's. -/
+theorem yulWord_erase (ρ : Val) (E : EraseEnv) (ctx : Context) (refs : List Expr) (cs : List Word)
+    (st : YulState) (S : SymState) (M : YMem) (hy : YulRel ρ E ctx st S M)
+    (hcs : YulConsts E.fields refs cs) {k : Nat} {e : YExpr} {v : WExpr}
+    (h : eraseYulExpr E.fields refs S M k e = some v) :
+    yulWord ctx refs cs st e = .ok (v.eval ρ) := by
+  simp [yulWord, yulEval_erase ρ E ctx refs cs st S M hy hcs k e v h]
+
+theorem YulRel.locals {ρ : Val} {E : EraseEnv} {ctx : Context} {st : YulState} {S : SymState}
+    {M : YMem} (hy : YulRel ρ E ctx st S M) (L : Scopes) :
+    YulRel ρ E ctx { st with runtime := { st.runtime with locals := L.map (frameOfT ρ S.tags) } }
+      { S with scopes := L } M :=
+  { rel := { hy.rel with frames := rfl }
+    m0 := hy.m0
+    m1 := hy.m1 }
+
+theorem yulEffect_mstore {ctx : Context} {refs : List Expr} {cs : List Word} {st : YulState}
+    {a v : YExpr} {o w : Nat} (ho : o + 32 ≤ 64)
+    (hargs : yulEvalArgs ctx refs cs st [a, v] = .ok [o, w]) :
+    yulEffect ctx refs cs st (.call .mstore [a, v]) =
+      .ok { st with scratch := scratchWrite o (wordToBytesBE 32 w) st.scratch } := by
+  simp only [yulEffect, hargs, YulState.writeScratch?, ho, ↓reduceIte]
+
+theorem yulEffect_sstore {ctx : Context} {refs : List Expr} {cs : List Word} {st : YulState}
+    {a v : YExpr} {k w : Nat} (hargs : yulEvalArgs ctx refs cs st [a, v] = .ok [k, w]) :
+    yulEffect ctx refs cs st (.call .sstore [a, v]) =
+      .ok { st with runtime := { st.runtime with state := st.runtime.state.storeSlot k w } } := by
+  simp only [yulEffect, hargs]
+
+theorem YulRel.mstore0 {ρ : Val} {E : EraseEnv} {ctx : Context} {st : YulState} {S : SymState}
+    {M : YMem} (hy : YulRel ρ E ctx st S M) (vv : WExpr) :
+    YulRel ρ E ctx { st with scratch := scratchWrite 0 (wordToBytesBE 32 (vv.eval ρ)) st.scratch }
+      S { M with m0 := some vv } := by
+  refine ⟨hy.rel, ?_, ?_⟩
+  · intro w hw i hi
+    simp only [Option.some.injEq] at hw
+    subst hw
+    rw [lookup_scratchWrite, length_wordToBytesBE, if_pos ⟨Nat.zero_le _, by omega⟩, Nat.sub_zero]
+  · intro w hw i hi
+    rw [lookup_scratchWrite, length_wordToBytesBE, if_neg (by omega)]
+    exact hy.m1 w hw i hi
+
+theorem YulRel.mstore32 {ρ : Val} {E : EraseEnv} {ctx : Context} {st : YulState} {S : SymState}
+    {M : YMem} (hy : YulRel ρ E ctx st S M) (vv : WExpr) :
+    YulRel ρ E ctx { st with scratch := scratchWrite 32 (wordToBytesBE 32 (vv.eval ρ)) st.scratch }
+      S { M with m1 := some vv } := by
+  refine ⟨hy.rel, ?_, ?_⟩
+  · intro w hw i hi
+    rw [lookup_scratchWrite, length_wordToBytesBE, if_neg (by omega)]
+    exact hy.m0 w hw i hi
+  · intro w hw i hi
+    simp only [Option.some.injEq] at hw
+    subst hw
+    rw [lookup_scratchWrite, length_wordToBytesBE, if_pos ⟨by omega, by omega⟩,
+      show 32 + i - 32 = i by omega]
+
+/-- `sstore` and `mstore` statements: SolidCore's state after them holds the erasure's. -/
+theorem yulEffect_erase {ρ : Val} {E : EraseEnv} {ctx : Context} {refs : List Expr}
+    {cs : List Word} {st : YulState} {S : SymState} {M : YMem} (hy : YulRel ρ E ctx st S M)
+    {rec : YExpr → Option WExpr}
+    (hrec : ∀ a va, rec a = some va → yulEval ctx refs cs st a = .ok (va.eval ρ))
+    {e : YExpr} {S' : SymState} {M' : YMem} (h : eraseYulEffect S M rec e = some (S', M')) :
+    ∃ st', yulEffect ctx refs cs st e = .ok st' ∧ YulRel ρ E ctx st' S' M' := by
+  cases e with
+  | lit _ | var _ | ext _ => simp [eraseYulEffect] at h
+  | call op args =>
+    cases op
+    case sstore =>
+      match args, h with
+      | [k, v], h =>
+        simp only [eraseYulEffect, Option.bind_eq_bind, Option.bind_eq_some_iff,
+          Option.some.injEq, Prod.mk.injEq] at h
+        obtain ⟨vk, hk, vv, hv, rfl, rfl⟩ := h
+        exact ⟨_, yulEffect_sstore (yulEvalArgs_two _ _ _ _ k v (hrec k vk hk) (hrec v vv hv)),
+          { rel := hy.rel.write vk vv, m0 := hy.m0, m1 := hy.m1 }⟩
+      | [], h | [_], h | _ :: _ :: _ :: _, h => simp [eraseYulEffect] at h
+    case mstore =>
+      match args, h with
+      | [.lit o, v], h =>
+        simp only [eraseYulEffect, Option.bind_eq_bind, Option.bind_eq_some_iff] at h
+        obtain ⟨vv, hv, h⟩ := h
+        have ev := hrec v vv hv
+        split at h
+        · rename_i ho
+          subst ho
+          simp only [Option.some.injEq, Prod.mk.injEq] at h
+          obtain ⟨rfl, rfl⟩ := h
+          have e0 : yulEval ctx refs cs st (.lit 0) = .ok 0 := by rw [yulEval_lit, Nat.zero_mod]
+          exact ⟨_, yulEffect_mstore (by decide) (yulEvalArgs_two _ _ _ _ _ v e0 ev),
+            hy.mstore0 vv⟩
+        · split at h
+          · rename_i _ ho
+            subst ho
+            simp only [Option.some.injEq, Prod.mk.injEq] at h
+            obtain ⟨rfl, rfl⟩ := h
+            have e32 := yulEval_lit ctx refs cs st 32
+            rw [Nat.mod_eq_of_lt (by decide : (32 : Nat) < wordSize)] at e32
+            exact ⟨_, yulEffect_mstore (by decide) (yulEvalArgs_two _ _ _ _ _ v e32 ev),
+              hy.mstore32 vv⟩
+          · simp at h
+      | [], h | [_], h | [.var _, _], h | [.ext _, _], h | [.call _ _, _], h
+      | _ :: _ :: _ :: _, h => simp [eraseYulEffect] at h
+    all_goals simp [eraseYulEffect] at h
+
+theorem yulExec_erase (ρ : Val) (E : EraseEnv) (ctx : Context) (refs : List Expr) (cs : List Word)
+    (hcs : YulConsts E.fields refs cs) :
+    ∀ n, (∀ s S M S' M', eraseYulStmt E.fields refs n s (S, M) = some (S', M') →
+        ∀ st, YulRel ρ E ctx st S M →
+          ∃ st', yulExec n ctx refs cs st s = .ok (.normal, st') ∧ YulRel ρ E ctx st' S' M') ∧
+      (∀ ss S M S' M', eraseYulList E.fields refs n ss (S, M) = some (S', M') →
+        ∀ st, YulRel ρ E ctx st S M →
+          ∃ st', yulExecList n ctx refs cs st ss = .ok (.normal, st') ∧
+            YulRel ρ E ctx st' S' M') := by
+  intro n
+  induction n with
+  | zero =>
+    refine ⟨fun s S M S' M' h => by simp [eraseYulStmt] at h, ?_⟩
+    intro ss S M S' M' h st hy
+    cases ss with
+    | nil =>
+      simp only [eraseYulList, Option.some.injEq, Prod.mk.injEq] at h
+      obtain ⟨rfl, rfl⟩ := h
+      exact ⟨st, by simp [yulExecList], hy⟩
+    | cons s rest => simp [eraseYulList] at h
+  | succ n ih =>
+    obtain ⟨ihs, ihl⟩ := ih
+    refine ⟨?_, ?_⟩
+    · intro s S M S' M' h st hy
+      have hrel := hy.rel
+      cases s with
+      | letVar x init =>
+        cases init with
+        | none =>
+          simp only [eraseYulStmt, Option.bind_eq_bind, Option.bind_eq_some_iff,
+            Option.some.injEq, Prod.mk.injEq] at h
+          obtain ⟨S1, hS1, rfl, rfl⟩ := h
+          simp only [yulDeclare] at hS1
+          split at hS1
+          case isFalse => simp at hS1
+          rename_i hx
+          simp only [Option.some.injEq] at hS1
+          subst hS1
+          let k := SolidCore.Solidity.Yul.varKey x
+          refine ⟨{ st with runtime := st.runtime.declareLocal k (Value.word 0) },
+            by simp only [yulExec]; rfl, ?_⟩
+          have hd := envT_declare ρ S.tags S.scopes (SolidCore.Solidity.Yul.varKey x) (.lit 0) hx
+          simp only [WExpr.eval, Nat.zero_mod] at hd
+          have := hy.locals (S.scopes.declare (SolidCore.Solidity.Yul.varKey x) (.lit 0))
+          rwa [← hd, ← hrel.frames] at this
+        | some e =>
+          simp only [eraseYulStmt, Option.bind_eq_bind, Option.bind_eq_some_iff,
+            Option.some.injEq, Prod.mk.injEq] at h
+          obtain ⟨v, hv, S1, hS1, rfl, rfl⟩ := h
+          simp only [yulDeclare] at hS1
+          split at hS1
+          case isFalse => simp at hS1
+          rename_i hx
+          simp only [Option.some.injEq] at hS1
+          subst hS1
+          have hw := yulWord_erase ρ E ctx refs cs st S M hy hcs hv
+          let k := SolidCore.Solidity.Yul.varKey x
+          refine ⟨{ st with runtime := st.runtime.declareLocal k (Value.word (v.eval ρ)) },
+            by simp only [yulExec, hw]; rfl, ?_⟩
+          have hd := envT_declare ρ S.tags S.scopes (SolidCore.Solidity.Yul.varKey x) v hx
+          have := hy.locals (S.scopes.declare (SolidCore.Solidity.Yul.varKey x) v)
+          rwa [← hd, ← hrel.frames] at this
+      | assign t e =>
+        simp only [eraseYulStmt, Option.bind_eq_bind, Option.bind_eq_some_iff, Option.some.injEq,
+          Prod.mk.injEq] at h
+        obtain ⟨v, hv, y, hy', L, hL, rfl, rfl⟩ := h
+        obtain ⟨hx, hset⟩ := SymState.setW_spec hL
+        have hw := yulWord_erase ρ E ctx refs cs st S M hy hcs hv
+        have ha := assignLocal_word hrel.frames hx hset
+        have hassign : yulAssign refs st t (v.eval ρ) =
+            .ok { st with runtime := { st.runtime with locals := L.map (frameOfT ρ S.tags) } } := by
+          cases t with
+          | var x =>
+            simp only [yulTargetName, Option.some.injEq] at hy'
+            subst hy'
+            simp [yulAssign, ha]
+          | ext i =>
+            simp only [yulTargetName] at hy'
+            split at hy'
+            · rename_i z hz
+              simp only [Option.some.injEq] at hy'
+              subst hy'
+              obtain ⟨old, hold⟩ := Scopes.get?_of_set hset
+              have hlk := lookup_word hrel.frames (show S.word? z = some old by
+                simp [SymState.word?, hx, hold])
+              simp [yulAssign, hz, hlk, yulValueLike, ha]
+            · simp at hy'
+        refine ⟨_, by simp only [yulExec, hw, bind, Except.bind, hassign], hy.locals L⟩
+      | expr e =>
+        simp only [eraseYulStmt] at h
+        obtain ⟨st', he, hy'⟩ :=
+          yulEffect_erase hy (fun a va ha => yulEval_erase ρ E ctx refs cs st S M hy hcs n a va ha) h
+        exact ⟨st', by simp only [yulExec, he]; rfl, hy'⟩
+      | block body =>
+        simp only [eraseYulStmt] at h
+        obtain ⟨st', hr, hl⟩ := ihl body S M S' M' h st hy
+        exact ⟨st', by simp only [yulExec]; exact hr, hl⟩
+      | ifStmt _ _ | switch _ _ _ | forLoop _ _ _ _ | brk | cont => simp [eraseYulStmt] at h
+    · intro ss S M S' M' h st hy
+      cases ss with
+      | nil =>
+        simp only [eraseYulList, Option.some.injEq, Prod.mk.injEq] at h
+        obtain ⟨rfl, rfl⟩ := h
+        exact ⟨st, by simp [yulExecList], hy⟩
+      | cons s rest =>
+        simp only [eraseYulList, Option.bind_eq_bind, Option.bind_eq_some_iff] at h
+        obtain ⟨⟨S1, M1⟩, h1, h2⟩ := h
+        obtain ⟨st1, hr1, hy1⟩ := ihs s S M S1 M1 h1 st hy
+        obtain ⟨st2, hr2, hy2⟩ := ihl rest S1 M1 S' M' h2 st1 hy1
+        refine ⟨st2, ?_, hy2⟩
+        simp only [yulExecList, hr1]
+        exact hr2
+
+/-- SolidCore runs an inline assembly block of the fragment to the state its erasure computes. -/
+theorem eval_yul (ρ : Val) (E : EraseEnv) (ctx : Context) (n : Nat) (refs : List Expr)
+    (body : List YStmt) (S S' : SymState) (h : eraseYul E.fields n refs body S = some S')
+    (rt : Runtime)
+    (hrel : StmtRel ρ E ctx rt S) :
+    ∃ r, Stmt.eval (n + 1) E.tbl ctx rt (.yul refs body) = .done (.ok r) ∧
+      LeafRel ρ E ctx r (.normal S') := by
+  simp only [eraseYul] at h
+  split at h
+  case isFalse => simp at h
+  rename_i hok
+  simp only [Option.bind_eq_bind, Option.bind_eq_some_iff, Option.some.injEq] at h
+  obtain ⟨⟨S1, M1⟩, h1, rfl⟩ := h
+  obtain ⟨cs, hcs, hlit⟩ := yulConsts_ok ρ E ctx rt S hrel refs hok
+  have hy0 : YulRel ρ E ctx { runtime := rt.pushScope } S.push {} :=
+    { rel := hrel.pushScope, m0 := fun w hw => by simp at hw, m1 := fun w hw => by simp at hw }
+  obtain ⟨st, hr, hy⟩ := (yulExec_erase ρ E ctx refs cs hlit n).2 body S.push {} S1 M1 h1 _ hy0
+  refine ⟨.normal st.runtime.popScope, ?_, hy.rel.popScope⟩
+  rw [Stmt.eval]
+  simp only [hcs, caught_done_ok, bind_done_ok, hr]
+  rfl
+
+/-! ## Inline assembly: the erasure is monotone in its fuel -/
+
+section YulMono
+
+variable {fields : List StorageField} {refs : List Expr} {S : SymState} {M : YMem}
+  {rec rec' : YExpr → Option WExpr}
+
+theorem yulBinErase_mono (h : ∀ a v, rec a = some v → rec' a = some v) {op : YOp}
+    {args : List YExpr} {v : WExpr} (hv : yulBinErase rec op args = some v) :
+    yulBinErase rec' op args = some v := by
+  match args, hv with
+  | [a, b], hv =>
+    simp only [yulBinErase, Option.bind_eq_bind, Option.bind_eq_some_iff] at hv ⊢
+    obtain ⟨o, ho, va, ha, vb, hb, hv⟩ := hv
+    exact ⟨o, ho, va, h a va ha, vb, h b vb hb, hv⟩
+  | [], hv | [_], hv | _ :: _ :: _ :: _, hv => simp [yulBinErase] at hv
+
+theorem yulUnErase_mono (h : ∀ a v, rec a = some v → rec' a = some v) {op : YOp}
+    {args : List YExpr} {v : WExpr} (hv : yulUnErase rec op args = some v) :
+    yulUnErase rec' op args = some v := by
+  match args, hv with
+  | [a], hv =>
+    simp only [yulUnErase, Option.bind_eq_bind, Option.bind_eq_some_iff] at hv ⊢
+    obtain ⟨o, ho, va, ha, hv⟩ := hv
+    exact ⟨o, ho, va, h a va ha, hv⟩
+  | [], hv | _ :: _ :: _, hv => simp [yulUnErase] at hv
+
+theorem yulSloadErase_mono (h : ∀ a v, rec a = some v → rec' a = some v)
+    {args : List YExpr} {v : WExpr} (hv : yulSloadErase S rec args = some v) :
+    yulSloadErase S rec' args = some v := by
+  match args, hv with
+  | [a], hv =>
+    simp only [yulSloadErase, Option.map_eq_some_iff] at hv ⊢
+    obtain ⟨va, ha, hv⟩ := hv
+    exact ⟨va, h a va ha, hv⟩
+  | [], hv | _ :: _ :: _, hv => simp [yulSloadErase] at hv
+
+theorem eraseYulCall_mono (h : ∀ a v, rec a = some v → rec' a = some v) (op : YOp)
+    (args : List YExpr) (v : WExpr) (hv : eraseYulCall S M rec op args = some v) :
+    eraseYulCall S M rec' op args = some v := by
+  cases op
+  case mload => exact hv
+  case keccak256 => exact hv
+  case caller => exact hv
+  case sload => exact yulSloadErase_mono h hv
+  case iszero => exact yulUnErase_mono (op := .iszero) h hv
+  case not => exact yulUnErase_mono (op := .not) h hv
+  case sstore => simp [eraseYulCall] at hv
+  case mstore => simp [eraseYulCall] at hv
+  case calldataload => simp [eraseYulCall] at hv
+  all_goals exact yulBinErase_mono h hv
+
+theorem eraseYulExpr_mono : ∀ (k k' : Nat), k ≤ k' → ∀ (e : YExpr) (v : WExpr),
+    eraseYulExpr fields refs S M k e = some v → eraseYulExpr fields refs S M k' e = some v
+  | 0, _, _, _, _, h => by simp [eraseYulExpr] at h
+  | _ + 1, 0, hk, _, _, _ => absurd hk (by omega)
+  | k + 1, k' + 1, hk, e, v, h => by
+    cases e with
+    | lit _ | var _ | ext _ => exact h
+    | call op args =>
+      simp only [eraseYulExpr] at h ⊢
+      exact eraseYulCall_mono (fun a w ha => eraseYulExpr_mono k k' (by omega) a w ha) op args v h
+
+theorem eraseYulEffect_mono (h : ∀ a v, rec a = some v → rec' a = some v) {e : YExpr}
+    {r : SymState × YMem} (hv : eraseYulEffect S M rec e = some r) :
+    eraseYulEffect S M rec' e = some r := by
+  cases e with
+  | lit _ | var _ | ext _ => simp [eraseYulEffect] at hv
+  | call op args =>
+    cases op
+    case sstore =>
+      match args, hv with
+      | [k, w], hv =>
+        simp only [eraseYulEffect, Option.bind_eq_bind, Option.bind_eq_some_iff] at hv ⊢
+        obtain ⟨vk, hk, vv, hw, hv⟩ := hv
+        exact ⟨vk, h _ _ hk, vv, h _ _ hw, hv⟩
+      | [], hv | [_], hv | _ :: _ :: _ :: _, hv => simp [eraseYulEffect] at hv
+    case mstore =>
+      match args, hv with
+      | [.lit o, w], hv =>
+        simp only [eraseYulEffect, Option.bind_eq_bind, Option.bind_eq_some_iff] at hv ⊢
+        obtain ⟨vv, hw, hv⟩ := hv
+        exact ⟨vv, h _ _ hw, hv⟩
+      | [], hv | [_], hv | [.var _, _], hv | [.ext _, _], hv | [.call _ _, _], hv
+      | _ :: _ :: _ :: _, hv => simp [eraseYulEffect] at hv
+    all_goals simp [eraseYulEffect] at hv
+
+theorem eraseYulList_mono : ∀ (n m : Nat), n ≤ m →
+    (∀ s SM r, eraseYulStmt fields refs n s SM = some r → eraseYulStmt fields refs m s SM = some r) ∧
+    (∀ ss SM r, eraseYulList fields refs n ss SM = some r → eraseYulList fields refs m ss SM = some r)
+  | 0, m, _ => by
+    refine ⟨fun s SM r h => by simp [eraseYulStmt] at h, fun ss SM r h => ?_⟩
+    cases ss with
+    | nil => cases m <;> simpa [eraseYulList] using h
+    | cons _ _ => simp [eraseYulList] at h
+  | _ + 1, 0, hnm => absurd hnm (by omega)
+  | n + 1, m + 1, hnm => by
+    obtain ⟨ihs, ihl⟩ := eraseYulList_mono n m (by omega)
+    have hex : ∀ S M e v, eraseYulExpr fields refs S M n e = some v →
+        eraseYulExpr fields refs S M m e = some v :=
+      fun S M e v h => eraseYulExpr_mono n m (by omega) e v h
+    refine ⟨fun s SM r h => ?_, fun ss SM r h => ?_⟩
+    · obtain ⟨S, M⟩ := SM
+      cases s with
+      | letVar x init =>
+        cases init with
+        | none => exact h
+        | some e =>
+          simp only [eraseYulStmt, Option.bind_eq_bind, Option.bind_eq_some_iff] at h ⊢
+          obtain ⟨v, hv, h⟩ := h
+          exact ⟨v, hex S M e v hv, h⟩
+      | assign t e =>
+        simp only [eraseYulStmt, Option.bind_eq_bind, Option.bind_eq_some_iff] at h ⊢
+        obtain ⟨v, hv, h⟩ := h
+        exact ⟨v, hex S M e v hv, h⟩
+      | expr e =>
+        simp only [eraseYulStmt] at h ⊢
+        exact eraseYulEffect_mono (fun a v ha => hex S M a v ha) h
+      | block body =>
+        simp only [eraseYulStmt] at h ⊢
+        exact ihl body (S, M) r h
+      | ifStmt _ _ | switch _ _ _ | forLoop _ _ _ _ | brk | cont => simp [eraseYulStmt] at h
+    · cases ss with
+      | nil => simpa [eraseYulList] using h
+      | cons s rest =>
+        simp only [eraseYulList, Option.bind_eq_bind, Option.bind_eq_some_iff] at h ⊢
+        obtain ⟨SM', h1, h2⟩ := h
+        exact ⟨SM', ihs s SM SM' h1, ihl rest SM' r h2⟩
+
+/-- **An inline assembly block's erasure that finishes at fuel `n` is the same at every `m ≥ n`.** -/
+theorem eraseYul_mono {n m : Nat} (hnm : n ≤ m) {body : List YStmt} {S' : SymState}
+    (h : eraseYul fields n refs body S = some S') : eraseYul fields m refs body S = some S' := by
+  unfold eraseYul at h ⊢
+  split at h
+  · rename_i hok
+    rw [if_pos hok]
+    simp only [Option.bind_eq_bind, Option.bind_eq_some_iff] at h ⊢
+    obtain ⟨SM, h1, h2⟩ := h
+    exact ⟨SM, (eraseYulList_mono n m hnm).2 body _ SM h1, h2⟩
+  · simp at h
+
+end YulMono
+
+/-- An internal call of word and `bool` parameters (`eraseCallB`), as the call of word
+parameters runs. -/
+theorem eval_callB (ρ : Val) (E : EraseEnv) (ctx : Context) (rt : Runtime) (S : SymState)
+    (hrel : StmtRel ρ E ctx rt S) (n : Nat)
+    (ih : ∀ s S b, eraseStmt E n s S = some b → ∀ rt, StmtRel ρ E ctx rt S →
+      ∃ r, Stmt.eval n E.tbl ctx rt s = .done (.ok r) ∧ LeafRel ρ E ctx r (b.eval ρ))
+    {targets : List String} {callee : String} {args : List Expr} {fn : InternalFunction} {b : Br}
+    (hfn : E.tbl.lookup? callee = some fn)
+    (h : eraseCallB E (eraseStmt E n) S fn targets args = some b) :
+    ∃ r, Stmt.eval (n + 1) E.tbl ctx rt (.internalCall targets callee args) = .done (.ok r) ∧
+      LeafRel ρ E ctx r (b.eval ρ) := by
+  unfold eraseCallB at h
+  split at h
+  case isFalse => simp at h
+  rename_i hr
+  simp only [Option.bind_eq_bind, Option.bind_eq_some_iff] at h
+  obtain ⟨⟨gs, vs⟩, hargs, h⟩ := h
+  split at h
+  case isFalse => simp at h
+  rename_i hwb
+  simp only [Option.bind_eq_bind, Option.bind_eq_some_iff, Option.some.injEq] at h
+  obtain ⟨b0, hb0, b1, hb1, rfl⟩ := h
+  have hev := eval_refArgs ρ E.fields ctx rt S hrel.expr hargs
+  rw [Stmt.eval]
+  simp only [hev]
+  rw [guards_eval]
+  guard_cases hg : gs.any (fun g => g.eval ρ != 0)
+  simp only [caught_done_ok, bind_done_ok, hfn, internalCallEnter?,
+    initialFrame_wbR ρ hrel.facts fn vs hwb hr]
+  have hctx : ({ ctx with checked := true } : Context) = ctx := by
+    rw [show true = ctx.checked from hrel.checked.symm]
+  have hrel0 : StmtRel ρ E ctx { rt with locals := [frameOf ρ (callFrame fn vs)] }
+      { scopes := [callFrame fn vs], writes := S.writes, logs := S.logs, caller := S.caller, mem := S.mem, next := S.next } :=
+    { hrel with frames := rfl }
+  obtain ⟨r0, hr0, hl0⟩ := ih fn.body _ b0 hb0 _ hrel0
+  rw [hctx, hr0, bind_done_ok]
+  obtain ⟨c, hc, hce⟩ := Br.bindLeaf_eval ρ hb1
+  rw [hce]
+  exact finish_callB hrel r0 _ c hl0 hc
+
+theorem coerce_errArgs {K : Facts} (ρ : Val) : ∀ (tys : List Ty) (ws : List WExpr),
+    errArgsOk K tys ws = true →
+    Ty.coerceTupleValues? tys (ws.map fun e => Value.word (e.eval ρ)) =
+      some (ws.map fun e => Value.word (e.eval ρ))
+  | [], [], _ => rfl
+  | t :: ts, w :: ws, h => by
+    simp only [errArgsOk, Bool.and_eq_true] at h
+    have ih := coerce_errArgs ρ ts ws h.2
+    have ht : t = .uint256 ∨ t = .address := by
+      unfold errArgOk at h
+      split at h <;> simp_all
+    rcases ht with rfl | rfl <;>
+      simp [Ty.coerceTupleValues?, Ty.coerceValue?, ih, bind, Option.bind]
+  | [], _ :: _, h | _ :: _, [], h => by simp [errArgsOk] at h
+
+/-- `revert name(es)` of a custom error the erasure raises: SolidCore reverts with the error's
+data on the arguments' words, which the raised leaf describes when the context's errors are the
+erasure's. -/
+theorem eval_revert (ρ : Val) (E : EraseEnv) (ctx : Context) (rt : Runtime) (S : SymState) (n : Nat)
+    (hrel : StmtRel ρ E ctx rt S) {name : String} {es : List Expr} {b : Br}
+    (h : eraseRevert E S name es = some b) :
+    ∃ r, Stmt.eval (n + 1) E.tbl ctx rt (.revert name es) = .done (.ok r) ∧
+      LeafRel ρ E ctx r (b.eval ρ) := by
+  simp only [eraseRevert, Option.bind_eq_bind, Option.bind_eq_some_iff] at h
+  obtain ⟨d, hd, ⟨gs, ws⟩, hes, h⟩ := h
+  split at h
+  case isFalse => simp at h
+  rename_i hok
+  simp only [Option.some.injEq] at h
+  subst h
+  simp only [Bool.and_eq_true, decide_eq_true_eq] at hok
+  have hlist := eval_exprList ρ E.fields ctx rt S hrel.expr hes
+  have hcv := coerce_errArgs ρ d.fields ws hok.1
+  have hdd : ∀ d', ctx.errorDecls = E.errors → ctx.errorDecl? name = some d' → d' = d := by
+    intro d' hctx hce
+    simp only [Context.errorDecl?, hctx, hd, Option.some.injEq] at hce
+    exact hce.symm
+  rw [Stmt.eval]
+  simp only [hlist]
+  rw [guards_eval]
+  guard_cases hg : gs.any (fun g => g.eval ρ != 0)
+  simp only [caught_done_ok, bind_done_ok, materialize_words]
+  cases hce : ctx.errorDecl? name with
+  | none =>
+    dsimp only
+    refine ⟨_, rfl, fun hctx => ?_⟩
+    simp only [Context.errorDecl?, hctx, hd, reduceCtorEq] at hce
+  | some d' =>
+    dsimp only
+    cases hc : Ty.coerceTupleValues? d'.fields (ws.map fun e => Value.word (e.eval ρ)) with
+    | none =>
+      refine ⟨_, rfl, fun hctx => ?_⟩
+      obtain rfl := hdd d' hctx hce
+      rw [hcv] at hc
+      cases hc
+    | some vs =>
+      refine ⟨_, rfl, fun hctx => ?_⟩
+      obtain rfl := hdd d' hctx hce
+      rw [hcv, Option.some.injEq] at hc
+      subst hc
+      exact ⟨hrel.facts, name, d', ws, hd, hok.1, hok.2, rfl, rfl⟩
+
+/-- An `unchecked` compound assignment `target op= rhs` with a `uint256` cleanup, whose target
+resolves to `lv` and holds the word `cur`: the wrapped word written. -/
+theorem eval_compoundU (ρ : Val) (E : EraseEnv) (ctx : Context) (rt : Runtime) (S : SymState)
+    (hrel : StmtRel ρ E ctx rt S) (n : Nat) {op : BinaryOp} {target rhs : Expr}
+    {v cur : WExpr} {o : BinOp} {lv : ResolvedLValue} {wr : WExpr → Runtime}
+    (hv : wrapRead S rhs = some v)
+    (hres : ∀ F, target.orderFuel < F →
+      Expr.resolveLValueFuel F { ctx with checked := false } rt target = .done (.ok (lv, rt)))
+    (ho : uwrapOf op = some o)
+    (hrd : lv.read { ctx with checked := false } rt = .ok (.word (cur.eval ρ)))
+    (hwr : ∀ w : WExpr, lv.write { ctx with checked := false } rt (.word (w.eval ρ)) = .ok (wr w)) :
+    Stmt.eval (n + 1) E.tbl { ctx with checked := false } rt
+        (.exprStmt (.assignment (some op) (some (.uint 256)) target rhs)) =
+      .done (.ok (.normal (wr (.bin o cur v)))) := by
+  have hloc : ∀ x e, S.word? x = some e → rt.lookupLocal? x = some (.word (e.eval ρ)) :=
+    fun x e he => hrel.expr.locals x e he
+  rw [Stmt.eval]
+  simp only [Expr.eval, Expr.orderFuel]
+  rw [Expr.evalFuel, eval_wrapRead ρ _ rt S rfl hloc rhs v _ hv (by omega)]
+  simp only [bind_done_ok]
+  rw [hres _ (by omega)]
+  simp only [bind_done_ok, pure, EvmCompiler.Simulation.Interaction.pure, liftM, monadLift,
+    MonadLift.monadLift, SolI.ofExcept, hrd]
+  have hc := cur.eval_lt ρ
+  have hvl := v.eval_lt ρ
+  cases op <;> simp only [uwrapOf, reduceCtorEq, Option.some.injEq] at ho <;> subst ho
+  · have hw := hwr (.bin .add cur v)
+    simp only [WExpr.eval, BinOp.eval, Nat.mod_mod] at hw
+    simp only [apply_add_wrap _ _ hc hvl, ValueCleanup.apply, uintCleanup_256_unchecked _
+      (Nat.mod_lt _ (by decide)), bind_done_ok, bind, EvmCompiler.Simulation.Interaction.bind]
+    rw [hw]
+    rfl
+  · have hw := hwr (.bin .sub cur v)
+    simp only [WExpr.eval, BinOp.eval, Nat.mod_mod] at hw
+    simp only [apply_sub_wrap _ _ hc hvl, ValueCleanup.apply, uintCleanup_256_unchecked _
+      (Nat.mod_lt _ (by decide)), bind_done_ok, bind, EvmCompiler.Simulation.Interaction.bind]
+    rw [hw]
+    rfl
+
+/-- The one storage write of an `unchecked` block (`eraseUStore`) in the block's state. -/
+theorem eval_uStore (ρ : Val) (E : EraseEnv) (ctx : Context) (rt : Runtime) (S : SymState)
+    (hrel : StmtRel ρ E ctx rt S) (n : Nat) {s : Stmt} {b : Br} (h : eraseUStore E S s = some b) :
+    ∃ rt' S', Stmt.eval (n + 1) E.tbl { ctx with checked := false } rt s = .done (.ok (.normal rt')) ∧
+      StmtRel ρ E ctx rt' S' ∧ b = .leaf (.normal S') := by
+  have hloc : ∀ x e, S.word? x = some e → rt.lookupLocal? x = some (.word (e.eval ρ)) :=
+    fun x e he => hrel.expr.locals x e he
+  unfold eraseUStore at h
+  split at h
+  · rename_i x i e
+    simp only [Option.bind_eq_bind, Option.bind_eq_some_iff, Option.some.injEq] at h
+    obtain ⟨k, hk, v, hv, key, hi, rfl⟩ := h
+    have heval : Expr.eval { ctx with checked := false } rt e = .done (.ok (.word (v.eval ρ), rt)) := by
+      unfold Expr.eval
+      exact eval_wrapRead ρ _ rt S rfl hloc e v _ hv (Nat.lt_succ_self _)
+    have hres : (LValue.resolveWithRuntime (.storageIndex x i) { ctx with checked := false } rt).caught =
+        .done (.ok (.ok (.storageIndex x (.word (key.eval ρ)), rt))) := by
+      simp only [LValue.resolveWithRuntime, Expr.resolveLValue, LValue.toExpr, Expr.storageIndex,
+        Expr.orderFuel, Expr.listEvalFuel]
+      rw [Expr.resolveLValueFuel]
+      rw [eval_wrapRead ρ _ rt S rfl hloc i key _ hi (by omega)]
+      rfl
+    obtain ⟨f, hf, rfl⟩ := mapOf?_spec hrel.fields hk
+    have hst : rt.storeStorageIndexWithDeepClear { ctx with checked := false } x (.word (key.eval ρ))
+        (.word (v.eval ρ)) = .ok { rt with state := rt.state.storeSlot (solHash (key.eval ρ) f.slot) (v.eval ρ) } :=
+      storeIndex_map hrel hk (key.eval_lt ρ) (v.eval_lt ρ)
+    have hcp : rt.storeStorageBasePathWithDeepClear { ctx with checked := false } (.field x)
+        [.word (key.eval ρ)] (.word (v.eval ρ)) false =
+        .ok { rt with state := rt.state.storeSlot (solHash (key.eval ρ) f.slot) (v.eval ρ) } :=
+      storeBase_map hrel hk (key.eval_lt ρ) (v.eval_lt ρ) false
+    have hsl : (mkHash key (.lit f.slot)).eval ρ = solHash (key.eval ρ) f.slot % wordSize := by
+      simp only [mkHash_eval hrel.hash, WExpr.eval, hrel.hash, Nat.mod_eq_of_lt hf.slot]
+    have hw := hrel.write (mkHash key (.lit f.slot)) v
+    rw [hsl, storeSlot_mod] at hw
+    refine ⟨_, _, ?_, hw, rfl⟩
+    rw [Stmt.eval]
+    simp only [LValue.wantsMemoryRefRhs, Bool.false_eq_true, ↓reduceIte, heval, caught_done_ok,
+      bind_done_ok, hres, ResolvedLValue.write, ResolvedLValue.asStoragePath?, hst, hcp, ite_self]
+    rfl
+  · rename_i op x rhs
+    simp only [Option.bind_eq_bind, Option.bind_eq_some_iff, Option.some.injEq] at h
+    obtain ⟨⟨k, off, bytes⟩, hk, o, ho, v, hv, rfl⟩ := h
+    obtain ⟨f, hfx, rfl, rfl, rfl⟩ := fieldOf?_spec hrel.fields hk
+    obtain ⟨hread, hst⟩ := hrel.field_rw hfx
+    have hrd : ResolvedLValue.read { ctx with checked := false } rt (.storageField x) =
+        .ok (.word ((readField (S.writes.read (.lit f.slot)) f.packedOffset f.packedBytes).eval ρ)) := by
+      have h0 := hread
+      simp only [ResolvedLValue.read, ResolvedLValue.readRaw] at h0 ⊢
+      exact h0
+    refine ⟨_, _, eval_compoundU ρ E ctx rt S hrel n hv (lv := .storageField x)
+      (fun F hF => by
+        obtain ⟨m, rfl⟩ : ∃ m, F = m + 1 := ⟨F - 1, by omega⟩
+        simp [Expr.resolveLValueFuel] <;> rfl)
+      ho hrd (fun w => hst w _), hrel.writeFieldK hfx _, rfl⟩
+  · rename_i op x idx rhs
+    simp only [Option.bind_eq_bind, Option.bind_eq_some_iff, Option.some.injEq] at h
+    obtain ⟨k, hk, o, ho, v, hv, key, hi, rfl⟩ := h
+    obtain ⟨f, hf, rfl⟩ := mapOf?_spec hrel.fields hk
+    have hsl : (mkHash key (.lit f.slot)).eval ρ = solHash (key.eval ρ) f.slot % wordSize := by
+      simp only [mkHash_eval hrel.hash, WExpr.eval, hrel.hash, Nat.mod_eq_of_lt hf.slot]
+    have hrd : ResolvedLValue.read { ctx with checked := false } rt (.storageIndex x (.word (key.eval ρ))) =
+        .ok (.word ((S.writes.read (mkHash key (.lit f.slot))).eval ρ)) := by
+      have h0 : ResolvedLValue.read ctx rt (.storageIndex x (.word (key.eval ρ))) =
+          .ok (.word ((S.writes.read (mkHash key (.lit f.slot))).eval ρ)) := by
+        simp [ResolvedLValue.read, ResolvedLValue.readRaw, loadIndex_map hrel.expr hk (key.eval_lt ρ),
+          Writes.eval_read hrel.ok, hsl, Runtime.derefMemoryValue, bind, Except.bind]
+      simp only [ResolvedLValue.read, ResolvedLValue.readRaw] at h0 ⊢
+      exact h0
+    refine ⟨_, _, eval_compoundU ρ E ctx rt S hrel n hv (lv := .storageIndex x (.word (key.eval ρ)))
+      (wr := fun w => { rt with state := rt.state.storeSlot ((mkHash key (.lit f.slot)).eval ρ) (w.eval ρ) })
+      (fun F hF => by
+        obtain ⟨m, rfl⟩ : ∃ m, F = m + 1 := ⟨F - 1, by omega⟩
+        simp only [Expr.orderFuel, Expr.listEvalFuel] at hF
+        rw [Expr.resolveLValueFuel]
+        simp only []
+        rw [eval_wrapRead ρ _ rt S rfl hloc idx key _ hi (by omega)]
+        rfl)
+      ho hrd (fun w => by
+        have h1 : ResolvedLValue.write ctx rt (.storageIndex x (.word (key.eval ρ))) (.word (w.eval ρ)) =
+            .ok { rt with state := rt.state.storeSlot ((mkHash key (.lit f.slot)).eval ρ) (w.eval ρ) } := by
+          simp only [ResolvedLValue.write, storeIndex_map hrel hk (key.eval_lt ρ) (w.eval_lt ρ), hsl,
+            storeSlot_mod]
+        exact h1), hrel.write _ _, rfl⟩
+  all_goals simp at h
+
+/-- An `unchecked` block of one storage write (`eraseUncheckedW`). -/
+theorem eval_uncheckedW (ρ : Val) (E : EraseEnv) (ctx : Context) (k : Nat) (body : Stmt)
+    (S : SymState) (b : Br) (h : eraseUncheckedW E S body = some b) (rt : Runtime)
+    (hrel : StmtRel ρ E ctx rt S) :
+    ∃ r, Stmt.eval (k + 2) E.tbl { ctx with checked := false } rt body = .done (.ok r) ∧
+      LeafRel ρ E ctx r (b.eval ρ) := by
+  unfold eraseUncheckedW at h
+  split at h
+  case h_2 => simp at h
+  rename_i s
+  simp only [Option.map_eq_some_iff] at h
+  obtain ⟨b0, hb0, rfl⟩ := h
+  have hrel' := hrel.pushScope
+  obtain ⟨rt', S', hs, hrel1, rfl⟩ := eval_uStore ρ E ctx rt.pushScope S.push hrel' k hb0
+  refine ⟨.normal rt'.popScope, ?_, ?_⟩
+  · rw [Stmt.eval]
+    simp only [Stmt.evalList]
+    rw [hs]
+    rfl
+  · simp only [Br.mapS, Br.eval, Leaf.mapS, LeafRel]
+    exact hrel1.popScope
+
+theorem evalRefArg_var_unchecked (ctx : Context) (rt : Runtime) (x : String) :
+    Expr.evalRefArg { ctx with checked := false } rt (.var x) = Expr.evalRefArg ctx rt (.var x) := by
+  unfold Expr.evalRefArg
+  split
+  · rfl
+  · split
+    · rfl
+    · unfold Expr.eval
+      simp only [Expr.orderFuel]
+      rw [Expr.evalFuel, Expr.evalFuel]
+      rfl
+
+theorem evalRefArgs_vars_unchecked (ctx : Context) : ∀ (args : List Expr) (F : Nat) (rt : Runtime),
+    args.all isVarArg = true →
+    Expr.evalRefArgListFuel F { ctx with checked := false } rt args =
+      Expr.evalRefArgListFuel F ctx rt args
+  | [], F, rt, _ => by cases F <;> rfl
+  | a :: rest, F, rt, h => by
+    simp only [List.all_cons, Bool.and_eq_true] at h
+    obtain ⟨ha, hr⟩ := h
+    cases a <;> simp only [isVarArg, reduceCtorEq, Bool.false_eq_true] at ha
+    rename_i x
+    cases F with
+    | zero => rfl
+    | succ F =>
+      simp only [Expr.evalRefArgListFuel, evalRefArg_var_unchecked,
+        evalRefArgs_vars_unchecked ctx rest F _ hr]
+
+/-- An internal call of locals runs alike in an `unchecked` block: its arguments are the locals'
+values, and its callee runs checked. -/
+theorem call_vars_unchecked (ctx : Context) (tbl : FunctionTable) (j : Nat) (rt : Runtime)
+    (targets : List String) (callee : String) (args : List Expr) (h : args.all isVarArg = true) :
+    Stmt.eval j tbl { ctx with checked := false } rt (.internalCall targets callee args) =
+      Stmt.eval j tbl ctx rt (.internalCall targets callee args) := by
+  cases j with
+  | zero => rw [Stmt.eval, Stmt.eval]
+  | succ j =>
+    have hargs : Expr.evalRefArgList { ctx with checked := false } rt args =
+        Expr.evalRefArgList ctx rt args :=
+      evalRefArgs_vars_unchecked ctx args _ rt h
+    rw [Stmt.eval, Stmt.eval]
+    simp only [hargs]
+
+theorem eval_wrapReadL (ρ : Val) (E : EraseEnv) (ctx : Context) (rt : Runtime) (S : SymState)
+    (hrel : StmtRel ρ E ctx rt S) {e : Expr} {v : WExpr} (h : wrapReadL S e = some v) :
+    Expr.eval { ctx with checked := false } rt e = .done (.ok (.word (v.eval ρ), rt)) := by
+  have hloc : ∀ x e, S.word? x = some e → rt.lookupLocal? x = some (.word (e.eval ρ)) :=
+    fun x e he => hrel.expr.locals x e he
+  unfold wrapReadL at h
+  split at h
+  · rename_i n
+    simp only [Option.some.injEq] at h
+    subst h
+    have h0 := eval_erase ρ E.fields ctx rt S hrel.expr (.word n) [] (.lit n) _
+      (by simp [eraseExpr]) (Nat.lt_succ_self _)
+    have h1 : Expr.eval { ctx with checked := false } rt (.word n) = Expr.eval ctx rt (.word n) := by
+      unfold Expr.eval
+      simp only [Expr.orderFuel]
+      rw [Expr.evalFuel, Expr.evalFuel]
+    rw [h1]
+    unfold Expr.eval
+    rw [h0]
+    simp [exprResult]
+  · simp only [Option.some.injEq] at h
+    subst h
+    have h0 := eval_erase ρ E.fields ctx rt S hrel.expr .caller [] S.caller _
+      (by simp [eraseExpr]) (Nat.lt_succ_self _)
+    have h1 : Expr.eval { ctx with checked := false } rt .caller = Expr.eval ctx rt .caller := by
+      unfold Expr.eval
+      simp only [Expr.orderFuel]
+      rw [Expr.evalFuel, Expr.evalFuel]
+    rw [h1]
+    unfold Expr.eval
+    rw [h0]
+    simp [exprResult]
+  · unfold Expr.eval
+    exact eval_wrapRead ρ _ rt S rfl hloc _ v _ h (Nat.lt_succ_self _)
+
+theorem declUOk_coerce {ty : Ty} {v : WExpr} (ρ : Val) (h : declUOk ty v = true) :
+    ty.coerceValue? (.word (v.eval ρ)) = some (.word (v.eval ρ)) := by
+  unfold declUOk at h
+  simp only [Bool.or_eq_true] at h
+  rcases h with h | h
+  · exact (wordTy_coerce h _).1
+  · split at h
+    · rename_i n
+      simp only [decide_eq_true_eq] at h
+      have hv : (WExpr.lit n).eval ρ = n % wordSize := rfl
+      rw [hv]
+      rcases (by omega : n % wordSize = 0 ∨ n % wordSize = 1) with h0 | h0 <;>
+        simp [Ty.coerceValue?, h0, wordEq, norm0, norm1]
+    · simp at h
+
+/-- The argument declarations of an `unchecked` call (`declsU`), each a new local. -/
+theorem eval_declsU (ρ : Val) (E : EraseEnv) (ctx : Context) (m : Nat) :
+    ∀ (ds : List Stmt) (S S2 : SymState) (rt : Runtime), StmtRel ρ E ctx rt S → declsU S ds = some S2 →
+      ∃ rt2, (∀ rest, Stmt.evalList (m + 1) E.tbl { ctx with checked := false } rt (ds ++ rest) =
+        Stmt.evalList (m + 1) E.tbl { ctx with checked := false } rt2 rest) ∧ StmtRel ρ E ctx rt2 S2
+  | [], S, S2, rt, hrel, h => by
+    simp only [declsU, Option.some.injEq] at h
+    subst h
+    exact ⟨rt, fun _ => rfl, hrel⟩
+  | d :: ds, S, S2, rt, hrel, h => by
+    cases d
+    all_goals first | (simp [declsU] at h; done) | skip
+    rename_i ty x init
+    cases init with
+    | none => simp [declsU] at h
+    | some e =>
+      simp only [declsU, Option.bind_eq_bind, Option.bind_eq_some_iff] at h
+      obtain ⟨v, hv, h⟩ := h
+      split at h
+      case isFalse => simp at h
+      rename_i hok0
+      have hok : declUOk ty v = true ∧ S.tags.get x = .word := by simpa using hok0
+      have hrel' : StmtRel ρ E ctx (rt.declareLocal x (.word (v.eval ρ)))
+          { S with scopes := S.scopes.declare x v } := by
+        have hf : (rt.declareLocal x (.word (v.eval ρ))).locals =
+            (S.scopes.declare x v).map (frameOfT ρ S.tags) := by
+          rw [Runtime.declareLocal, hrel.frames]
+          exact envT_declare ρ S.tags S.scopes x v hok.2
+        exact { hrel with frames := hf }
+      obtain ⟨rt2, hl, hrel2⟩ := eval_declsU ρ E ctx m ds _ S2 _ hrel' h
+      refine ⟨rt2, fun rest => ?_, hrel2⟩
+      have heval := eval_wrapReadL ρ E ctx rt S hrel hv
+      have hco := declUOk_coerce ρ hok.1
+      simp only [List.cons_append, Stmt.evalList]
+      rw [Stmt.eval]
+      simp only [heval, caught_done_ok, bind_done_ok, hco]
+      exact hl rest
+
+/-- The inner block of an `unchecked` call (`eraseUCall`), in the block of the block. -/
+theorem eval_uncheckedC (ρ : Val) (E : EraseEnv) (ctx : Context) (j : Nat)
+    (ihj : ∀ s S b, eraseStmt E j s S = some b → ∀ rt, StmtRel ρ E ctx rt S →
+      ∃ r, Stmt.eval j E.tbl ctx rt s = .done (.ok r) ∧ LeafRel ρ E ctx r (b.eval ρ))
+    (ss : List Stmt) (S : SymState) (b : Br) (h : eraseUCall (eraseStmt E j) S ss = some b)
+    (rt : Runtime) (hrel : StmtRel ρ E ctx rt S) :
+    ∃ r, Stmt.eval (j + 3) E.tbl { ctx with checked := false } rt (.block [.block ss]) =
+      .done (.ok r) ∧ LeafRel ρ E ctx r (b.eval ρ) := by
+  unfold eraseUCall at h
+  split at h
+  case h_2 => simp at h
+  rename_i names targets callee args rdecls hrev
+  split at h
+  case isFalse => simp at h
+  rename_i hvars
+  simp only [Option.bind_eq_bind, Option.bind_eq_some_iff, Option.some.injEq] at h
+  obtain ⟨S2, hS2, b0, hb0, b1, hb1, rfl⟩ := h
+  have hss : ss = rdecls.reverse ++ [.captureReturn names (.internalCall targets callee args)] := by
+    have := congrArg List.reverse hrev
+    simpa using this
+  subst hss
+  have hrel2 := hrel.pushScope.pushScope
+  obtain ⟨rt2, hdecls, hrel3⟩ :=
+    eval_declsU ρ E ctx j rdecls.reverse S.push.push S2 rt.pushScope.pushScope hrel2 hS2
+  obtain ⟨r0, hr0, hl0⟩ := ihj _ S2 b0 hb0 rt2 hrel3
+  obtain ⟨c, hc, hce⟩ := Br.bindLeaf_eval ρ hb1
+  obtain ⟨r1, hr1, hl1⟩ := capture_ok names r0 _ c hl0 hc
+  have hcall := call_vars_unchecked ctx E.tbl j rt2 targets callee args hvars
+  have hcap : Stmt.eval (j + 1) E.tbl { ctx with checked := false } rt2
+      (.captureReturn names (.internalCall targets callee args)) = .done (.ok r1) := by
+    rw [Stmt.eval]
+    simp only [hcall, hr0, bind_done_ok]
+    exact hr1
+  refine ⟨(r1.mapRuntime Runtime.popScope).mapRuntime Runtime.popScope, ?_, ?_⟩
+  · rw [Stmt.eval]
+    simp only [Stmt.evalList]
+    rw [Stmt.eval]
+    simp only []
+    rw [hdecls]
+    simp only [Stmt.evalList, hcap, bind_done_ok]
+    cases r1 <;> rfl
+  · rw [Br.eval_mapS, Br.eval_mapS, hce]
+    exact LeafRel.popScope (LeafRel.popScope hl1)
+
 theorem eval_stmt (ρ : Val) (E : EraseEnv) (ctx : Context) :
     ∀ n s S b, eraseStmt E n s S = some b → ∀ rt, StmtRel ρ E ctx rt S →
       ∃ r, Stmt.eval n E.tbl ctx rt s = .done (.ok r) ∧ LeafRel ρ E ctx r (b.eval ρ) := by
   intro n
-  induction n with
+  induction n using Nat.strong_induction_on with
+  | _ N ihs =>
+  cases N with
   | zero => intro s S b h; simp [eraseStmt] at h
-  | succ n ih =>
+  | succ n =>
+    have ih : ∀ s S b, eraseStmt E n s S = some b → ∀ rt, StmtRel ρ E ctx rt S →
+        ∃ r, Stmt.eval n E.tbl ctx rt s = .done (.ok r) ∧ LeafRel ρ E ctx r (b.eval ρ) :=
+      ihs n (Nat.lt_succ_self n)
     intro s S b h rt hrel
     cases s
     case skip =>
@@ -5143,7 +7103,11 @@ theorem eval_stmt (ρ : Val) (E : EraseEnv) (ctx : Context) :
             rename_i hbv
             simp only [Option.some.injEq] at h
             subst h
-            have hv1 := boolish_le ρ v hbv
+            have hv1 : v.eval ρ ≤ 1 := by
+              simp only [Bool.or_eq_true] at hbv
+              rcases hbv with hbv | hbv
+              · exact boolish_le ρ v hbv
+              · cases v <;> simp_all [litBool, WExpr.eval]
             have hco : Ty.bool.coerceValue? (.word (v.eval ρ)) = some (.word (v.eval ρ)) := by
               rcases (show v.eval ρ = 0 ∨ v.eval ρ = 1 by omega) with h0 | h0 <;>
                 simp [Ty.coerceValue?, h0, wordEq, norm0, norm1]
@@ -5284,7 +7248,7 @@ theorem eval_stmt (ρ : Val) (E : EraseEnv) (ctx : Context) :
           split at h
           case isFalse =>
             split at h
-            case isFalse => simp at h
+            case isFalse => exact eval_callB ρ E ctx rt S hrel n ih hfn h
             rename_i hok
             simp only [Option.bind_eq_bind, Option.bind_eq_some_iff, Option.some.injEq] at h
             obtain ⟨⟨gs, vs⟩, hargs, b0, hb0, b1, hb1, rfl⟩ := h
@@ -5647,23 +7611,46 @@ theorem eval_stmt (ρ : Val) (E : EraseEnv) (ctx : Context) :
           exact ⟨_, rfl, hw⟩
         all_goals simp [eraseStmt] at h
       case storage x =>
-        simp only [eraseStmt, Option.bind_eq_bind, Option.bind_eq_some_iff, Option.some.injEq] at h
-        obtain ⟨⟨k, off, bytes⟩, hk, ⟨gs, v⟩, he, rfl⟩ := h
-        obtain ⟨f, hfx, rfl, rfl, rfl⟩ := fieldOf?_spec hrel.fields hk
-        have heval := eval_eq ρ E.fields ctx rt S hrel.expr he
         have hres : LValue.resolveWithRuntime (.storage x) ctx rt =
             .done (.ok (.storageField x, rt)) := by
           simp [LValue.resolveWithRuntime, Expr.resolveLValue, LValue.toExpr, Expr.orderFuel,
             Expr.resolveLValueFuel]
           rfl
-        rw [Stmt.eval]
-        simp only [LValue.wantsMemoryRefRhs, Bool.false_eq_true, ↓reduceIte, heval, caught_exprResult]
-        rw [guards_eval]
-        guard_cases hg : gs.any (fun g => g.eval ρ != 0)
-        refine ⟨.normal _, ?_, hrel.writeField hfx v⟩
-        simp only [bind_done_ok, hres, caught_done_ok, ResolvedLValue.write, (hrel.field_rw hfx).2 v,
-          ite_self]
-        rfl
+        cases hk : storeFieldOf? E.fields x with
+        | some p =>
+          obtain ⟨k, off, bytes⟩ := p
+          simp only [eraseStmt, hk, Option.bind_eq_bind, Option.bind_eq_some_iff,
+            Option.some.injEq] at h
+          obtain ⟨⟨gs, v⟩, he, rfl⟩ := h
+          obtain ⟨f, hfx, rfl, rfl, rfl⟩ := storeFieldOf?_spec hrel.fields hk
+          have heval := eval_eq ρ E.fields ctx rt S hrel.expr he
+          rw [Stmt.eval]
+          simp only [LValue.wantsMemoryRefRhs, Bool.false_eq_true, ↓reduceIte, heval, caught_exprResult]
+          rw [guards_eval]
+          guard_cases hg : gs.any (fun g => g.eval ρ != 0)
+          refine ⟨.normal _, ?_, hrel.writeLitK hfx.slot _ v _ _⟩
+          simp only [bind_done_ok, hres, caught_done_ok, ResolvedLValue.write, hrel.storeField_w hfx v,
+            ite_self]
+          rfl
+        | none =>
+          simp only [eraseStmt, hk, Option.bind_eq_bind, Option.bind_eq_some_iff] at h
+          obtain ⟨⟨k, off⟩, hkb, ⟨gs, v⟩, he, h⟩ := h
+          split at h
+          case isFalse => simp at h
+          rename_i hb
+          simp only [Option.some.injEq] at h
+          subst h
+          obtain ⟨f, hfx, rfl, rfl⟩ := boolFieldOf?_spec hrel.fields hkb
+          have hv1 : v.eval ρ ≤ 1 := Nat.le_trans (bound_sound hrel.facts v) hb
+          have heval := eval_eq ρ E.fields ctx rt S hrel.expr he
+          rw [Stmt.eval]
+          simp only [LValue.wantsMemoryRefRhs, Bool.false_eq_true, ↓reduceIte, heval, caught_exprResult]
+          rw [guards_eval]
+          guard_cases hg : gs.any (fun g => g.eval ρ != 0)
+          refine ⟨.normal _, ?_, hrel.writeLitK hfx.slot _ v _ _⟩
+          simp only [bind_done_ok, hres, caught_done_ok, ResolvedLValue.write, hrel.bool_w hfx v hv1,
+            ite_self]
+          rfl
       all_goals simp [eraseStmt] at h
     case returnValues es =>
       simp only [eraseStmt] at h
@@ -5732,11 +7719,11 @@ theorem eval_stmt (ρ : Val) (E : EraseEnv) (ctx : Context) :
         simpa only [List.nil_append] using eval_incDec ρ E ctx rt S hrel n (gi := []) (ret := ret)
           (S' := fun w => { S with
             writes := S.writes.set (.lit f.slot)
-              (writeField (S.writes.read (.lit f.slot)) w f.packedOffset f.packedBytes) })
+              (writeFieldK E.facts f.slot (S.writes.read (.lit f.slot)) w f.packedOffset f.packedBytes) })
           (fun F hF => by
             obtain ⟨m, rfl⟩ : ∃ m, F = m + 1 := ⟨F - 1, by omega⟩
             simp [Expr.resolveLValueFuel] <;> rfl)
-          ho hcg hread (fun w => hst w _) (fun w => hrel.writeField hfx w)
+          ho hcg hread (fun w => hst w _) (fun w => hrel.writeFieldK hfx w)
       case assignment op? cleanup? target rhs =>
         cases target
         case storageRead m x idx =>
@@ -5773,7 +7760,7 @@ theorem eval_stmt (ρ : Val) (E : EraseEnv) (ctx : Context) :
             rw [guards_eval]
             guard_cases hg : gs.any (fun g => g.eval ρ != 0)
             simp only [ResolvedLValue.write, hst v]
-            exact ⟨_, rfl, hrel.writeField hfx v⟩
+            exact ⟨_, rfl, hrel.writeFieldK hfx v⟩
           case some.some op c =>
             cases c <;> simp only [reduceCtorEq] at h
             simp only [Option.bind_eq_bind, Option.bind_eq_some_iff, Option.some.injEq] at h
@@ -5781,11 +7768,11 @@ theorem eval_stmt (ρ : Val) (E : EraseEnv) (ctx : Context) :
             simpa only [List.append_nil] using eval_compound ρ E ctx rt S hrel n (gi := [])
               (S' := fun w => { S with
                 writes := S.writes.set (.lit f.slot)
-                  (writeField (S.writes.read (.lit f.slot)) w f.packedOffset f.packedBytes) })
+                  (writeFieldK E.facts f.slot (S.writes.read (.lit f.slot)) w f.packedOffset f.packedBytes) })
               hv (fun F hF => by
                 obtain ⟨m, rfl⟩ : ∃ m, F = m + 1 := ⟨F - 1, by omega⟩
                 simp [Expr.resolveLValueFuel] <;> rfl)
-              ho hcg hread (fun w => hst w _) (fun w => hrel.writeField hfx w)
+              ho hcg hread (fun w => hst w _) (fun w => hrel.writeFieldK hfx w)
         all_goals simp [eraseStmt, eraseExpr] at h
         all_goals simp [eraseStmt, eraseExpr] at h
       all_goals
@@ -5793,7 +7780,8 @@ theorem eval_stmt (ρ : Val) (E : EraseEnv) (ctx : Context) :
         obtain ⟨⟨gs, v⟩, he, rfl⟩ := h
         exact eval_exprStmt ρ E ctx rt S n hrel he
     case unchecked body =>
-      simp only [eraseStmt] at h
+      unfold eraseStmt at h
+      dsimp only at h
       split at h
       case isFalse => simp at h
       rename_i hn
@@ -5806,8 +7794,31 @@ theorem eval_stmt (ρ : Val) (E : EraseEnv) (ctx : Context) :
         exact ⟨r, by rw [Stmt.eval]; exact hr, hl⟩
       | none =>
         simp only [hu, Option.orElse] at h
-        obtain ⟨r, hr, hl⟩ := eval_uncheckedI ρ E ctx k body S b h rt hrel
-        exact ⟨r, by rw [Stmt.eval]; exact hr, hl⟩
+        cases hi : eraseUncheckedI S body with
+        | some b' =>
+          simp only [hi, Option.orElse, Option.some.injEq] at h
+          subst h
+          obtain ⟨r, hr, hl⟩ := eval_uncheckedI ρ E ctx k body S b' hi rt hrel
+          exact ⟨r, by rw [Stmt.eval]; exact hr, hl⟩
+        | none =>
+          simp only [hi, Option.orElse] at h
+          cases hw : eraseUncheckedW E S body with
+          | some b' =>
+            simp only [hw, Option.orElse, Option.some.injEq] at h
+            subst h
+            obtain ⟨r, hr, hl⟩ := eval_uncheckedW ρ E ctx k body S b' hw rt hrel
+            exact ⟨r, by rw [Stmt.eval]; exact hr, hl⟩
+          | none =>
+            simp only [hw, Option.orElse] at h
+            cases k with
+            | zero => simp at h
+            | succ j =>
+              split at h
+              · rename_i k' ss heq
+                obtain rfl : j = k' := by omega
+                obtain ⟨r, hr, hl⟩ := eval_uncheckedC ρ E ctx j (ihs j (by omega)) ss S b h rt hrel
+                exact ⟨r, by rw [Stmt.eval]; exact hr, hl⟩
+              · simp at h
     case memoryVarDecl ty x init =>
       cases init with
       | none =>
@@ -6116,6 +8127,13 @@ theorem eval_stmt (ρ : Val) (E : EraseEnv) (ctx : Context) :
         simp only [Runtime.assignStorageRefValue?, hp, hassign]
         rfl
       · simp at h
+    case yul refs body =>
+      simp only [eraseStmt, Option.map_eq_some_iff] at h
+      obtain ⟨S', hS', rfl⟩ := h
+      exact eval_yul ρ E ctx n refs body S S' hS' rt hrel
+    case revert name es =>
+      simp only [eraseStmt] at h
+      exact eval_revert ρ E ctx rt S n hrel h
     all_goals simp [eraseStmt] at h
 
 

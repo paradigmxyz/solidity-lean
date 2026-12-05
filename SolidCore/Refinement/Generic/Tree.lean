@@ -47,6 +47,8 @@ def callerWord : Nat := 0x2000
 /-- The binary word operations of the fragment. -/
 inductive BinOp where
   | add | sub | mul | div | lt | gt | eq | and | or | xor | shl | shr | byte
+  /-- The remainder, 0 when the divisor is 0 (the EVM's MOD). -/
+  | mod
   deriving DecidableEq, Repr
 
 /-- The unary word operations of the fragment. -/
@@ -70,6 +72,7 @@ def BinOp.eval : BinOp → Nat → Nat → Nat
   | .shl, a, b => if a < 256 then b * 2 ^ a % wordSize else 0
   | .shr, a, b => if a < 256 then b / 2 ^ a else 0
   | .byte, a, b => if a < 32 then b / 256 ^ (31 - a) % 256 else 0
+  | .mod, a, b => if b = 0 then 0 else a % b
 
 /-- A unary operation on a word below `2 ^ 256`. -/
 def UnOp.eval : UnOp → Nat → Nat
