@@ -56,7 +56,7 @@ reads only the `entries` field. -/
       let i ← Certify.Audit.NonVacuity.instanceOf d.value
       pure (some (toString (← ppExpr i)))
     catch e => do
-      let m ← e.toMessageData.toString
+      let m : String ← e.toMessageData.toString
       for needle in ["a premise inside the hypothesis", "Certified.TokGlobal.Final.spec.assumptions"] do
         unless (m.splitOn needle).length > 1 do throwError "TokGlobal: refused, but not for {needle}: {m}"
       pure none
