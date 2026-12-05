@@ -128,8 +128,15 @@
 #                      could write anything to the compile's outputs. That code is trusted: the
 #                      toolchain's, Mathlib's ecosystem's and the pinned packages', and the files the
 #                      list names, each with the reason it is safe;
-#   env.txt, *.time, SHA256SUMS   the revision, toolchain, each build's /usr/bin/time -v and the
-#                      digests of every receipt.
+#   olean-pins.txt     the olean pins of the build (scripts/refinement/olean-pins.py emit, as the
+#                      check user, on the sealed copy): every module file (.olean, .olean.private,
+#                      .olean.server, .ir, .ir.sig) of the root's library and of each package's,
+#                      the path packages' (vendor/evmyul, vendor/evm-interaction) among them, with
+#                      its SHA-256, in plan.py pins's format; olean-pins.py check then requires
+#                      WS to be at WORKSPACE with exactly those files. The build ran at WORKSPACE
+#                      (env.txt's workspace), and a build elsewhere gives other bytes;
+#   env.txt, *.time, SHA256SUMS   the revision, toolchain, workspace, each build's /usr/bin/time -v
+#                      and the digests of every receipt.
 #
 # Who runs what. Four users the receipt makes and removes (useradd --system; none may exist before,
 # and none may have a process once made): rcptb runs the builds, rcptk every check, rcptt
@@ -139,7 +146,8 @@
 # toolchain (lean --print-prefix, resolved) and scripts/refinement, writable by no one else: every
 # check runs from CHECKS and every build and consumer from TC or its sealed copy, so the caller's
 # toolchain and checkout are read once, at the start. The build user extracts the caller's checkout
-# (all of it but .git and OUT, every entry readable by all) into WS, its own, where the builds run,
+# (all of it but .git and OUT, every entry readable by all) into WS, its own, at the fixed path
+# WORKSPACE (/tmp/solidity-lean-ws, which must not exist yet), where the builds run,
 # so the check user can read all of WS; root's strace drops each
 # build to the build user (-u) and writes its capture through the check user's redaction into EV,
 # the check user's. Every log, time and record is a file root opens in LOGS, root's, so no process
@@ -147,8 +155,8 @@
 # keeps, and no process of the caller's can trace or signal theirs (kernel.yama. ptrace_scope 1 or
 # more, other UIDs). What the checks print that a consumer or the replay reads (the tree, the replay
 # plans, src-path) root writes into CHECKER_DIR, root's, as new files. No process of a user may
-# outlive its step; on exit, every process of the four users is killed, the receipts are copied to OUT, and WORK, SEALED, CHECKER_DIR (unless
-# RECEIPT_KEEP=1) and the users are removed.
+# outlive its step; on exit, every process of the four users is killed, the receipts are copied to OUT, and WORK, WS, SEALED, CHECKER_DIR
+# (unless RECEIPT_KEEP=1) and the users are removed.
 #
 # The consumers read a sealed copy, never WS. Root makes SEALED and extracts into SEALED/ws, with
 # its own tar -x, the stream the check user's tar -c writes of WS (new inodes: no descriptor a
@@ -194,6 +202,9 @@
 # run in the order above; the script stops at the first failing one, and the receipts so far stay.
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/../.."
+# The build workspace's fixed path (WS below).
+workspace=/tmp/solidity-lean-ws
+[[ ! -e $workspace && ! -L $workspace ]] || { echo "error: $workspace exists (an earlier receipt's?)" >&2; exit 2; }
 out=${1:?usage: receipt.sh OUT [CAP]}
 cap=${2:-6000}
 [[ $cap =~ ^[0-9]+$ ]] || { echo "error: CAP $cap is not a number of MB" >&2; exit 2; }
@@ -227,7 +238,7 @@ caller_tc=$(realpath "$(lean --print-prefix)")
 # process of theirs is killed, the receipts go to OUT, and the receipt's directories (unless
 # RECEIPT_KEEP=1) and the users are removed.
 users=(rcptb rcptk rcpta rcptt)
-made=() work= sealed= checker_dir= checker_tmp=
+made=() work= ws= sealed= checker_dir= checker_tmp=
 copy_out() {
   [[ -n $work ]] || return 0
   [[ ! -d $work/ev ]] || cp -r "$work/ev/." "$out/"
@@ -247,7 +258,7 @@ cleanup() {
     break
   done
   copy_out
-  [[ -n ${RECEIPT_KEEP:-} ]] || sudo rm -rf -- ${work:+"$work"} ${sealed:+"$sealed"} ${checker_dir:+"$checker_dir"}
+  [[ -n ${RECEIPT_KEEP:-} ]] || sudo rm -rf -- ${work:+"$work"} ${ws:+"$ws"} ${sealed:+"$sealed"} ${checker_dir:+"$checker_dir"}
   for u in "${made[@]}"; do sudo userdel "$u" || echo "error: userdel $u failed" >&2; done
   exit "$status"
 }
@@ -271,7 +282,13 @@ ut=$(id -u rcptt) gt=$(id -g rcptt)
 work=$(sudo mktemp -d /tmp/receipt-work.XXXXXX)
 sudo chmod 755 "$work"
 sudo mkdir -m 755 "$work/tc" "$work/checks" "$work/logs" "$work/axiom"
-sudo install -d -o "$ub" -g "$gb" -m 755 "$work/ws"
+# WS is at a fixed path, WORKSPACE, not under WORK: the compiler writes the path of a module's
+# build into some of its oleans, so the olean pins this receipt prints (olean-pins.txt) hold for a
+# build at WORKSPACE only, and every build that must reproduce them runs there. Root makes it new
+# (mkdir fails on any entry of that name, a link among them) before giving it to the build user.
+sudo mkdir -m 755 "$workspace"
+ws=$workspace
+sudo chown "$ub:$gb" "$ws"
 sudo install -d -o "$ub" -g "$gb" -m 700 "$work/home-b" "$work/home-b/tmp"
 sudo install -d -o "$uk" -g "$gk" -m 755 "$work/ev"
 sudo install -d -o "$uk" -g "$gk" -m 700 "$work/home-k" "$work/home-k/tmp"
@@ -343,8 +360,8 @@ rootout "$logs/trace.argv" printf '%s\0' "${trace_cmd[@]}"
 # file a build makes its owner's only fails the seal; nothing is read past it.
 excl=(--exclude=./.git)
 case $out/ in "$PWD"/*) excl+=("--exclude=./${out#"$PWD"/}") ;; esac
-tar -C . "${excl[@]}" --mode=a+rX -cf - . | sudo "${B[@]}" "$work/ws" tar -xf -
-sudo "${K[@]}" "$work/ws" sha256sum --quiet --strict -c "$logs/scripts.sha256"
+tar -C . "${excl[@]}" --mode=a+rX -cf - . | sudo "${B[@]}" "$ws" tar -xf -
+sudo "${K[@]}" "$ws" sha256sum --quiet --strict -c "$logs/scripts.sha256"
 
 # bounded CMD...: CMD in WS with an environment of ROOT_ENV's names only (the check refuses a root
 # lake with any other), RLIMIT_DATA of DATA MB for it and everything it starts and no_new_privs, so
@@ -354,7 +371,7 @@ sudo "${K[@]}" "$work/ws" sha256sum --quiet --strict -c "$logs/scripts.sha256"
 # DATA is the builds' measured peak VmData (vm-peak.txt) with headroom. The evidence for the cap is
 # the check's: -M CAP on each compile's argv and in its recorded trace. Run by root, before strace
 # drops to the build user.
-bounded=(env -i -C "$work/ws" "PATH=$tc/bin:/usr/bin:/bin" "HOME=$hb" "LEAN_NUM_THREADS=$LEAN_NUM_THREADS"
+bounded=(env -i -C "$ws" "PATH=$tc/bin:/usr/bin:/bin" "HOME=$hb" "LEAN_NUM_THREADS=$LEAN_NUM_THREADS"
   "UV_USE_IO_URING=$UV_USE_IO_URING" "LANG=C.UTF-8" prlimit --data=$((data_mb * 1048576)) setpriv --no-new-privs)
 
 # traced NAME LOG CMD...: root's strace -f, with the check's trace set, runs CMD bounded as the
@@ -377,7 +394,7 @@ traced() {
   [[ $status == 0 ]] || { tail -40 "$logs/$log.log" >&2; exit 1; }
   ! pgrep -u "$ub" > /dev/null || { echo "error: a process of the build user outlived $log" >&2; exit 1; }
   # The checks in WS are still the recorded ones.
-  sudo "${K[@]}" "$work/ws" sha256sum --quiet --strict -c "$logs/scripts.sha256" \
+  sudo "${K[@]}" "$ws" sha256sum --quiet --strict -c "$logs/scripts.sha256" \
     || { echo "error: $log changed scripts/refinement" >&2; exit 1; }
 }
 
@@ -393,7 +410,7 @@ consumer_env() {
 # verify: the sealed copy is still the tree the check user recorded, and WS's build the snapshot.
 verify() {
   logged cap-check.txt "${K[@]}" / python3 -I "$chk" --verify-tree "$checker_dir/sealed.tree.gz" "$sealed"
-  logged cap-check.txt "${K[@]}" "$work/ws" python3 -I "$chk" --verify-snapshot "$snap"
+  logged cap-check.txt "${K[@]}" "$ws" python3 -I "$chk" --verify-snapshot "$snap"
 }
 
 rev=$(git rev-parse --verify -q HEAD 2>/dev/null) || rev=${RECEIPT_REV:-unknown}
@@ -406,11 +423,13 @@ rev=$(git rev-parse --verify -q HEAD 2>/dev/null) || rev=${RECEIPT_REV:-unknown}
   echo "host: $(uname -srm), $(nproc) cpus, $(free -g | awk '/^Mem:/ {print $2}') GB"
   echo "strace: $(strace -V | head -1)"
   echo "users: rcptb $ub:$gb (builds), rcptk $uk:$gk (checks), rcpta $ua:$ga (axiom pass), rcptt $ut:$gt (certifyTest); work: $work"
+  echo "workspace: $ws"
 } | rootout "$logs/env.txt" cat
 cat "$logs/env.txt"
 
 echo "running the checks' tests (log: $out/unit-tests.log)"
-{ python3 -I scripts/refinement/test_lean_cap_check.py && python3 -I scripts/refinement/test_elab_scan.py; } \
+{ python3 -I scripts/refinement/test_lean_cap_check.py && python3 -I scripts/refinement/test_elab_scan.py \
+  && python3 -I scripts/refinement/test_olean_pins.py; } \
   > "$out/unit-tests.log" 2>&1 || { tail -40 "$out/unit-tests.log" >&2; exit 1; }
 tail -3 "$out/unit-tests.log"
 rootout "$logs/limits.txt" "${bounded[@]}" setpriv "--reuid=$ub" "--regid=$gb" --clear-groups \
@@ -419,20 +438,20 @@ cat "$logs/limits.txt"
 
 # The modules the nine SolidCore/Refinement/Axioms files import, which the axiom pass reads.
 mapfile -t imports < <(for part in Main C4 MulX W4 CounterGeneric Contracts Token VerifyCounter Lanes; do
-  sed -n 's/^import \([A-Za-z0-9_.]*\).*/\1/p' "$work/ws/SolidCore/Refinement/Axioms/$part.lean"
+  sed -n 's/^import \([A-Za-z0-9_.]*\).*/\1/p' "$ws/SolidCore/Refinement/Axioms/$part.lean"
 done | sort -u)
 
 # The sources, before anything builds or runs elaboration code.
-rootout "$logs/sources.sha256" "${K[@]}" "$work/ws" \
+rootout "$logs/sources.sha256" "${K[@]}" "$ws" \
   sh -c "find . -path ./.lake/build -prune -o -name '*.lean' -type f -print0 | sort -z | xargs -0 sha256sum"
 echo "$(wc -l < "$logs/sources.sha256") sources recorded (sources.sha256)"
 
 # Fresh: every root-package output, so each root module the receipts use compiles here, captured.
 # The axiom pass's imports build in the same run, beside Certify's long chain, rather than after it.
-sudo "${B[@]}" "$work/ws" rm -rf .lake/build/lib .lake/build/ir .lake/build/bin
+sudo "${B[@]}" "$ws" rm -rf .lake/build/lib .lake/build/ir .lake/build/bin
 # And every package object, static library and extern object, so each one a root binary links
 # (and each member of a library) is made in the capture.
-sudo "${B[@]}" "$work/ws" python3 -I -c 'import importlib.util, os, sys
+sudo "${B[@]}" "$ws" python3 -I -c 'import importlib.util, os, sys
 s = importlib.util.spec_from_file_location("lcc", sys.argv[1]); m = sys.modules["lcc"] = importlib.util.module_from_spec(s)
 s.loader.exec_module(m)
 n = {"object": 0, "library": 0, "extobj": 0, "departifact": 0, "depshared": 0, "deplake": 0}
@@ -454,21 +473,21 @@ echo "building Certify certify certifyTest and the axiom pass's ${#imports[@]} i
 traced build build "$tc/bin/lake" -R -v build --no-cache -KleanMemory="$cap" \
   Certify certify certifyTest "${imports[@]}"
 
-logged cap-check.txt "${K[@]}" "$work/ws" python3 -I "$chk" --lean "$tc/bin/lean" --out "$ev" \
+logged cap-check.txt "${K[@]}" "$ws" python3 -I "$chk" --lean "$tc/bin/lean" --out "$ev" \
   --execve "$ev/build.strace.gz" "$logs/build.log" "$cap"
 
 # SolidCore's generic kernel checks (CI builds them as roots of SolidCore), each compiled afresh.
 generic=()
 for t in CanonCmpTests CleanHighTests CommTests FieldTests ModTests; do
   generic+=("SolidCore.Refinement.Generic.$t")
-  sudo "${B[@]}" "$work/ws" sh -c 'rm -f ".lake/build/lib/lean/SolidCore/Refinement/Generic/$1".* ".lake/build/ir/SolidCore/Refinement/Generic/$1".*' sh "$t"
+  sudo "${B[@]}" "$ws" sh -c 'rm -f ".lake/build/lib/lean/SolidCore/Refinement/Generic/$1".* ".lake/build/ir/SolidCore/Refinement/Generic/$1".*' sh "$t"
 done
 echo "building the generic kernel checks ${generic[*]} (log: $logs/generic-tests.log)"
 traced generic generic-tests "$tc/bin/lake" -R -v build --no-cache -KleanMemory="$cap" \
   "${generic[@]}"
 compiled=()
 for m in "${generic[@]}"; do compiled+=(--compiled "$m"); done
-logged cap-check.txt "${K[@]}" "$work/ws" python3 -I "$chk" "${compiled[@]}" --lean "$tc/bin/lean" --out "$ev" \
+logged cap-check.txt "${K[@]}" "$ws" python3 -I "$chk" "${compiled[@]}" --lean "$tc/bin/lean" --out "$ev" \
   --execve "$ev/generic.strace.gz" --execve "$ev/build.strace.gz" "$logs/generic-tests.log" "$cap"
 
 # The axiom pass reads the built modules its files import; the fresh build made them, so this build
@@ -477,7 +496,7 @@ echo "building the axiom pass's ${#imports[@]} imports (log: $logs/prereq-build.
 traced prereq prereq-build "$tc/bin/lake" -R -v build --no-cache -KleanMemory="$cap" \
   "${imports[@]}"
 
-logged cap-check.txt "${K[@]}" "$work/ws" python3 -I "$chk" --may-be-empty --lean "$tc/bin/lean" --out "$ev" \
+logged cap-check.txt "${K[@]}" "$ws" python3 -I "$chk" --may-be-empty --lean "$tc/bin/lean" --out "$ev" \
   --snapshot "$ev/build.snapshot.json" --execve "$ev/prereq.strace.gz" --execve "$ev/build.strace.gz" \
   --execve "$ev/generic.strace.gz" "$logs/prereq-build.log" "$cap"
 
@@ -488,7 +507,7 @@ logged cap-check.txt "${K[@]}" "$work/ws" python3 -I "$chk" --may-be-empty --lea
 sealed=$(sudo mktemp -d /tmp/receipt-sealed.XXXXXX)
 sudo mkdir "$sealed/ws" "$sealed/toolchain"
 sudo bash -c 'set -o pipefail; "${@:2}" | tar -C "$1" --no-same-owner --no-same-permissions -xf -' \
-  bash "$sealed/ws" "${K[@]}" "$work/ws" tar -cf - .
+  bash "$sealed/ws" "${K[@]}" "$ws" tar -cf - .
 sudo bash -c 'set -o pipefail; tar -C "$1" -cf - . | tar -C "$2" --no-same-owner --no-same-permissions -xf -' \
   bash "$tc" "$sealed/toolchain"
 sudo chmod -R a+rX,go-w,u-w "$sealed/ws" "$sealed/toolchain"
@@ -511,8 +530,13 @@ echo "the sealed checks match scripts.sha256" | sudo tee -a "$logs/cap-check.txt
 rootfile "$checker_dir/sealed.tree.gz" "${K[@]}" / python3 -I "$chk" --tree "$sealed" -
 logged cap-check.txt "${K[@]}" / python3 -I "$chk" --verify-toolchain "$pin" "$sealed/toolchain"
 logged cap-check.txt "${K[@]}" / python3 -I "$chk" --verify-sealed "$snap" "$sealed/ws/.lake/build"
+# The olean pins of the build (olean-pins.txt): every module file of the sealed root's library and
+# each package's, path packages' among them, in plan.py pins's format; the build at WS must have
+# exactly those files.
+rootout "$logs/olean-pins.txt" "${K[@]}" / python3 -I "$rd/olean-pins.py" emit "$sealed/ws"
+logged cap-check.txt "${K[@]}" / python3 -I "$rd/olean-pins.py" check "$logs/olean-pins.txt" "$ws" --workspace "$workspace"
 logged cap-check.txt "${K[@]}" / env "TMPDIR=$checker_tmp" python3 -I "$chk" --relink "$snap" "$sealed/ws" \
-  "$work/ws" "$tc" "$sealed/toolchain"
+  "$ws" "$tc" "$sealed/toolchain"
 logged cap-check.txt "${K[@]}" "$sealed/ws" sha256sum --quiet --strict -c "$logs/sources.sha256"
 echo "the sealed sources match sources.sha256" | sudo tee -a "$logs/cap-check.txt"
 verify
@@ -524,7 +548,7 @@ read -ra tenv < <(consumer_env "$ht" "$ht/tmp")
 # toolchain's, no module in two of them; the modules are every root module. And the sources' search
 # path, from the builds' compiles (no Lake). Both are root's files, made before any consumer runs.
 plan plan "${K[@]}" / python3 -I "$chk" --replay-plan "$pin" "$sealed/toolchain" - --ws "$sealed/ws" --snapshot "$snap"
-rootfile "$checker_dir/src-path" "${K[@]}" / python3 -I "$chk" --src-path "$work/ws" "$sealed/ws" "$sealed/toolchain" \
+rootfile "$checker_dir/src-path" "${K[@]}" / python3 -I "$chk" --src-path "$ws" "$sealed/ws" "$sealed/toolchain" \
   "$logs/build.log" "$logs/generic-tests.log" "$logs/prereq-build.log"
 lean_path=$(cat "$checker_dir/plan/lean-path") src_path=$(cat "$checker_dir/src-path")
 IFS=: read -ra src_dirs <<< "$src_path"
@@ -655,7 +679,7 @@ echo "leanchecker: $kc_ok of ${#roots[@]} root modules replayed, the plan's each
 verify
 
 echo "scanning elaboration-time code (log: $logs/elab-scan.txt)"
-logged elab-scan.txt "${K[@]}" / python3 -I "$rd/elab-scan.py" --root "$work/ws" --toolchain "$tc" \
+logged elab-scan.txt "${K[@]}" / python3 -I "$rd/elab-scan.py" --root "$ws" --toolchain "$tc" \
   --toolchain "$sealed/toolchain" --log "$logs/build.log" --log "$logs/generic-tests.log" \
   --log "$logs/prereq-build.log" "$rd/elab-allow.tsv" "$sealed/ws" "$work/axiom"/axiom-closure-*.txt
 exit "$status"
