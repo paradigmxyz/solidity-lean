@@ -1231,7 +1231,7 @@ def invariantTests (c : Ctx) : T Unit := do
   -- literal (nat_lit), as in the elaborated form of an ordinary numeral, so only the instance differs.
   let r ← run (← invPkg "cf-inv-ofnat" "[96, 128, @OfNat.ofNat Nat (nat_lit 96) ⟨97⟩]") "608060"
   refused "runtime bytes with a byte whose OfNat instance is not instOfNatNat" r
-  check "it is named" (contains (why r) "runtimeBytes is not a list literal") (why r)
+  check "it is named" (contains (why r) "runtimeBytes is not a list of canonical Nat literals") (why r)
   let r ← run (← invPkg "cf-inv-ofnat-init" "[96, 128, 96]" (initLit := "[1, @OfNat.ofNat Nat (nat_lit 2) ⟨3⟩]")) "608060"
   refused "creation bytes with a byte whose OfNat instance is not instOfNatNat" r
   check "it is named" (contains (why r) "initBytes is not a list literal") (why r)
