@@ -175,6 +175,10 @@
 #   thread. The evidence for the memory cap is -M CAP on every compile's argv and in its trace
 #   (cap-check.txt); vm-peak.txt records each build's measured peak VmData against the backstop.
 #   RECEIPT_REV names the revision when the checkout has no .git (a git archive).
+#   RECEIPT_SLICE  an active systemd slice with a unit file (NAME.slice) for certifyTest's scope, which otherwise
+#   goes to systemd-run's default slice, outside the caller's: a caller that caps the whole
+#   receipt with a slice (its MemoryMax, CPUQuota and a deadline that stops it) names that slice,
+#   so certifyTest's scope sits under the same limits as the rest of the run.
 # Needs elan on PATH with leanprover/lean4:v4.35.0, /usr/bin/time, strace (5.3 or later, for
 # --seccomp-bpf), gzip, sudo, setpriv, useradd, userdel, pgrep, pkill, systemd-run, cgroup v2 and
 # kernel.yama.ptrace_scope 1 or more, and bwrap (/usr/bin/bwrap) that an unprivileged user with
@@ -193,6 +197,18 @@ cap=${2:-6000}
 [[ $cap =~ ^[0-9]+$ ]] || { echo "error: CAP $cap is not a number of MB" >&2; exit 2; }
 data_mb=${RECEIPT_DATA_MB:-131072}
 [[ $data_mb =~ ^[0-9]+$ ]] || { echo "error: RECEIPT_DATA_MB $data_mb is not a number of MB" >&2; exit 2; }
+slice=() slice_cg=
+if [[ -n ${RECEIPT_SLICE:-} ]]; then
+  [[ $RECEIPT_SLICE =~ ^[A-Za-z0-9_-]+\.slice$ ]] || { echo "error: RECEIPT_SLICE $RECEIPT_SLICE is not a slice name" >&2; exit 2; }
+  # A slice the caller defined (systemd makes any other slice name on demand, with no limits) and
+  # runs in, so it is active; certifyTest's cgroup must be inside its cgroup.
+  [[ $(systemctl show -p FragmentPath --value "$RECEIPT_SLICE") == /* ]] \
+    || { echo "error: RECEIPT_SLICE $RECEIPT_SLICE has no unit file" >&2; exit 2; }
+  slice=("--slice=$RECEIPT_SLICE")
+  slice_cg=$(systemctl show -p ControlGroup --value "$RECEIPT_SLICE")
+  [[ $(systemctl show -p ActiveState --value "$RECEIPT_SLICE") == active && $slice_cg == /*.slice ]] \
+    || { echo "error: RECEIPT_SLICE $RECEIPT_SLICE has no cgroup (not active)" >&2; exit 2; }
+fi
 [[ ! -e $out ]] || { echo "error: $out exists" >&2; exit 2; }
 # No process of the caller's but this script's ancestors may trace (or write the memory of) another.
 [[ $(cat /proc/sys/kernel/yama/ptrace_scope 2>/dev/null || echo 0) -ge 1 ]] \
@@ -523,9 +539,11 @@ done
 # the axiom pass read (the plan and src-path are root's), with no Lake.
 echo "running certifyTest in the delegated cgroup (log: $logs/certifyTest.log)"
 sudo sh -c 'f=$1; shift; exec "$@" > "$f" 2>&1' sh "$logs/certifyTest.log" \
-  systemd-run --scope --quiet -p Delegate=yes -p MemoryMax=12G -p MemorySwapMax=0 \
-  env "U=$ut" "G=$gt" "W=$sealed/ws" bash -c '
+  systemd-run --scope --quiet "${slice[@]}" -p Delegate=yes -p MemoryMax=12G -p MemorySwapMax=0 \
+  env "U=$ut" "G=$gt" "W=$sealed/ws" "S=$slice_cg" bash -c '
     d=/sys/fs/cgroup$(sed -n "s/^0:://p" /proc/self/cgroup)
+    echo "certifyTest cgroup: ${d#/sys/fs/cgroup}"
+    [ -z "$S" ] || case ${d#/sys/fs/cgroup}/ in "$S"/*) ;; *) echo "error: certifyTest is not under $S" >&2; exit 1 ;; esac
     chown "$U:$G" "$d" "$d/cgroup.procs" "$d/cgroup.subtree_control" "$d/cgroup.threads"
     cd "$W" && exec setpriv --reuid="$U" --regid="$G" --clear-groups --no-new-privs "$@"' bash \
   env -i "${tenv[@]}" "LEAN_PATH=$lean_path" "LEAN_SRC_PATH=$src_path" "LEAN_SYSROOT=$sealed/toolchain" \
