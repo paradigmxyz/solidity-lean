@@ -1104,6 +1104,13 @@ def invariantTests (c : Ctx) : T Unit := do
     (r.refusal == some ("fresh_byte_gate", `Certified.n.Final.runtimeBytes)) r.out
   -- The invariant gate's, which refuses before the module guard runs, not the main gate's.
   check "it is the invariant gate's refusal" ((r.json.getObjVal? "module_axioms").toOption.isNone) r.out
+  -- HEX that is not lowercase hex is the statement's form, not stale bytes, as in the main gate.
+  let r ← run (← invPkg "cf-inv-upperhex" "[96, 128, 96]") "6080F4"
+  refused "a storage invariant with HEX that is not lowercase hex" r
+  check "it is named" (contains (why r) "fresh-byte gate: HEX is not lowercase hex") (why r)
+  check "its record names the statement's form, not the fresh-byte gate"
+    (r.refusal == some ("statement_form", `Certified.n.Final.Statement)) r.out
+  check "it is the invariant gate's refusal" ((r.json.getObjVal? "module_axioms").toOption.isNone) r.out
   let r ← run (← invPkg "cf-inv-othercode" "[96, 128, 96]" (other := some "otherOf code")) "608060"
   refused "a storage invariant whose shape runs other code than the scanned literal" r
   -- The fresh-byte gate reads the second shape too (TranslationAt is a certified shape of the bytes).
