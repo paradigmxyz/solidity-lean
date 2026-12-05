@@ -26,6 +26,10 @@ registered premise:
 * a premise in any other position (inside data, a decision, an indexed or recursive inductive, past
   the unfolding budget) is refused: its polarity is unknown.
 
+check-final passes no candidates: a witness premise there is covered by the statement's checked
+non-vacuity companion (Certify/Audit/NonVacuity.lean) or refused. The candidate search remains for
+`#certify_premises`.
+
 Premises are recognised by name (the registry below and the name patterns of `kindByName`) and by
 the repository's convention for them, a docstring that says "Named hypothesis". The registry is
 the one place to add a premise. -/
@@ -339,19 +343,6 @@ def fvarsOf (e : Expr) : MetaM (Std.HashSet FVarId) := do
   e.forEach fun x => if x.isFVar then r.modify (·.insert x.fvarId!) else pure ()
   r.get
 
-/-- The candidate witnesses: the theorems (name and type) of `closure` (final's constant closure,
-which the kernel replay checks) declared by a module `sel` picks. A theorem outside the closure is
-never replayed, so it is never a witness. -/
-def candidatesIn (env : Environment) (closure : Std.HashMap Name ConstantInfo) (sel : Name → Bool) :
-    Array (Name × Expr) := Id.run do
-  let mut out := #[]
-  for (n, ci) in closure do
-    if let .thmInfo t := ci then
-      if t.levelParams.isEmpty then
-        if let some i := env.getModuleIdxFor? n then
-          if let some m := env.header.moduleNames[i.toNat]? then
-            if sel m then out := out.push (n, t.type)
-  return out.qsort fun a b => a.1.toString < b.1.toString
 
 /-- The candidate whose type is `inst`: syntactically, else up to definitional unfolding. A type
 that names a constant the audit's environment lacks is no witness. -/
@@ -464,10 +455,11 @@ partial def sat (e : Expr) (fuel : Nat := 1024) : AuditM (Option Expr) := do
       -- `B a`: evaluated, not instantiated (`∀ kv ∈ [], …` holds, and asks for no member).
       if let some r ← satBounded b fuel then return r
       opaqueAtom "the type of a binder" #[t]
+      -- The binder itself must have an inhabitant, hypothesis below it or not: `∀ x : Empty, False`
+      -- holds of nothing.
       withLocalDecl n bi t fun x => do
-        match ← sat (b.instantiate1 x) (fuel - 1) with
-        | none => return none
-        | some r => return some (← mkExistsFVar x r)
+        let r := (← sat (b.instantiate1 x) (fuel - 1)).getD (mkConst ``True)
+        return some (← mkExistsFVar x r)
   | .letE _ _ v b _ => sat (b.instantiate1 v) (fuel - 1)
   | _ =>
     let some c := e.getAppFn.constName? | do
@@ -834,13 +826,25 @@ def audit (stmt : Expr) (candidates : Array (Name × Expr)) (covered? : Option N
   return (fs, some ("the statement rests on a premise it does not prove: " ++
     "; ".intercalate (bad.toList.map (·.describe))))
 
-/-- The audit in an environment, as `check-final` runs it. -/
-def auditIO (env : Environment) (stmt : Expr) (candidates : Array (Name × Expr)) :
-    IO (Array Finding × Option String) := do
-  let act : MetaM (Array Finding × Option String) := audit stmt candidates
-  let (r, _) ← (act.run' {} {}).toIO
-    { fileName := "check-final", fileMap := default, maxHeartbeats := 0 } { env }
-  return r
+/-- check-final's budget for one walk over a statement (this audit, and the non-vacuity instance
+`NonVacuity.check` builds), in thousands of heartbeats as `maxHeartbeats`, counted from the walk's
+start. A command line has no enclosing limit to lower: this is the walk's only one. -/
+def walkHeartbeats : Nat := 2000000
+
+/-- The context check-final runs a walk in: at most `walkHeartbeats` thousand heartbeats from now,
+so the modules imported before do not count. -/
+def walkContext : IO Core.Context := do
+  return { fileName := "check-final", fileMap := default, maxHeartbeats := walkHeartbeats * 1000,
+           initHeartbeats := ← IO.getNumHeartbeats }
+
+/-- The audit in an environment, as `check-final` runs it (`walkContext`); an audit that runs out
+of its budget or throws is a refusal. -/
+def auditIO (env : Environment) (stmt : Expr) (candidates : Array (Name × Expr))
+    (covered? : Option Name := none) : IO (Array Finding × Option String) := do
+  let act : MetaM (Array Finding × Option String) := audit stmt candidates covered?
+  match ← ((act.run' {} {}).toIO (← walkContext) { env }).toBaseIO with
+  | .ok (r, _) => return r
+  | .error e => return (#[], some s!"the audit failed within its budget of {walkHeartbeats} thousand heartbeats: {e}")
 
 /-! ## `#certify_premises NAME`: the audit of one constant, in a file -/
 

@@ -185,4 +185,73 @@ where
       let x ← wslots c; let y ← go t; let z ← go e
       pure (x.1 ++ y.1 ++ z.1, x.2 ++ y.2 ++ z.2)
 
+/-! ## The mapping slots the spec reads, and each function's premise -/
+
+section
+open Lean
+
+/-- A natural number literal. -/
+partial def natLit? (e : Expr) : Option Nat :=
+  match e.consumeMData with
+  | .lit (.natVal n) => some n
+  | e => if e.isAppOfArity ``OfNat.ofNat 3 then natLit? e.appFn!.appArg! else none
+
+/-- The `.entry (.slot N) _` (first) and `.entry (.entry (.slot N) _) _` (second) slots in `e`. -/
+partial def entrySlots (e : Expr) (acc : List Nat × List Nat) : List Nat × List Nat :=
+  let acc :=
+    if e.isAppOfArity ``SolidCore.Spec.Place.entry 2 then
+      let b := e.appFn!.appArg!
+      if b.isAppOfArity ``SolidCore.Spec.Place.slot 1 then
+        match natLit? b.appArg! with
+        | some n => (n :: acc.1, acc.2)
+        | none => acc
+      else if b.isAppOfArity ``SolidCore.Spec.Place.entry 2 then
+        let b' := b.appFn!.appArg!
+        if b'.isAppOfArity ``SolidCore.Spec.Place.slot 1 then
+          match natLit? b'.appArg! with
+          | some n => (acc.1, n :: acc.2)
+          | none => acc
+        else acc
+      else acc
+    else acc
+  match e with
+  | .app f a => entrySlots a (entrySlots f acc)
+  | .lam _ t b _ | .forallE _ t b _ => entrySlots b (entrySlots t acc)
+  | .letE _ t v b _ => entrySlots b (entrySlots v (entrySlots t acc))
+  | .mdata _ b | .proj _ _ b => entrySlots b acc
+  | _ => acc
+
+/-- The mapping slots the exported spec reads (spec_connect.py's `spec_mapping_slots`): every
+`.entry (.slot N) _` and `.entry (.entry (.slot N) _) _` of the bundle's definition and the
+definitions of its module it reaches, as (slots of mappings, slots of mappings of mappings). -/
+def specSlots (bundle : Name) : CoreM (List Nat × List Nat) := do
+  let env ← getEnv
+  let mod := env.getModuleIdxFor? bundle
+  let mut todo := [bundle]
+  let mut seen : NameSet := {}
+  let mut acc : List Nat × List Nat := ([], [])
+  while !todo.isEmpty do
+    let c := todo.head!
+    todo := todo.tail!
+    if seen.contains c then continue
+    seen := seen.insert c
+    let some v := (env.find? c).bind (·.value?) | continue
+    for d in v.getUsedConstants do
+      if env.getModuleIdxFor? d == mod && !seen.contains d then todo := d :: todo
+    acc := entrySlots v acc
+  let nested := acc.2.eraseDups
+  return (acc.1.eraseDups.filter (· ∉ nested), nested)
+
+/-- **The mapping slots of a function's connected theorem**: its tree's and its spec's, the slots of
+mappings of mappings apart, each sorted, as the spec connection states each function's footprint
+row (Certify/SpecConnect/Footprint.lean); `none` when the tree hashes a key into a slot that is not a
+literal. -/
+def fnSlots (t : Tree) (specSl : List Nat × List Nat) : Option (List Nat × List Nat) := do
+  let sl ← treeSlots t
+  let nested := (sl.2 ++ specSl.2).eraseDups
+  let lits := ((sl.1 ++ specSl.1).eraseDups.filter (· ∉ nested)).mergeSort
+  pure (lits, nested.mergeSort)
+
+end
+
 end Certify.SpecConnect

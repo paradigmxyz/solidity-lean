@@ -273,12 +273,100 @@ structure SpecManifestJ where
   bytecodeSha256 : String
   deriving FromJson, ToJson
 
-/-- `spec::SpecExport`, the `spec_export` document's body. -/
+/-- `manifest::Remapping`. -/
+structure RemappingJ where
+  context : String
+  «prefix» : String
+  path : String
+  deriving FromJson, ToJson
+
+/-- `manifest::SourceFile`. -/
+structure SourceFileJ where
+  path : String
+  sha256 : String
+  deriving FromJson, ToJson
+
+/-- `spec::SpecClosure` as the document writes it, before it is checked: what `SpecClosureJ`'s
+decoder reads first. -/
+structure SpecClosureWire where
+  remappings : List RemappingJ
+  source_closure_sha256 : String
+  sources : List SourceFileJ
+  deriving FromJson
+
+/-- `spec::SpecClosure`: the files an export read and the remappings it resolved imports with
+(schema 2.4). It is decoded only checked (its `FromJson`, after `SpecClosureJ.problems`). -/
+structure SpecClosureJ where
+  remappings : List RemappingJ
+  source_closure_sha256 : String
+  sources : List SourceFileJ
+  deriving ToJson
+
+/-- `n` as 8 big-endian bytes. -/
+private def be64 (n : Nat) : ByteArray :=
+  [56, 48, 40, 32, 24, 16, 8, 0].foldl (fun b s => b.push (n >>> s).toUInt8) .empty
+
+/-- A length-prefixed field: its UTF-8 byte length (`be64`) and its bytes. -/
+private def lenField (s : String) : ByteArray := be64 s.utf8ByteSize ++ s.toUTF8
+
+/-- The 32 bytes of a SHA-256 written as 64 lowercase hex digits (the form checks each is). -/
+private def shaBytes (s : String) : ByteArray :=
+  let v (c : Char) : Nat := if c.isDigit then c.toNat - '0'.toNat else c.toNat - 'a'.toNat + 10
+  let cs := s.toList.toArray
+  (List.range (cs.size / 2)).foldl (fun b i => b.push (v cs[2 * i]! * 16 + v cs[2 * i + 1]!).toUInt8) .empty
+
+/-- The closure's digest, `manifest::closure_sha256` in solar's schema: the bytes
+`solar-certify closure 2` and a zero byte; the number of sources (`be64`); each source, sorted by
+path (code points, which is UTF-8 byte order), as its path (`lenField`) and the 32 bytes of its
+digest; the number of remappings; each remapping, in order, as its context, prefix and path
+(`lenField` each). A closure that names one path twice has none. -/
+def SpecClosureJ.digest (c : SpecClosureJ) : String :=
+  let sorted := c.sources.toArray.qsort (·.path < ·.path)
+  let srcs := sorted.foldl (fun b s => b ++ lenField s.path ++ shaBytes s.sha256) (be64 sorted.size)
+  let rems := c.remappings.foldl (fun b r => b ++ lenField r.context ++ lenField r.prefix ++ lenField r.path)
+    (be64 c.remappings.length)
+  Certify.Sha256.hexDigest ("solar-certify closure 2".toUTF8.push 0 ++ srcs ++ rems)
+
+/-- What a closure states that does not hold, as `spec::SpecClosure::validate` in solar's schema
+finds it, in its order and words: each path listed again after its first listing, then (only when
+no path is listed twice, since such a closure has no digest) a `source_closure_sha256` other than
+`SpecClosureJ.digest`. -/
+def SpecClosureJ.problems (c : SpecClosureJ) : List String :=
+  let (_, twice) := c.sources.foldl (init := (([] : List String), ([] : List String)))
+    fun (seen, why) s =>
+      if seen.contains s.path then (seen, why ++ [s!"source {s.path} is listed twice"]) else (s.path :: seen, why)
+  if !twice.isEmpty then twice
+  else
+    let d := c.digest
+    if d == c.source_closure_sha256 then []
+    else [s!"source_closure_sha256 {c.source_closure_sha256} is not {d}, the digest of its sources and remappings"]
+
+/-- The closure `w` states, refused with what it states that does not hold
+(`SpecClosureJ.problems`): a source listed twice, or a `source_closure_sha256` that is not its
+digest. -/
+def SpecClosureJ.ofWire (w : SpecClosureWire) : Except String SpecClosureJ :=
+  let c : SpecClosureJ :=
+    { remappings := w.remappings, source_closure_sha256 := w.source_closure_sha256, sources := w.sources }
+  match c.problems with
+  | [] => .ok c
+  | why => .error ("; ".intercalate why)
+
+/-- A closure is decoded checked (`SpecClosureJ.ofWire`), so every decoded `SpecExportJ` carries a
+closure solar's reader accepts, whichever path decodes it: `decodeSpecExport`, or a part's
+`PartM.document?` (the `spec` and `spec_connect` parts), before any bundle is defined. -/
+instance : FromJson SpecClosureJ := ⟨fun j => do SpecClosureJ.ofWire (← fromJson? j)⟩
+
+/-- `spec::SpecExport`, the `spec_export` document's body. Its closure is checked as it is decoded
+(`FromJson SpecClosureJ`). -/
 structure SpecExportJ where
   manifest : SpecManifestJ
   contracts : List ContractExportJ
   trusted : List String
+  /-- The import closure the export read, or `none` until solar-verify writes it. -/
+  closure : Option SpecClosureJ
   deriving FromJson, ToJson
+
+instance : Certify.Schema.AboutContract SpecExportJ := ⟨fun e => .exports (e.contracts.map (·.name)).toArray⟩
 
 end SpecJson
 
@@ -327,7 +415,10 @@ def ContractExport.ofWire (c : ContractExportJ) : Except String ContractExport :
 
 /-- A `spec_export` body decoded once: its whole shape checked against its form
 (`Schema.Form.specExport`: every field and no other, each `Int` a decimal string and each `u32` a
-number of its width), then read into `SpecExportJ` by the derived decoders. -/
+number of its width), then read into `SpecExportJ` by the derived decoders, whose closure decoder
+refuses a closure that lists a source twice or whose `source_closure_sha256` is not its digest
+(`SpecClosureJ.ofWire`), as solar's reader refuses it. A part reads the document the same way
+(`PartM.document?`: the form when the document is read, then the same decoders). -/
 def decodeSpecExport (body : Json) : Except String SpecExportJ := do
   Schema.checkForm "spec_export" Schema.Form.specExport body
   (fromJson? body).mapError ("spec_export: " ++ ·)

@@ -27,6 +27,9 @@ inductive Fault where
   | exec (k : Nat)
   /-- Reading shard K's record throws once its worker exited (the other workers may still run). -/
   | record (k : Nat)
+  /-- Once `check-final` has read its request, the request's file is replaced with the bytes of the file
+  beside it named `<request>.swap`, so a test can show the report names the bytes it read. -/
+  | swapRequest
   deriving BEq, Repr
 
 /-- A fault as the test executable's `--fault KIND K` names it. -/
@@ -37,6 +40,7 @@ def Fault.parse? (kind k : String) : Option Fault := do
   | "spawn" => some (.spawn n)
   | "exec" => some (.exec n)
   | "record" => some (.record n)
+  | "swap-request" => if n == 0 then some .swapRequest else none
   | _ => none
 
 /-- What a command may read and which faults it runs with. -/

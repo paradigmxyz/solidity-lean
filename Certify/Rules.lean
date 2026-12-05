@@ -9,6 +9,8 @@ import Verify.Spec.PackedFacts
 import Verify.Spec.MulFacts
 import Verify.ShapeSpecExport
 import Verify.ShapeSpecExportTac
+import W1Proofs.Tactic
+import W1Proofs.Segment
 
 /-!
 # Certify's rule sets and `certify_vc`
@@ -48,8 +50,9 @@ Or.inr (by simp ..)`, `simp [..] at hi <;> omega`). It works as Veil's VC tactic
    products and words follow as unsafe rules, most likely first.
 4. **It fails loudly.** A leaf no rule closes is an error that prints the leaf; a run out of
    heartbeats is an error naming the generator and the budget (`set_option certify.maxHeartbeats N`,
-   in thousands as `maxHeartbeats`; `0` keeps the enclosing `maxHeartbeats`), never a silent
-   timeout. `set_option trace.certify true` reports the generator chosen and the definitions unfolded.
+   in thousands as `maxHeartbeats`, never above what is left of the enclosing `maxHeartbeats`; `0`
+   keeps the enclosing limit), never a silent timeout. `set_option trace.certify true` reports the
+   generator chosen and the definitions unfolded.
 -/
 
 namespace SolidCore.Spec
@@ -140,10 +143,11 @@ elab "certify_close" : tactic => do
 
 /-! ## What `certify_vc` unfolds -/
 
-/-- The types of the spec data `certify_vc` unfolds. -/
+/-- The types of the spec data `certify_vc` unfolds: the spec's, and the loop route's sequents
+(`Verify.LoopSource.Equiv.Inv.Seq`, named here without importing the loop library). -/
 def specDataTypes : Array Name :=
   #[``SolidCore.Spec.Bundle, ``SolidCore.Spec.FnSpec, ``SolidCore.Refinement.Generic.Tree,
-    ``SolidCore.Spec.Ctx]
+    ``SolidCore.Spec.Ctx, `Verify.LoopSource.Equiv.Inv.Seq]
 
 /-- The roots of the libraries the checks are built on: their spec data (such as the loop route's
 `TreeLoop.ctx0`) is never an entry's. -/
@@ -215,21 +219,48 @@ def meetsTactic (ds : Syntax.TSepArray `Lean.Parser.Tactic.simpLemma ",") (fixed
   SolidCore.Spec.seqTactics (pre ++ #[intro] ++
     (← SolidCore.Spec.treeMeetsStepsWith ds (← `(tactic| certify_close)) true))
 
+/-- The generator of a loop sequent's validity (`Verify.LoopSource.Equiv.Inv.Seq.Valid q`, the
+loop route's obligations): `Seq.Valid` and the sequent unfolded, then the word normalizer. The
+loop library defines it (`Certify/Rules/Seq.lean`, `macro_rules` for this syntax), so that this
+module does not import the loop route; without that module the generator is an error. -/
+syntax (name := certifyVcSeq) "certify_vc_seq" : tactic
+
+/-- The precondition of a witness call with explicit calldata and storage (`Pre b fs ctx
+⟨slotValue st, Ghost.zero, t⟩ {calldata := Abi.calldata sel args, ..} args`, the loop route's
+non-vacuity witness), when `spec_pre_zero`'s zero storage does not apply: the calldata's size,
+selector and words by their equations, the timestamp by evaluation, and the requires and invariants
+by the spec's equations. -/
+macro "certify_pre_witness" "[" ds:Lean.Parser.Tactic.simpLemma,* "]" : tactic => `(tactic| (
+  refine ⟨⟨by decide, SolidCore.Refinement.Shapes.selectorOf_calldata (by decide) _ _ _, ?_⟩, rfl, ?_, ?_, ?_⟩
+  · dsimp only
+    rw [SolidCore.Spec.words_calldata] <;> first | decide | simp
+  · first | decide | simp [$ds,*]
+  · simp [$ds,*, certify_spec, SolidCore.Refinement.slotValue]
+  · simp [$ds,*, certify_spec, SolidCore.Refinement.slotValue]))
+
 /-- The caller's intros of a goal from every caller (`TreeMeetsFrom`, `TreeSucceedsAt`). -/
 def callerIntro : MacroM (Array (TSyntax `tactic)) := return #[
   ← `(tactic| intro a ha hne),
   ← `(tactic| have hca : a % 2 ^ 256 = a := Nat.mod_eq_of_lt (by omega))]
 
-/-- Run `k` (the generator `what`) within `certify.maxHeartbeats`; running out of heartbeats or
-recursion depth is an error naming the generator, the budget and the goal. -/
+/-- Run `k` (the generator `what`) within `certify.maxHeartbeats`, never past what is left of the
+enclosing `maxHeartbeats` (under `#certify`, the request's): the option only lowers the limit. Running out
+of heartbeats or recursion depth is an error naming the generator, the limit it ran into (`maxRecDepth`
+for the recursion depth, else the heartbeat budget) and the goal. -/
 def withBudget (what : String) (k : TacticM Unit) : TacticM Unit := do
   let b := certify.maxHeartbeats.get (← getOptions)
   let g ← getMainGoal
   let mh ← getMaxHeartbeats
+  let c ← readThe Core.Context
+  let used := (← IO.getNumHeartbeats) - c.initHeartbeats
+  let own := b * 1000
+  -- `maxHeartbeats` 0 is no limit; what is left of a limit is at least one heartbeat, never 0.
+  let lim := if mh == 0 then own else max 1 (min own (mh - used))
   let budget := if b == 0 then s!"maxHeartbeats {mh / 1000}"
+    else if lim < own then s!"certify.maxHeartbeats {b}, lowered to what is left of maxHeartbeats {mh / 1000}"
     else s!"certify.maxHeartbeats {b}"
   let run : TacticM Unit := if b == 0 then k else
-    withTheReader Core.Context (fun c => { c with maxHeartbeats := b * 1000 }) (withCurrHeartbeats k)
+    withTheReader Core.Context (fun c => { c with maxHeartbeats := lim }) (withCurrHeartbeats k)
   let run : TacticM Unit := do
     run
     -- A nested `by` that fails elaborates to `sorry` with its error; Aesop can drop that error
@@ -238,7 +269,10 @@ def withBudget (what : String) (k : TacticM Unit) : TacticM Unit := do
       throwError "certify_vc: {what} left a `sorry` in the proof of{indentD (MessageData.ofGoal g)}"
   tryCatchRuntimeEx run fun e => do
     if e.isRuntime then
-      throwError "certify_vc: {what} ran out of its budget ({budget}) on{indentD (MessageData.ofGoal g)}\n{e.toMessageData}"
+      -- The limit it ran into: the recursion depth, or the heartbeats.
+      let depth := (← readThe Core.Context).maxRecDepth
+      let limit := if e.isMaxRecDepth then s!"maxRecDepth {depth}" else budget
+      throwError "certify_vc: {what} ran out of its budget ({limit}) on{indentD (MessageData.ofGoal g)}\n{e.toMessageData}"
     else
       throwError "certify_vc: {what} does not prove the goal{indentD (MessageData.ofGoal g)}\n{e.toMessageData}"
 
@@ -246,9 +280,28 @@ def withBudget (what : String) (k : TacticM Unit) : TacticM Unit := do
 def conclusionHead (t : Expr) : MetaM (Option Name) :=
   forallTelescope t fun _ b => return b.getAppFn.constName?
 
+/-- The layer runs of a backend stage proof. -/
+def stageRuns : List Name := [``SolarTV.EVM.Program.run, ``SolarTV.MIR.Lowered.Module.run]
+
+/-- Whether the goal is a backend stage's run goal: two runs of exported programs that end alike
+(`run o p call n = run o q call m`), or a run that ends (`(run o p call n).isSome = true`). -/
+def isStageRun (tgt : Expr) : MetaM Bool :=
+  forallTelescope tgt fun _ b => do
+    let isRun := fun (e : Expr) => stageRuns.any e.isAppOf
+    match b.eq? with
+    | some (_, l, r) =>
+      return (isRun l && isRun r) ||
+        (r.isConstOf ``Bool.true && l.isAppOf ``Option.isSome && isRun l.appArg!)
+    | none => return false
+
+/-- Whether the goal is a cut-point segment obligation (`SegRel Ag Rel (seg ..) (seg ..)`). -/
+def isSegment (tgt : Expr) : Bool := tgt.isAppOf ``SolarTV.CutPoint.SegRel
+
 /-- `certify_vc` (`certify_vc [h, ..]` with extra simp lemmas): prove the goal by the generator its
-head selects, or fail with the unsolved goal. See the module's documentation. -/
-syntax (name := certifyVc) "certify_vc" (" [" Lean.Parser.Tactic.simpLemma,* "]")? : tactic
+head selects, or fail with the unsolved goal. See the module's documentation. A segment obligation
+of a cut-point stage proof takes its cut tests' equations as the lemmas and its relation lemmas
+after `with` (`certify_vc [cut_mk, ..] with [mk1, ..]`). -/
+syntax (name := certifyVc) "certify_vc" (" [" Lean.Parser.Tactic.simpLemma,* "]")? (" with " "[" ident,* "]")? : tactic
 
 @[tactic certifyVc] def evalCertifyVc : Tactic := fun stx => withMainContext do
   -- The optional group ` [ lemmas ]` is a node of three (bracket, lemmas, bracket), or empty.
@@ -256,12 +309,27 @@ syntax (name := certifyVc) "certify_vc" (" [" Lean.Parser.Tactic.simpLemma,* "]"
     if stx[1].getNumArgs == 3 then stx[1][1].getSepArgs.map (⟨·⟩) else #[]
   -- The target without the annotations `intro` and `have` may leave on it.
   let tgt := (← instantiateMVars (← getMainTarget)).consumeMData.cleanupAnnotations
+  -- A backend stage's run goal: symbolic execution of both runs (`sym_exec`, W1Proofs/Tactic.lean),
+  -- whose steps resolve where the goal is stated; a path whose ends differ is its error.
+  if ← isStageRun tgt then
+    trace[certify] "generator sym_exec"
+    withBudget "sym_exec" (evalTactic (← `(tactic| sym_exec)))
+    return
+  -- A segment between cut points of a stage whose programs loop: symbolic execution of both
+  -- segments (`sym_seg`, W1Proofs/Segment.lean), closing a pair of cut points by a relation lemma;
+  -- segments whose ends differ are its error.
+  if isSegment tgt then
+    let mks : Array Ident := if stx[2].getNumArgs == 4 then stx[2][2].getSepArgs.map (⟨·⟩) else #[]
+    trace[certify] "generator sym_seg"
+    withBudget "sym_seg" (evalTactic (← `(tactic| sym_seg [$extra,*] [$mks,*])))
+    return
   let head := tgt.getAppFn.constName?
   let concl ← conclusionHead tgt
   let isTree := head == some ``SolidCore.Spec.TreeMeetsFixed || head == some ``SolidCore.Spec.TreeMeets ||
     head == some ``SolidCore.Spec.TreeSucceeds || head == some ``SolidCore.Spec.TreeMeetsFrom ||
     head == some ``SolidCore.Spec.Pre || head == some ``SolidCore.Spec.Bundle.satAll ||
-    concl == some ``SolidCore.Spec.TreeSucceedsAt
+    concl == some ``SolidCore.Spec.TreeSucceedsAt ||
+    head == some `Verify.LoopSource.Equiv.Inv.Seq.Valid
   -- A tree VC unfolds what its goal reaches; any other goal also what its hypotheses reach.
   let mut es := #[tgt]
   unless isTree do
@@ -272,6 +340,27 @@ syntax (name := certifyVc) "certify_vc" (" [" Lean.Parser.Tactic.simpLemma,* "]"
   let ds ← vcLemmas names extra
   let nested ← findHyp ``SolidCore.Spec.NestedSlotsSeparated
   let flat ← findHyp ``SolidCore.Spec.MapSlotsSeparated
+  -- A goal `False` with the ensures of a call as a hypothesis (`Bundle.satAll`): the ensures
+  -- evaluated on the call by the spec's equations, then decided (the loop route's non-vacuity
+  -- witness: a success the postcondition rejects).
+  -- When it does not prove the goal, the goal goes to the generator its head selects, as before.
+  if tgt.isConstOf ``False then
+    if let some h ← findHyp ``SolidCore.Spec.Bundle.satAll then
+      let closed ← withMainContext do
+        let some d := (← getLCtx).findFromUserName? h.getId | return false
+        return !(← instantiateMVars d.type).hasFVar
+      if closed then
+        let s ← saveState
+        try
+          withBudget "refute_ensures" do
+            evalTactic (← `(tactic| (
+              simp [$ds,*, SolidCore.Spec.Bundle.satAll, SolidCore.Spec.Bundle.sat, SolidCore.Spec.eval,
+                SolidCore.Spec.slotOf, SolidCore.Spec.mkEnv, SolidCore.Spec.Env.cur, SolidCore.Spec.BinOp.apply,
+                SolidCore.Spec.Ty.ofBits, SolidCore.Refinement.slotValue] at $h:ident
+              all_goals (revert $h:ident; decide))))
+          trace[certify] "generator refute_ensures"
+          return
+        catch _ => s.restore
   let (what, tac) ← match head with
   | some ``SolidCore.Spec.TreeMeetsFixed =>
     match nested, flat with
@@ -290,8 +379,13 @@ syntax (name := certifyVc) "certify_vc" (" [" Lean.Parser.Tactic.simpLemma,* "]"
   | some ``SolidCore.Spec.TreeMeetsFrom =>
     let ds' := Syntax.TSepArray.ofElems (ds.getElems.push (← `(Lean.Parser.Tactic.simpLemma| hca)))
     pure ("tree_meets_fixed from every caller", ← liftMacroM (do meetsTactic ds' true (← callerIntro)))
-  | some ``SolidCore.Spec.Pre => pure ("spec_pre_zero", ← `(tactic| spec_pre_zero [$ds,*]))
+  | some ``SolidCore.Spec.Pre => pure ("spec_pre_zero", ← `(tactic| first
+      | spec_pre_zero [$ds,*]
+      | certify_pre_witness [$ds,*]))
   | some ``SolidCore.Spec.Bundle.satAll => pure ("spec_sat", ← `(tactic| (spec_sat [$ds,*]; done)))
+  | some `Verify.LoopSource.Equiv.Inv.Seq.Valid => pure ("certify_vc_seq", ← `(tactic| (
+      simp only [$(mkCIdent `Verify.LoopSource.Equiv.Inv.Seq.Valid):ident, $ds,*]
+      certify_vc_seq)))
   | _ =>
     if concl == some ``SolidCore.Spec.TreeSucceedsAt then
       pure ("tree_succeeds_try from every caller", ← liftMacroM (do

@@ -25,11 +25,11 @@ register_simp_attr certify_arith
 
 declare_aesop_rule_sets [certify, certify_leaf]
 
-/-- The heartbeat budget (in thousands, as `maxHeartbeats`) of one `certify_vc` call; `0` keeps the
-enclosing `maxHeartbeats`. -/
+/-- The heartbeat budget (in thousands, as `maxHeartbeats`) of one `certify_vc` call, never above what is
+left of the enclosing `maxHeartbeats`: it only lowers the limit; `0` keeps the enclosing limit. -/
 register_option certify.maxHeartbeats : Nat := {
   defValue := 0
-  descr := "(certify) heartbeats, in thousands, one certify_vc call may use (0: maxHeartbeats)"
+  descr := "(certify) heartbeats, in thousands, one certify_vc call may use; only lowers maxHeartbeats"
 }
 
 initialize Lean.registerTraceClass `certify

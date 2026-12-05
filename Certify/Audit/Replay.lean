@@ -1,4 +1,5 @@
 import Certify.Audit.Cgroup
+import Certify.Audit.Canon
 
 /-! # `certify replay`: the kernel replay of a theorem's constant closure
 
@@ -9,7 +10,10 @@ certifyTest --certify replay-account PREFIX N FILE --theorem THEOREM --statement
 ```
 
 `replay` imports MODULE with every olean part (private ones included) and checks:
-* THEOREM is a theorem whose type is exactly the constant STATEMENT;
+* THEOREM is a theorem whose type is exactly the constant STATEMENT, and beside it (in THEOREM's
+  namespace) the non-vacuity companion `satisfiable` is a theorem whose type is exactly the
+  constant `Satisfiable` (docs/CERTIFICATION_TARGET.md, "Non-vacuity"); a replay without it is
+  refused, and the closure replayed is the union of both;
 * THEOREM's closure, every constant its type and value mention and theirs, down to Init, with each
   inductive's whole mutual block, constructors and recursors, and each constructor's and recursor's
   inductive, holds no unsafe or partial constant (the kernel replay would skip it) and no axiom
@@ -36,8 +40,9 @@ repeated or incomplete option is a usage error.
 `replay-account` (which `replay` runs on its records; a command of the test executable only, since it
 writes a receipt without running the kernel) counts the replay only when every shard
 exits 0, reports its memory admission (one ADMITTED line) and reports replaying the closure of THEOREM as shard K of N without a test-only defect, all
-shards planned the same closure (sorted, each constant once, THEOREM a theorem of it), it holds no
-axiom beyond the three, and the shards' checked proofs are an exact disjoint union of its theorems;
+shards planned the same closure (sorted, each constant once, THEOREM a theorem of it), every shard
+names the companion with its statement (one `COMPANION NS.satisfiable : NS.Satisfiable` line) and
+the closure holds both, it holds no axiom beyond the three, and the shards' checked proofs are an exact disjoint union of its theorems;
 and only when this executable's kernel is the toolchain DIR's (the same Lean commit). It then
 writes FILE, the receipt (JSON: the closure's count, digest, kinds and constants, its axioms, each
 shard, the checker and the tool with their digests, in the order and form the record has held it),
@@ -111,6 +116,9 @@ structure Plan where
   header : String
   /-- The axioms of the closure beyond the three, if any. -/
   bad : List Name
+  /-- The non-vacuity companion replayed with the theorem: its name, its statement and its group,
+  when the environment holds one. -/
+  companion : Option (Name × Name × Name) := none
 
 def Plan.text (p : Plan) : String :=
   String.join <| (p.names.zip p.groups).toList.map fun (n, g) => s!"{n} {g} {kindOf p.closure[n]!}\n"
@@ -146,6 +154,12 @@ def runShard (p : Plan) (k n : Nat) : IO (UInt32 × String × Array Name) := do
       | return ((1 : UInt32), out ++ s!"replay: {p.thm} is not a theorem of the replayed environment\n", proofs)
     unless t.type == .const p.stmt [] do
       return ((1 : UInt32), out ++ s!"replay: the replayed type of {p.thm} is not exactly {p.stmt}\n", proofs)
+  if let some (c, cs, cg) := p.companion then
+    if mine cg then
+      let some (.thmInfo t) := replayed.find? c
+        | return ((1 : UInt32), out ++ s!"replay: the companion {c} is not a theorem of the replayed environment\n", proofs)
+      unless t.type == .const cs [] do
+        return ((1 : UInt32), out ++ s!"replay: the replayed type of the companion {c} is not exactly {cs}\n", proofs)
   out := out ++ s!"REPLAYED {p.names.size} constants, {proofs.size} theorem proofs, of the closure of {p.thm} (shard {k} of {n})\n"
   return ((0 : UInt32), out, proofs)
 
@@ -157,7 +171,24 @@ def plan (env : Environment) (thm stmt : Name) (tamper : Option (Name × Name)) 
   unless rootThm.type == .const stmt [] do
     throw s!"the type of {thm} is not exactly {stmt}: {rootThm.type}"
   let mut closure ← closureOf env thm
-  let mut header := ""
+  let some stmtSha := Certify.Audit.statementSha256? env stmt
+    | throw s!"{stmt} is not a definition with a value"
+  let mut header := s!"STATEMENT_SHA256 {stmtSha}\n"
+  -- The non-vacuity companion, NS.satisfiable : NS.Satisfiable beside NS.final, is replayed with
+  -- it: the closure is the union of both, accounted as one. A replay without it is refused.
+  let compThm := thm.getPrefix ++ `satisfiable
+  let compStmt := thm.getPrefix ++ `Satisfiable
+  let companion? ← match env.find? compThm with
+    | some (.thmInfo ct) =>
+      unless ct.type == .const compStmt [] do
+        throw s!"the type of the companion {compThm} is not exactly {compStmt}: {ct.type}"
+      for (n, ci) in ← closureOf env compThm do
+        closure := closure.insert n ci
+      header := header ++ s!"COMPANION {compThm} : {compStmt}\n"
+      pure (some (compThm, compStmt))
+    | some _ => throw s!"{compThm} is not a theorem"
+    -- Every published theorem has its companion (docs/CERTIFICATION_TARGET.md, "Non-vacuity").
+    | none => throw s!"the non-vacuity companion {compThm} : {compStmt} is missing: a published theorem is replayed with it"
   if let some (n, d) := tamper then
     let some (.thmInfo t) := closure[n]? | throw s!"--tamper: {n} is not a theorem of the closure"
     let some (.thmInfo dt) := env.find? d | throw s!"--tamper: {d} is not a theorem"
@@ -177,7 +208,8 @@ def plan (env : Environment) (thm stmt : Name) (tamper : Option (Name × Name)) 
   let axs := names.filter fun n => closure[n]! matches .axiomInfo _
   header := header ++ s!"AXIOMS {axs.toList}\n"
   let bad := axs.toList.filter fun a => !allowedAxioms.contains a
-  return { thm, stmt, rootGroup := groupOf env root, closure, names, groups, idx, header, bad }
+  let companion := companion?.map fun (c, cs) => (c, cs, groupOf env closure[c]!)
+  return { thm, stmt, rootGroup := groupOf env root, closure, names, groups, idx, header, bad, companion }
 
 /-! ## The accounting -/
 
@@ -206,7 +238,14 @@ def account (pre : String) (n : Nat) (thm stmt toolchain : String) :
   if n == 0 then throw "the shard count is not a positive number"
   let (checker, tcReal) ← checkToolchain toolchain
   let mut shards : Array ShardRec := #[]
+  -- The non-vacuity companion every published theorem is replayed with: named by each shard's
+  -- record (COMPANION, with its statement) and held by the accounted closure, or the replay is not
+  -- accounted for.
+  let compExp := (thm.toName.getPrefix ++ `satisfiable).toString
+  let compStmtExp := (thm.toName.getPrefix ++ `Satisfiable).toString
   let mut planText : Option String := none
+  -- The plan's own lines every shard prints: the statement's digest and the companion.
+  let mut planLines : Option (List String) := none
   for k in [0:n] do
     let base := shardBase pre k n
     let read (ext : String) : ExceptT String IO String := do
@@ -228,9 +267,18 @@ def account (pre : String) (n : Nat) (thm stmt toolchain : String) :
       | throw s!"shard {k} of {n} does not report replaying the closure of {thm}"
     unless t == thm && dk == k && dn == n do
       throw s!"shard {k} of {n} does not report replaying the closure of {thm}"
+    let comps := (lines out).filterMap fun l =>
+      if l.startsWith "COMPANION " then some (l.drop 10).toString else none
+    -- Its statement too: the companion proves exactly NS.Satisfiable, which the replay checked.
+    unless comps == [s!"{compExp} : {compStmtExp}"] do
+      throw s!"shard {k} of {n} does not report replaying the non-vacuity companion {compExp} : {compStmtExp} with {thm} (one COMPANION line): a published theorem is replayed with it"
     match planText with
     | none => planText := some text
     | some t0 => if text != t0 then throw s!"shard {k} of {n} replayed a different closure than shard 0"
+    let mine := (lines out).filter fun l => l.startsWith "STATEMENT_SHA256 " || l.startsWith "COMPANION "
+    match planLines with
+    | none => planLines := some mine
+    | some l0 => if mine != l0 then throw s!"shard {k} of {n} planned a different statement or companion than shard 0"
     let sorted := (proofs.toArray.qsort (· < ·)).toList.eraseDups
     if p != proofs.length || proofs != sorted then
       throw s!"shard {k} of {n}'s proof list is malformed"
@@ -246,6 +294,10 @@ def account (pre : String) (n : Nat) (thm stmt toolchain : String) :
   let kind : Std.HashMap String String := rows.foldl (fun m r => m.insert r[0]! r[2]!) {}
   unless kind[thm]? == some "theorem" do
     throw s!"the closure plan does not hold the theorem {thm}"
+  unless kind[compExp]? == some "theorem" do
+    throw s!"the closure plan does not hold the non-vacuity companion {compExp}"
+  unless kind[compStmtExp]? == some "def" do
+    throw s!"the closure plan does not hold the companion's statement {compStmtExp} as a definition"
   if shards.any (·.replayed != rows.length) then
     throw "a shard replayed a different number of constants than the plan holds"
   let axioms := (names.filter (kind[·]? == some "axiom")).toArray.qsort (· < ·) |>.toList
@@ -269,6 +321,11 @@ def account (pre : String) (n : Nat) (thm stmt toolchain : String) :
   let countList := counts.toArray.qsort (fun a b => a.1 < b.1)
   let tool ← realPathStr (← IO.appPath)
   let closureSha := sha256Hex plan
+  let pl := planLines.getD []
+  let [stmtSha] := pl.filterMap (fun l => if l.startsWith "STATEMENT_SHA256 " then some (l.drop 17).toString else none)
+    | throw "the shards do not report the statement's digest (one STATEMENT_SHA256 line)"
+  -- The companion, which every shard named and the closure holds (above).
+  let companion? : Option String := some compExp
   let rec_ : JVal := .obj #[
     ("closure", .ofNat rows.length),
     ("replayed_count", .ofNat rows.length),
@@ -299,7 +356,9 @@ def account (pre : String) (n : Nat) (thm stmt toolchain : String) :
       ("tool_sha256", .str (← sha256File tool)),
       ("run", .str "certify replay"),
       ("exit", .ofNat 0)]),
-    ("toolchain", .str tcReal)]
+    ("toolchain", .str tcReal),
+    ("companion", match companion? with | some c => .str c | none => .null),
+    ("statement_sha256", .str stmtSha)]
   let receipt : Certify.Schema.ReplayReceipt := {
     closure := rows.length, replayedCount := rows.length, theoremName := thm, statement := stmt
     closureSha256 := closureSha, kinds := countList.toList, theoremProofs := theorems.length
@@ -312,7 +371,7 @@ def account (pre : String) (n : Nat) (thm stmt toolchain : String) :
     checker := {
       path := checker, sha256 := ← sha256File checker, tool, toolSha256 := ← sha256File tool
       run := "certify replay", exit := 0 }
-    toolchain := tcReal }
+    toolchain := tcReal, companion := companion?, statementSha256 := stmtSha }
   let axText := if axioms.isEmpty then "none" else ", ".intercalate axioms
   let summary := s!"kernel replay: all {rows.length} constants of the closure of {thm} replayed in this run ({theorems.length} theorem proofs over {n} shard(s), disjoint and complete); closure sha256 {closureSha}; axioms {axText}; 0 unaccounted"
   return (rec_, receipt, summary)

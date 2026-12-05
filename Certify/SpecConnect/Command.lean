@@ -2,8 +2,10 @@ import Lean
 import Certify.SpecConnect.Config
 import Certify.SpecConnect.Probe
 import Certify.SpecConnect.Search
-import Certify.SpecConnect.ProbeCtor
+import Certify.SpecConnect.CtorData
 import Certify.SpecConnect.Tactic
+import Certify.SpecConnect.Footprint
+import Verify.Spec.HashScope
 import Verify.Spec.Tree
 import Verify.Spec.TreeMap
 import Verify.Spec.TreeMapNested
@@ -96,6 +98,9 @@ structure Fn where
   tree : SolidCore.Refinement.Generic.Tree
   /-- Literal mapping slots and slots of mappings of mappings. -/
   slots : List Nat × List Nat := ([], [])
+  /-- For a function that hashes keys into slots: its footprint row (Certify/SpecConnect/Footprint.lean),
+  the premise its calls are proved under. -/
+  row : Option SolidCore.Spec.FootprintRow := none
   /-- Number of succeeds-if conditions. -/
   nsi : Nat := 0
   /-- Argument widths: the loop and while routes. -/
@@ -237,58 +242,6 @@ def lemmas (ts : Array Syntax) : CommandElabM (Syntax.TSepArray `Lean.Parser.Tac
 def id' (n : Name) : Ident := mkIdent n
 def loc (s : String) : Ident := mkIdent (Name.mkSimple s)
 
-/-- A natural number literal. -/
-partial def natLit? (e : Expr) : Option Nat :=
-  match e.consumeMData with
-  | .lit (.natVal n) => some n
-  | e => if e.isAppOfArity ``OfNat.ofNat 3 then natLit? e.appFn!.appArg! else none
-
-/-- The `.entry (.slot N) _` (first) and `.entry (.entry (.slot N) _) _` (second) slots in `e`. -/
-partial def entrySlots (e : Expr) (acc : List Nat × List Nat) : List Nat × List Nat :=
-  let acc :=
-    if e.isAppOfArity ``SolidCore.Spec.Place.entry 2 then
-      let b := e.appFn!.appArg!
-      if b.isAppOfArity ``SolidCore.Spec.Place.slot 1 then
-        match natLit? b.appArg! with
-        | some n => (n :: acc.1, acc.2)
-        | none => acc
-      else if b.isAppOfArity ``SolidCore.Spec.Place.entry 2 then
-        let b' := b.appFn!.appArg!
-        if b'.isAppOfArity ``SolidCore.Spec.Place.slot 1 then
-          match natLit? b'.appArg! with
-          | some n => (acc.1, n :: acc.2)
-          | none => acc
-        else acc
-      else acc
-    else acc
-  match e with
-  | .app f a => entrySlots a (entrySlots f acc)
-  | .lam _ t b _ | .forallE _ t b _ => entrySlots b (entrySlots t acc)
-  | .letE _ t v b _ => entrySlots b (entrySlots v (entrySlots t acc))
-  | .mdata _ b | .proj _ _ b => entrySlots b acc
-  | _ => acc
-
-/-- The mapping slots the exported spec reads (spec_connect.py's `spec_mapping_slots`): every
-`.entry (.slot N) _` and `.entry (.entry (.slot N) _) _` of the bundle's definition and the
-definitions of its module it reaches, as (slots of mappings, slots of mappings of mappings). -/
-def specSlots (bundle : Name) : CoreM (List Nat × List Nat) := do
-  let env ← getEnv
-  let mod := env.getModuleIdxFor? bundle
-  let mut todo := [bundle]
-  let mut seen : NameSet := {}
-  let mut acc : List Nat × List Nat := ([], [])
-  while !todo.isEmpty do
-    let c := todo.head!
-    todo := todo.tail!
-    if seen.contains c then continue
-    seen := seen.insert c
-    let some v := (env.find? c).bind (·.value?) | continue
-    for d in v.getUsedConstants do
-      if env.getModuleIdxFor? d == mod && !seen.contains d then todo := d :: todo
-    acc := entrySlots v acc
-  let nested := acc.2.eraseDups
-  return (acc.1.eraseDups.filter (· ∉ nested), nested)
-
 section
 set_option hygiene false
 
@@ -359,19 +312,10 @@ def specCmd (f : Fn) : CommandElabM Syntax := do
   let specId := loc s!"{f.fid}_spec"
   `(def $specId : FnSpec := spec.spec.specs[$(num f.idx)]'(by decide))
 
-/-- The separation hypothesis of a function that reads mappings, as a binder. -/
-def sepBinder (lits nests : List Nat) : CommandElabM (Option (TSyntax `Lean.Parser.Term.bracketedBinder)) := do
-  if !nests.isEmpty then
-    some <$> `(bracketedBinder| (hsep : NestedSlotsSeparated $(← numList lits) $(← numList nests)))
-  else if !lits.isEmpty then
-    some <$> `(bracketedBinder| (hsep : MapSlotsSeparated $(← numList lits)))
-  else pure none
-
 /-- **The step from the tree's spec to the contract's**: `_holds_in` (every world) and `_holds`
 (the closed world), from `holdsFn_of_tree_in` and its variants. This is the one place a generic
 spec-to-bytecode theorem would replace. -/
-def holdsCmds (cfg : Config) (f : Fn) (sep : Option (TSyntax `Lean.Parser.Term.bracketedBinder))
-    (unroll : Bool) : CommandElabM (Array Syntax) := do
+def holdsCmds (cfg : Config) (f : Fn) (unroll : Bool) : CommandElabM (Array Syntax) := do
   let contract := id' (cfg.namespace ++ `contract?)
   let fuel := id' (cfg.namespace ++ `fuel)
   let fnId := loc s!"fn_{f.fid}"
@@ -381,16 +325,13 @@ def holdsCmds (cfg : Config) (f : Fn) (sep : Option (TSyntax `Lean.Parser.Term.b
   let holdsIn := loc s!"{f.fid}_holds_in"
   let holds := loc s!"{f.fid}_holds"
   let meetsId := loc s!"{f.fid}_meets"
-  let hyps := sep.toArray
-  let use : Term ← if sep.isSome then `($meetsId hsep) else pure meetsId
-  let useHyp : Array Term ← if sep.isSome then pure #[← `(hsep)] else pure #[]
   let hstepB ← if cfg.ghostFixed then
       pure #[← `(bracketedBinder| (hstep : ∀ call, SolidCore.Verify.VC.stageScope $fnId deployed call → ∀ g, step call g = g))]
     else pure #[]
   let hstepA : Array Term ← if cfg.ghostFixed then pure #[← `(hstep)] else pure #[]
   let holdsLemma := loc ((if cfg.ghostFixed then "holdsFn_of_tree_fixed_in" else "holdsFn_of_tree_in") ++ (if unroll then "L" else ""))
   return #[
-    ← `(theorem $holdsIn (W : SolidCore.Refinement.World) $hyps:bracketedBinder* {c : SolidCore.Solidity.TypeCheck.CheckedContract}
+    ← `(theorem $holdsIn (W : SolidCore.Refinement.World) {c : SolidCore.Solidity.TypeCheck.CheckedContract}
           (hc : $contract = .ok c) (step : GhostStep) $hstepB:bracketedBinder* :
           HoldsFn (solidCoreIn W $fuel) c (SolidCore.Verify.VC.stageScope $fnId deployed) spec ctxOf step $specId := by
         obtain ⟨dd, hdd⟩ := deploy_ok hc
@@ -398,19 +339,18 @@ def holdsCmds (cfg : Config) (f : Fn) (sep : Option (TSyntax `Lean.Parser.Term.b
         simp only [$eraseQ:ident, hc, Option.map_eq_some_iff, Prod.mk.injEq] at hmap
         obtain ⟨f, hf, hlen, hT⟩ := hmap
         exact $holdsLemma W (fn := $fnId) (ctx := ctx) hdd (by decide) hf (by simpa [$fnId:ident] using hlen) hT
-          (fun call h => by simp [ctxOf, ctx, h]) $hstepA* (by simpa [$fnId:ident] using $use)),
-    ← `(theorem $holds $hyps:bracketedBinder* {c : SolidCore.Solidity.TypeCheck.CheckedContract} (hc : $contract = .ok c)
+          (fun call h => by simp [ctxOf, ctx, h]) $hstepA* (by simpa [$fnId:ident] using $meetsId)),
+    ← `(theorem $holds {c : SolidCore.Solidity.TypeCheck.CheckedContract} (hc : $contract = .ok c)
           (step : GhostStep) $hstepB:bracketedBinder* :
           HoldsFn (solidCore $fuel) c (SolidCore.Verify.VC.stageScope $fnId deployed) spec ctxOf step $specId := by
         dsimp only [solidCore]; rw [← Source.runIn_closed]
-        exact $holdsIn World.closed $useHyp* hc step $hstepA*)]
+        exact $holdsIn World.closed hc step $hstepA*)]
 
 /-- With `--ctor-args`: `F_holds_args`, the spec of the contract deployed with every argument list on
 which the constructor returns, from the core module's `deployed_of` (in place of `_holds_in` and
 `_holds`); with `isLocal` (`--loops --ctor-args`) from this module's constructor section
 (`ctorSectionCmds`). -/
-def holdsArgsCmd (cfg : Config) (f : Fn) (sep : Option (TSyntax `Lean.Parser.Term.bracketedBinder))
-    (isLocal : Bool := false) : CommandElabM Syntax := do
+def holdsArgsCmd (cfg : Config) (f : Fn) (isLocal : Bool := false) : CommandElabM Syntax := do
   let ns := cfg.namespace
   let contract := id' (ns ++ `contract?)
   let fuel := id' (ns ++ `fuel)
@@ -423,14 +363,12 @@ def holdsArgsCmd (cfg : Config) (f : Fn) (sep : Option (TSyntax `Lean.Parser.Ter
   let eraseEq := loc s!"{f.fid}_erase_eq"
   let holdsArgs := loc s!"{f.fid}_holds_args"
   let meetsId := loc s!"{f.fid}_meets"
-  let hyps := sep.toArray
-  let use : Term ← if sep.isSome then `($meetsId hsep) else pure meetsId
   let hstepB ← if cfg.ghostFixed then
       pure #[← `(bracketedBinder| (hstep : ∀ call, SolidCore.Verify.VC.stageScope $fnId ($storageOf ws) call → ∀ g, step call g = g))]
     else pure #[]
   let hstepA : Array Term ← if cfg.ghostFixed then pure #[← `(hstep)] else pure #[]
   let holdsLemma := loc (if cfg.ghostFixed then "holdsFn_of_tree_fixed_args" else "holdsFn_of_tree_args")
-  `(theorem $holdsArgs $hyps:bracketedBinder* {c : SolidCore.Solidity.TypeCheck.CheckedContract} (hc : $contract = .ok c)
+  `(theorem $holdsArgs {c : SolidCore.Solidity.TypeCheck.CheckedContract} (hc : $contract = .ok c)
         (step : GhostStep) (ws : List Nat) (hl : ws.length = ($widths).length)
         (ha : ∀ a ∈ ws, a < 2 ^ 256)
         (hcl : SolidCore.Refinement.Generic.argsClean $widths ws = true)
@@ -442,7 +380,39 @@ def holdsArgsCmd (cfg : Config) (f : Fn) (sep : Option (TSyntax `Lean.Parser.Ter
       simp only [$eraseQ:ident, hc, Option.map_eq_some_iff, Prod.mk.injEq] at hmap
       obtain ⟨f, hf, hlen, hT⟩ := hmap
       exact $holdsLemma hd hcov (fn := $fnId) (ctx := ctx) (by decide) hf (by simpa [$fnId:ident] using hlen) hT
-        (fun call h => by simp [ctxOf, ctx, h]) $hstepA* (by simpa [$fnId:ident] using $use))
+        (fun call h => by simp [ctxOf, ctx, h]) $hstepA* (by simpa [$fnId:ident] using $meetsId))
+
+/-- The premise of a footprint row on a call's argument words, as a term over `args`:
+`NestedFootprintSep 8192 idx ms ns args`. -/
+def rowPremise (r : SolidCore.Spec.FootprintRow) (args : Term) : CommandElabM Term := do
+  `(SolidCore.Spec.NestedFootprintSep $(num fixedCaller) $(← numList r.2.1) $(← numList r.2.2.1) $(← numList r.2.2.2) $args)
+
+/-- **A function that reads mappings, of SolidCore's contract, under each call's premise**: `F_holds`,
+`HoldsFnUnder` of the function's footprint premise on the call's argument words, from
+`holdsFnUnder_of_tree_fixed` and `F_meets` (`TreeMeetsFixedOn` of the same premise). No global hash
+premise: the premise is the call's own. -/
+def holdsUnderCmd (cfg : Config) (f : Fn) (r : SolidCore.Spec.FootprintRow) : CommandElabM Syntax := do
+  let contract := id' (cfg.namespace ++ `contract?)
+  let fuel := id' (cfg.namespace ++ `fuel)
+  let fnId := loc s!"fn_{f.fid}"
+  let specId := loc s!"{f.fid}_spec"
+  let eraseQ := loc s!"{f.fid}_erase?"
+  let eraseEq := loc s!"{f.fid}_erase_eq"
+  let holds := loc s!"{f.fid}_holds"
+  let meetsId := loc s!"{f.fid}_meets"
+  let callP ← rowPremise r (← `(SolidCore.Spec.callArgs call))
+  let argsP ← rowPremise r (← `(args))
+  `(theorem $holds {c : SolidCore.Solidity.TypeCheck.CheckedContract} (hc : $contract = .ok c)
+        (step : GhostStep) (hstep : ∀ call, SolidCore.Verify.VC.stageScope $fnId deployed call → ∀ g, step call g = g) :
+        SolidCore.Spec.HoldsFnUnder (fun call => $callP) (solidCore $fuel) c
+          (SolidCore.Verify.VC.stageScope $fnId deployed) spec ctxOf step $specId := by
+      obtain ⟨dd, hdd⟩ := deploy_ok hc
+      have hmap := $eraseEq
+      simp only [$eraseQ:ident, hc, Option.map_eq_some_iff, Prod.mk.injEq] at hmap
+      obtain ⟨f, hf, hlen, hT⟩ := hmap
+      exact SolidCore.Spec.holdsFnUnder_of_tree_fixed (P := fun args => $argsP) hdd (fn := $fnId) (ctx := ctx)
+        (by decide) hf (by simpa [$fnId:ident] using hlen) hT (fun call h => by simp [ctxOf, ctx, h]) hstep
+        (by simpa [$fnId:ident] using $meetsId))
 
 end
 
@@ -845,7 +815,11 @@ def refuteLemmas (mod bundleRef : Name) (fid : Option String) (value : Bool) (tr
   if value then ts := ts.push (← `(SolidCore.Spec.ctxAt))
   ts := ts ++ (#[← `(decodeWords), ← `(Ty.ofWord), ← `(Post), ← `(Tree.eval), ← `(WExpr.eval), ← `(Res.obs),
     ← `(Bundle.satAll), ← `(Bundle.sat), ← `(eval), ← `(BinOp.apply), ← `(ofProp), ← `(mkEnv), ← `(Env.cur),
-    ← `(SolidCore.Spec.slotOf), ← `(SolidCore.Refinement.Generic.slotOf), ← `(Ty.ofBits), ← `(toWord), ← `(List.lookup)] : Array Syntax)
+    ← `(SolidCore.Spec.slotOf), ← `(Ty.ofBits), ← `(toWord), ← `(List.lookup)] : Array Syntax)
+  -- The constructor route's slot reader, where the module imports it (`Certify.SpecConnect.Ctor`):
+  -- this module does not, so that a run on the shape's call route can import it.
+  if (← getEnv).contains `SolidCore.Refinement.Generic.slotOf then
+    ts := ts.push (← `(SolidCore.Refinement.Generic.slotOf))
   lemmas ts
 
 /-- The statement and proof of the refutation of a proposal for `f` (`none`: the invariants on the
@@ -1059,8 +1033,10 @@ def runSpecBody (mod : Name) (cfg : Config) : RunM Unit := do
   -- --ctor-json, computed here by the probe loop_final.py ran).
   let mut ctorSec : Option CtorProbe := none
   if cfg.loops && ctorArgs then
+    unless env.contains `Certify.SpecConnect.ctorProbe do
+      refuse "Certify.SpecConnect.ctorProbe is not imported (Certify.SpecConnect.Ctor)"; return
     let r : Except String CtorProbe ← liftM (m := CommandElabM) <| liftTermElabM <|
-      evalT _ (mkAppN (Lean.mkConst ``Certify.SpecConnect.ctorProbe) #[contractE, fuelE])
+      evalT _ (mkAppN (Lean.mkConst `Certify.SpecConnect.ctorProbe) #[contractE, fuelE])
     match r with
     | .error why => refuse s!"refused: --loops --ctor-args needs the constructor's erasure: {why}"; return
     | .ok cp => ctorSec := some cp
@@ -1077,6 +1053,9 @@ def runSpecBody (mod : Name) (cfg : Config) : RunM Unit := do
     if let some r := r then whiled := (w.name, r) :: whiled
   -- The functions, and what is refused (spec_connect.py's main loop).
   let only := cfg.only
+  -- The key positions of each function spec (its address parameters), for the footprint rows.
+  let keys : List (List Nat) ← liftM (m := CommandElabM) <| liftTermElabM <|
+    evalT _ (mkApp (Lean.mkConst ``Certify.SpecConnect.keyPositions) bundleE)
   let names := pr.fns.map (·.1)
   -- An --only entry that names no function spec of the bundle selects nothing: refused, by name.
   if let some o := only.find? (!names.contains ·) then
@@ -1124,19 +1103,19 @@ def runSpecBody (mod : Name) (cfg : Config) : RunM Unit := do
       if deployed.isNone && !ctorArgs then
         refused := refused.push (name, "the constructor does not deploy without logs, which _holds needs: deployed none"); continue
       if arity > 8 then refused := refused.push (name, "more than eight parameters"); continue
-      let some sl := treeSlots t | refused := refused.push (name, "hashes a key into a slot that is not a literal"); continue
-      let nested := (sl.2 ++ specSl.2).eraseDups
-      let lits := ((sl.1 ++ specSl.1).eraseDups.filter (· ∉ nested)).mergeSort
-      let slots := (lits, nested.mergeSort)
-      if (!slots.1.isEmpty || !slots.2.isEmpty) && !cfg.ghostFixed && !cfg.treeOnly then
-        refused := refused.push (name, "reads mappings, which tree_meets_map proves only with --ghost-fixed"); continue
+      let some slots := fnSlots t specSl | refused := refused.push (name, "hashes a key into a slot that is not a literal"); continue
+      let row := footprintRow? sel (keys[idx]?.getD []) slots
+      if row.isSome && !cfg.ghostFixed && !cfg.treeOnly then
+        refused := refused.push (name, "reads mappings, which the footprint route proves only with --ghost-fixed"); continue
+      if row.isSome && !cfg.treeOnly && (ctorArgs || unroll) then
+        refused := refused.push (name, "reads mappings: each call's footprint premise is stated for the fixed caller, without constructor arguments or unrolled loops"); continue
       let sym := syms.lookup name
       if cfg.anyCaller then
         if let some why := anyCallerRefusal sym slots cfg.treeOnly then refused := refused.push (name, why); continue
       let symT := match sym with
         | some (.tree p ws t') => some (p, ws, t')
         | _ => none
-      fns := fns.push { idx, name, fid := ident name, arity, sel, tree := t, slots, nsi, sym := symT }
+      fns := fns.push { idx, name, fid := ident name, arity, sel, tree := t, slots, row, nsi, sym := symT }
   for w in cfg.whiles do
     if (only.isEmpty || only.contains w.name) && !(fns.any fun g => g.whileNs.isSome && g.name == w.name)
         && !(refused.any (·.1 == w.name)) then
@@ -1277,63 +1256,74 @@ def runSpecBody (mod : Name) (cfg : Config) : RunM Unit := do
       proved := proved.push s!"{mod}.{f.fid}_tree"
       if cfg.anyCaller then proved := proved.push s!"{mod}.{f.fid}_tree_from"
       continue
-    let (lits, nests) := f.slots
-    let sep ← liftM (m := CommandElabM) (sepBinder lits nests)
+    -- A function that hashes keys into slots: its spec under each call's footprint premise
+    -- (`TreeMeetsFixedOn`, `tree_meets_footprint2`), lifted to `HoldsFnUnder`; never a global hash
+    -- premise.
+    if let some row := f.row then
+      let P ← liftM (m := CommandElabM) do `(fun ρ => $(← rowPremise row (← `(ρ.args))))
+      let ds ← liftM (m := CommandElabM) <| lemmas #[treeId, specId, modSpec, bref, modCtx]
+      let mut meetsOk := false
+      if f.nsi > 0 then
+        let noS : Term ← `(SolidCore.Spec.FnSpec.noSucc)
+        let ds0 ← liftM (m := CommandElabM) <| lemmas #[treeId, specId, noS, modSpec, bref, modCtx]
+        let ok0 ← proveThm f.name "meets0" (mod ++ Name.mkSimple s!"{f.fid}_meets0")
+          (← `(SolidCore.Spec.TreeMeetsFixedOn $P spec ($specId).noSucc ctx $n $treeId))
+          (← `(tactic| tree_meets_footprint2 [$ds0,*])) budget
+        let okS ← proveThm f.name "succeeds" (mod ++ Name.mkSimple s!"{f.fid}_succeeds")
+          (← `(TreeSucceeds spec $specId ctx $n $treeId))
+          (← `(tactic| first
+            | tree_succeeds_map [$ds,*] SolidCore.Spec.mapSlotsSeparated_nil
+            | certify_meets [$ds,*])) budget
+        if ok0 && okS then
+          let m0 := loc s!"{f.fid}_meets0"
+          let sc := loc s!"{f.fid}_succeeds"
+          let mI := mkIdent meetsId
+          meetsOk ← run f.name "meets" (← `(theorem $mI : SolidCore.Spec.TreeMeetsFixedOn $P spec $specId ctx $n $treeId :=
+            SolidCore.Spec.treeMeetsFixedOn_of_succeeds $m0 $sc))
+      else
+        meetsOk ← proveThm f.name "meets" (mod ++ meetsId)
+          (← `(SolidCore.Spec.TreeMeetsFixedOn $P spec $specId ctx $n $treeId))
+          (← `(tactic| tree_meets_footprint2 [$ds,*])) budget
+      unless meetsOk do continue
+      if ← run f.name "holds" (← liftM (m := CommandElabM) (holdsUnderCmd cfg f row)) then
+        discard <| checkAxioms f.name (mod ++ Name.mkSimple s!"{f.fid}_holds")
+      proved := proved.push s!"{mod}.{f.fid}_holds"
+      continue
     -- _meets (and with succeeds-if conditions _meets0 and _succeeds), through certify_meets.
     let specT0 : Term ← `(spec)
-    let dsP ← liftM (m := CommandElabM) <|
-      if sep.isSome then lemmas #[treeId, specId, modSpec, bref, modCtx] else lemmas #[treeId, specId, specT0, bref]
-    let hsepArg : Option Term ← if sep.isSome then some <$> `(hsep) else pure none
-    let withSep (body : Term) : RunM Term := do
-      let litsT ← liftM (m := CommandElabM) (numList lits)
-      let nestsT ← liftM (m := CommandElabM) (numList nests)
-      match nests, lits with
-      | [], [] => pure body
-      | [], _ => `((hsep : MapSlotsSeparated $litsT) → $body)
-      | _, _ => `((hsep : NestedSlotsSeparated $litsT $nestsT) → $body)
-    let introT : TSyntax `tactic → RunM (TSyntax `tactic) := fun t => do
-      if sep.isSome then `(tactic| (intro hsep; $t)) else pure t
-    let mtH ← `(tactic| certify_meets [$dsP,*] hsep)
-    let mtN ← `(tactic| certify_meets [$dsP,*])
-    let meetsTac ← introT (if hsepArg.isSome then mtH else mtN)
+    let dsP ← liftM (m := CommandElabM) <| lemmas #[treeId, specId, specT0, bref]
+    let meetsTac ← `(tactic| certify_meets [$dsP,*])
     let mut meetsOk := false
     if f.nsi > 0 then
       let ds ← liftM (m := CommandElabM) <| lemmas #[treeId, specId, modSpec, bref, modCtx]
       let noS : Term ← `(SolidCore.Spec.FnSpec.noSucc)
       let specT : Term ← `(spec)
       let ds0L : Array Syntax :=
-        if sep.isNone && !cfg.ghostFixed then #[treeId, specId, noS, specT, bref]
+        if !cfg.ghostFixed then #[treeId, specId, noS, specT, bref]
         else #[treeId, specId, noS, modSpec, bref, modCtx]
       let ds0 ← liftM (m := CommandElabM) (lemmas ds0L)
-      let t0H ← `(tactic| certify_meets [$ds0,*] hsep)
-      let t0N ← `(tactic| certify_meets [$ds0,*])
-      let tac0 ← introT (if hsepArg.isSome then t0H else t0N)
       let ok0 ← proveThm f.name "meets0" (mod ++ Name.mkSimple s!"{f.fid}_meets0")
-        (← withSep (← `($meetsC spec ($specId).noSucc ctx $n $treeId))) tac0 budget
-      let stac ← introT (← `(tactic| certify_meets [$ds,*]))
+        (← `($meetsC spec ($specId).noSucc ctx $n $treeId)) (← `(tactic| certify_meets [$ds0,*])) budget
       let okS ← proveThm f.name "succeeds" (mod ++ Name.mkSimple s!"{f.fid}_succeeds")
-        (← withSep (← `(TreeSucceeds spec $specId ctx $n $treeId))) stac budget
+        (← `(TreeSucceeds spec $specId ctx $n $treeId)) (← `(tactic| certify_meets [$ds,*])) budget
       if ok0 && okS then
         let comb := loc (if cfg.ghostFixed then "treeMeetsFixed_of_succeeds" else "treeMeets_of_succeeds")
         let m0 := loc s!"{f.fid}_meets0"
         let sc := loc s!"{f.fid}_succeeds"
         let mI := mkIdent meetsId
-        let a0 : Term ← if sep.isSome then `($m0 hsep) else pure m0
-        let a1 : Term ← if sep.isSome then `($sc hsep) else pure sc
-        let hyps := sep.toArray
-        let stmt ← `(theorem $mI $hyps:bracketedBinder* : $meetsC spec $specId ctx $n $treeId := $comb ($a0) ($a1))
+        let stmt ← `(theorem $mI : $meetsC spec $specId ctx $n $treeId := $comb ($m0) ($sc))
         meetsOk ← run f.name "meets" stmt
     else
       meetsOk ← proveThm f.name "meets" (mod ++ meetsId)
-        (← withSep (← `($meetsC spec $specId ctx $n $treeId))) meetsTac budget
+        (← `($meetsC spec $specId ctx $n $treeId)) meetsTac budget
     unless meetsOk do continue
     -- _holds_in and _holds, or _holds_args.
     if ctorArgs then
-      if ← run f.name "holds_args" (← liftM (m := CommandElabM) (holdsArgsCmd cfg f sep ctorSec.isSome)) then
+      if ← run f.name "holds_args" (← liftM (m := CommandElabM) (holdsArgsCmd cfg f ctorSec.isSome)) then
         discard <| checkAxioms f.name (mod ++ Name.mkSimple s!"{f.fid}_holds_args")
       proved := proved.push s!"{mod}.{f.fid}_holds_args"
     else
-      let cs ← liftM (m := CommandElabM) (holdsCmds cfg f sep unroll)
+      let cs ← liftM (m := CommandElabM) (holdsCmds cfg f unroll)
       if ← run f.name "holds_in" cs[0]! then discard <| checkAxioms f.name (mod ++ Name.mkSimple s!"{f.fid}_holds_in")
       if ← run f.name "holds" cs[1]! then discard <| checkAxioms f.name (mod ++ Name.mkSimple s!"{f.fid}_holds")
       proved := proved.push s!"{mod}.{f.fid}_holds"

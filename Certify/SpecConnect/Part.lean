@@ -10,7 +10,11 @@ The spec connection as a part of `#certify` (Certify/Command.lean): the configur
 
 * The core module's namespace is `<request.module>.Lowering`, the connection's `<request.name>.SpecConnect`.
 * The bundle is the `spec_export` document's contract `request.contract` (a document with several
-  contracts never yields one by default). One rule binds it before anything is proved
+  contracts never yields one by default). The document is decoded once and checked whole first
+  (`PartM.document?`: its form, then the decoders `decodeSpecExport` uses), its closure included:
+  a closure that lists a source twice, or whose `source_closure_sha256` is not the digest of its
+  sources and remappings, is refused (`SpecClosureJ.ofWire`) before the bundle is bound or any spec
+  connected. One rule binds it before anything is proved
   (`bindContractExport`), whether the run's exported spec module (`<module>.gen.<C>.Spec.<C>`) is
   imported or not. When the bundle is not defined, none of the constants beside it (`<C>_ghostSets`,
   `<C>_ghostRefused`, `<C>_ctor`, `<C>_ctorRefused`, `<C>_ctorGhostSets`) may be defined either,
@@ -23,8 +27,9 @@ The spec connection as a part of `#certify` (Certify/Command.lean): the configur
   `<name>.Loops.<F>.Obl`, an `unrolled` one the unrolled stage); the constructor's arguments from the
   request's widths under `--loops`, else by the core module (`ctorWidths`, `deployed_of`); the ghost
   state fixed, as the driver connects the certified tier; `<ns>.digest_eq` joins the kernel checks'
-  equations when the core module has it. Every proof runs within the request's `lean` limits
-  (`maxHeartbeats`, `maxRecDepth`): a proof's own budget lowers them and never raises them.
+  equations when the core module has it. Every proof runs within the part's budget (`partBudget`:
+  the module's entry in the request's `lean.budgets`, else its `lean` limits; `maxHeartbeats`,
+  `maxRecDepth`): a proof's own budget lowers them and never raises them.
 * The part succeeds only when it publishes at least one theorem and each is declared: a run that
   selects or proves no function spec is refused (`refused (unproved)`), never a success.
 * Each published theorem is reported `checked` with its statement and axioms; each refusal `refused`,
@@ -42,15 +47,15 @@ out (loop_cuts.py's step 3w): module `<name>.Loops.<F>.Obl`, whose namespace `<m
 defines the loop data `wd` and the erased tree `Te`. -/
 def whileInputOf (req : CertifyRequest) (fn : String) : WhileInput :=
   let fid := Name.mkSimple (ident fn)
-  { name := fn, module := req.name.toName ++ `Loops ++ fid ++ `Obl, ns := req.module.toName ++ `Loops ++ fid }
+  { name := fn, module := req.moduleRoot.toName ++ `Loops ++ fid ++ `Obl, ns := req.module.toName ++ `Loops ++ fid }
 
 /-- The configuration of the spec connection of a request, with the bundle `bundle`. The request's
 routes select spec_connect.py's options: a `loopErasure` or `while` route `--loops` (the core module is
 then `<module>.LoopCore`), each `while` route a `--while` input (`whileInputOf`), an `unrolled` one the
 unrolled stage; `generic` routes none. The constructor's arguments: with `--loops`, the request's
 constructor widths (`--ctor-args` when it has any); otherwise the core module decides (`ctorWidths` and
-`deployed_of`). -/
-def configOfRequest (env : Environment) (req : CertifyRequest) (bundle : Name) : Config :=
+`deployed_of`). The proofs' heartbeats are `heartbeats`, the part's budget. -/
+def configOfRequest (env : Environment) (req : CertifyRequest) (bundle : Name) (heartbeats : Nat) : Config :=
   let run := req.module.toName
   let isLoop (r : FunctionRoute) : Bool := match r.route with
     | .loopErasure _ | .while _ => true
@@ -67,7 +72,7 @@ def configOfRequest (env : Environment) (req : CertifyRequest) (bundle : Name) :
       | .while _ => some (whileInputOf req r.function)
       | _ => none,
     ctorArgs := if loops then some !req.constructorWidths.isEmpty else none,
-    specSlots := false, heartbeats := req.lean.heartbeats }
+    specSlots := requestSpecSlots, heartbeats }
 
 /-- The theorems of a run's report: each failure `failed` or `refused` (under `mod`), each refutation
 `refuted` under its declaration's name with its statement and axioms, and each published theorem
@@ -102,6 +107,8 @@ elab_rules : command
   | `(certify_spec_connect $r) => runPart "spec_connect" r.getString do
     let c ← read
     let req := c.req
+    -- Decoded once and checked whole, its closure included (`FromJson SpecClosureJ`), before
+    -- the bundle is bound.
     let some doc ← PartM.document? SpecJson.SpecExportJ "spec_export"
       | throwError "spec_connect: the request names no spec_export document"
     let ce ← match doc.contract req.contract with
@@ -117,7 +124,7 @@ elab_rules : command
       | .error why => throwError "spec_connect: {why}"
     PartM.probe "bundle" (Json.mkObj [("constant", toJson bundle.toString),
       ("from", if imported then "imported module" else "spec_export")])
-    let cfg := configOfRequest (← getEnv) req bundle
+    let cfg := configOfRequest (← getEnv) req bundle c.budget.heartbeats
     let mod := cfg.moduleName
     let (_, s) ← liftM (m := CommandElabM) ((runSpec mod cfg).run { log := false })
     let ts ← liftM (m := CommandElabM) (reportOf mod s)

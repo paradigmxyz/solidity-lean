@@ -1,4 +1,4 @@
-import Certify.SpecConnect.Probe
+import Certify.SpecConnect.CtorData
 import Verify.Generic.CtorWords
 import Verify.Spec.TreeArgs
 import Verify.Spec.TreeLoopArgs
@@ -14,24 +14,13 @@ probe computes that erasure (`eraseStmt` over the argument words, with `msg.send
 itself) and the writes of its one normal leaf, as loop_final.py's constructor probe printed them;
 `certify_spec` states them as terms (`ToExpr`). Untrusted: `shape_eq` checks them in the kernel.
 
-A module imports this file for `--loops --ctor-args`.
+A module imports this file, through `Certify.SpecConnect.Ctor`, for a run with constructor
+arguments; `CtorProbe` and its `ToExpr` instances are in Certify/SpecConnect/CtorData.lean.
 -/
 
 namespace Certify.SpecConnect
 
 open SolidCore.Refinement SolidCore.Refinement.Generic SolidCore.Solidity
-
-deriving instance Lean.ToExpr for SolidCore.Refinement.Generic.Tag
-deriving instance Lean.ToExpr for SolidCore.Refinement.Generic.Fail
-deriving instance Lean.ToExpr for SolidCore.Refinement.Generic.SymState
-deriving instance Lean.ToExpr for SolidCore.Refinement.Generic.Leaf
-deriving instance Lean.ToExpr for SolidCore.Refinement.Generic.Br
-
-/-- The constructor's erasure: its parameters' bounds, the tree and its normal leaf's writes. -/
-structure CtorProbe where
-  widths : List Nat
-  tree : Br
-  writes : Writes
 
 /-- The constructor's probe of the checked contract `contract?` at `fuel`, or why it has none
 (loop_final.py's `ctor_probe_lean` and `parse_ctor_probe`): uint256 word parameters, no returns,
