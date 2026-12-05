@@ -1,0 +1,16 @@
+{
+  "body": {
+    "contract": "RecSum",
+    "index": 1,
+    "pass": "place-reads",
+    "program": {
+      "mir": {
+        "entry": 2,
+        "functions": []
+      }
+    }
+  },
+  "kind": "stage",
+  "schema": "solar-certify",
+  "version": "2.4"
+}

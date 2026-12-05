@@ -1,0 +1,42 @@
+{
+  "body": {
+    "arguments": [
+      "Certified/counter/counter.sol",
+      "-Ogas",
+      "--evm-version",
+      "osaka",
+      "--emit=bin-runtime",
+      "-Zemit-lean-stages=Certified/counter/gen"
+    ],
+    "bytecode": {
+      "code_end": 83,
+      "hex": "346034575f3560e01c80636d4ce63c146038578063812600df03603457602436106034575f5460043581019081106041575f55005b5f5ffd5b5f545f5260205ff35b6011602052634e487b715f526024601cfd",
+      "sha256": "daed21b0c790bb2c08bcf999c9ebc6fea950c213ea0a799418552aa14c18f6ec"
+    },
+    "compiler": {
+      "binary_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+      "commit": null,
+      "profile": "unknown",
+      "tree_clean": false,
+      "version": "0.8.38+commit.cb5053ab.solar.0.3.0-dev"
+    },
+    "contract": "Counter",
+    "data": [],
+    "evm_version": "osaka",
+    "immutables": [],
+    "namespace": "SolarTV.Export.Counter",
+    "optimization": "Gas",
+    "remappings": [],
+    "source_closure_sha256": null,
+    "sources": [
+      {
+        "path": "Certified/counter/counter.sol",
+        "sha256": "28af3c6bf35e4bde0636e2861c1f3eb6a5791d6f944a96af70b00fa46df54ad5"
+      }
+    ],
+    "stages": []
+  },
+  "kind": "stage_manifest",
+  "schema": "solar-certify",
+  "version": "2.4"
+}

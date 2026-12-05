@@ -1,0 +1,72 @@
+{
+  "body": {
+    "contract": "RecSum",
+    "index": 2,
+    "pass": "stack-schedule",
+    "program": {
+      "sched": {
+        "blocks": [
+          {
+            "instrs": [],
+            "label": 0
+          },
+          {
+            "instrs": [],
+            "label": 1
+          },
+          {
+            "instrs": [],
+            "label": 2
+          },
+          {
+            "instrs": [],
+            "label": 3
+          },
+          {
+            "instrs": [],
+            "label": 4
+          },
+          {
+            "instrs": [],
+            "label": 5
+          },
+          {
+            "instrs": [],
+            "label": 6
+          },
+          {
+            "instrs": [],
+            "label": 7
+          },
+          {
+            "instrs": [],
+            "label": 8
+          },
+          {
+            "instrs": [],
+            "label": 9
+          },
+          {
+            "instrs": [],
+            "label": 10
+          },
+          {
+            "instrs": [],
+            "label": 11
+          },
+          {
+            "instrs": [],
+            "label": 12
+          },
+          {
+            "instrs": [],
+            "label": 13
+          }
+        ]
+      }
+    }
+  },
+  "kind": "stage",
+  "schema": "solar-certify",
+  "version": "2.4"
+}

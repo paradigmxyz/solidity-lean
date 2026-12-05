@@ -1,0 +1,39 @@
+{
+  "body": {
+    "any_caller": false,
+    "constructor_args": [],
+    "constructor_widths": [],
+    "contract": "RecSum",
+    "documents": [
+      {
+        "kind": "stage_manifest",
+        "path": "stages.json",
+        "sha256": "eeebade1e99130d85afc2d385c7867bf456f0cafc8de0aad3ea425b7b7534c4d"
+      },
+      {
+        "kind": "source_facts",
+        "path": "source_facts.json",
+        "sha256": "0836294ef961dc95bd67026bdb4f48d6ca73be813db4f4273ffdc39e14d327f7"
+      }
+    ],
+    "lean": {
+      "heartbeats": 2000000,
+      "max_rec_depth": null
+    },
+    "module": "Certified.rec_bind_hex",
+    "name": "rec_bind_hex",
+    "negative": null,
+    "report": "report.json",
+    "routes": [],
+    "source": {
+      "path": "RecSum.sol",
+      "sha256": "81875f1d08f1829ddbf64f0ecf48a2c9a33d2a3f887ec4ec22e351fbea57297f"
+    },
+    "source_closure_sha256": null,
+    "succeeds_witness": null,
+    "tier": "certified"
+  },
+  "kind": "certify_request",
+  "schema": "solar-certify",
+  "version": "2.4"
+}
