@@ -6,8 +6,8 @@
 #                      own tests, first;
 #   sources.sha256     the sha256 of every .lean file of the workspace (its packages' among them),
 #                      taken before anything builds; the sealed copy must have the same;
-#   build.log          a fresh, verbose build of Certify certify certifyTest and the axiom pass's
-#                      imports under -KleanMemory=CAP:
+#   build.log          a fresh, verbose build of Certify certify certifyTest, the pinned modules
+#                      (pinned_modules below) and the axiom pass's imports under -KleanMemory=CAP:
 #                      the root package's outputs (.lake/build/lib/lean, ir, bin) are removed first,
 #                      so every root module it needs compiles again and its command is in the log,
 #                      and so is everything in the lib and ir of every package lake-manifest.json
@@ -134,7 +134,8 @@
 #                      the path packages' (vendor/evmyul, vendor/evm-interaction) among them, with
 #                      its SHA-256, in plan.py pins's format; olean-pins.py check then requires
 #                      WS to be at WORKSPACE with exactly those files. The build ran at WORKSPACE
-#                      (env.txt's workspace), and a build elsewhere gives other bytes;
+#                      (env.txt's workspace), and a build elsewhere gives other bytes. Both refuse
+#                      (--require) a build or pins without a pinned module's .olean;
 #   env.txt, *.time, SHA256SUMS   the revision, toolchain, workspace, each build's /usr/bin/time -v
 #                      and the digests of every receipt.
 #
@@ -204,6 +205,11 @@ set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/../.."
 # The build workspace's fixed path (WS below).
 workspace=/tmp/solidity-lean-ws
+# The modules a consumer of the pins elaborates from the pinned build alone, built beside Certify
+# and required in the pins: Slice.Post defines what the erc20_any statement names (Slice.Valid,
+# transferCall, balKey, transferLog, ...), which the claim step re-elaborates from pinned modules.
+# Contracts.UniswapV2.ERC20.Source is not among them: each run binds its own.
+pinned_modules=(Contracts.UniswapV2.ERC20.Slice.Post)
 [[ ! -e $workspace && ! -L $workspace ]] || { echo "error: $workspace exists (an earlier receipt's?)" >&2; exit 2; }
 out=${1:?usage: receipt.sh OUT [CAP]}
 cap=${2:-6000}
@@ -469,9 +475,9 @@ for d in m.dep_builds("."):
                 n[kind] += 1
 print("%d package objects, %d static libraries, %d extern objects, %d Lean artifacts, %d shared libraries and %d other files of Lake'"'"'s removed"
       % (n["object"], n["library"], n["extobj"], n["departifact"], n["depshared"], n["deplake"]))' "$chk"
-echo "building Certify certify certifyTest and the axiom pass's ${#imports[@]} imports (log: $logs/build.log)"
+echo "building Certify certify certifyTest, ${pinned_modules[*]} and the axiom pass's ${#imports[@]} imports (log: $logs/build.log)"
 traced build build "$tc/bin/lake" -R -v build --no-cache -KleanMemory="$cap" \
-  Certify certify certifyTest "${imports[@]}"
+  Certify certify certifyTest "${pinned_modules[@]}" "${imports[@]}"
 
 logged cap-check.txt "${K[@]}" "$ws" python3 -I "$chk" --lean "$tc/bin/lean" --out "$ev" \
   --execve "$ev/build.strace.gz" "$logs/build.log" "$cap"
@@ -532,9 +538,12 @@ logged cap-check.txt "${K[@]}" / python3 -I "$chk" --verify-toolchain "$pin" "$s
 logged cap-check.txt "${K[@]}" / python3 -I "$chk" --verify-sealed "$snap" "$sealed/ws/.lake/build"
 # The olean pins of the build (olean-pins.txt): every module file of the sealed root's library and
 # each package's, path packages' among them, in plan.py pins's format; the build at WS must have
-# exactly those files.
-rootout "$logs/olean-pins.txt" "${K[@]}" / python3 -I "$rd/olean-pins.py" emit "$sealed/ws"
-logged cap-check.txt "${K[@]}" / python3 -I "$rd/olean-pins.py" check "$logs/olean-pins.txt" "$ws" --workspace "$workspace"
+# exactly those files, the pinned modules' among them.
+required=()
+for m in "${pinned_modules[@]}"; do required+=(--require "$m"); done
+rootout "$logs/olean-pins.txt" "${K[@]}" / python3 -I "$rd/olean-pins.py" emit "$sealed/ws" "${required[@]}"
+logged cap-check.txt "${K[@]}" / python3 -I "$rd/olean-pins.py" check "$logs/olean-pins.txt" "$ws" --workspace "$workspace" \
+  "${required[@]}"
 logged cap-check.txt "${K[@]}" / env "TMPDIR=$checker_tmp" python3 -I "$chk" --relink "$snap" "$sealed/ws" \
   "$ws" "$tc" "$sealed/toolchain"
 logged cap-check.txt "${K[@]}" "$sealed/ws" sha256sum --quiet --strict -c "$logs/sources.sha256"

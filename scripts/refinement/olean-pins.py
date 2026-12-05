@@ -2,8 +2,8 @@
 """The olean pins of a build, in the format plan.py pins prints and plan.py read_pins reads, and the
 check that a build is the pinned one.
 
-Usage: olean-pins.py emit WS
-       olean-pins.py check PINS WS --workspace PATH
+Usage: olean-pins.py emit WS [--require MODULE]...
+       olean-pins.py check PINS WS --workspace PATH [--require MODULE]...
 
 emit prints the pins of the workspace WS a build made: every module file (LOAD_EXTS) under the
 root's .lake/build/lib/lean and under the lib/lean of each package's build directory, the libraries
@@ -18,6 +18,11 @@ check refuses unless WS, resolved, is PATH, the absolute path the pinned build r
 writes the path of a module's build into some of its oleans, so the same sources built elsewhere give
 other bytes), and the module files emit finds under WS are exactly the pins', each with its SHA-256.
 It names each file the pins lack, each pinned file WS lacks and each file with other bytes.
+
+--require MODULE (a module name, such as Contracts.UniswapV2.ERC20.Slice.Post) makes emit refuse a
+build without MODULE's .olean and check refuse pins without it, even when WS lacks it too: the
+modules a consumer elaborates from the pinned build alone (receipt.sh's pinned_modules) are never
+left out of the pins by a build that skipped them.
 """
 
 import hashlib
@@ -28,6 +33,7 @@ import sys
 
 LOAD_EXTS = (".olean", ".olean.private", ".olean.server", ".ir", ".ir.sig")
 PIN_LINE = re.compile(r"([0-9a-f]{64})  ([A-Za-z0-9_./«»'!?-]+)")
+MODULE = re.compile(r"[A-Za-z_][A-Za-z0-9_'!?]*(\.[A-Za-z_][A-Za-z0-9_'!?]*)*")
 SHOWN = 20
 
 
@@ -106,8 +112,14 @@ def report(kind, names):
     return out
 
 
-def emit(ws):
+def lacking(required, have):
+    """The required modules whose .olean HAVE (module file -> SHA-256) lacks."""
+    return [m for m in required if m.replace(".", "/") + ".olean" not in have]
+
+
+def emit(ws, required=()):
     rows, problems = rows_of(ws)
+    problems += [f"{m}: a required module the build lacks" for m in lacking(required, rows)]
     if problems:
         for p in problems:
             print(f"error: {p}", file=sys.stderr)
@@ -117,7 +129,7 @@ def emit(ws):
     return 0
 
 
-def check(pins_path, ws, workspace):
+def check(pins_path, ws, workspace, required=()):
     if not os.path.isabs(workspace) or os.path.normpath(workspace) != workspace:
         print(f"error: --workspace {workspace} is not a normalized absolute path", file=sys.stderr)
         return 2
@@ -134,6 +146,7 @@ def check(pins_path, ws, workspace):
     absent = sorted(set(pins) - set(rows), key=os.fsencode)
     other = sorted((k for k in rows.keys() & pins.keys() if rows[k] != pins[k]), key=os.fsencode)
     out = [f"error: {p}" for p in problems]
+    out += [f"error: {m}: a required module the pins lack" for m in lacking(required, pins)]
     if unpinned:
         out += report("module files of the build the pins lack:", unpinned)
     if absent:
@@ -147,11 +160,18 @@ def check(pins_path, ws, workspace):
     return 0
 
 
+def requires(rest):
+    """The modules of REST, a list of --require MODULE pairs, or None if it is anything else."""
+    if len(rest) % 2 or any(f != "--require" or not MODULE.fullmatch(m) for f, m in zip(rest[::2], rest[1::2])):
+        return None
+    return rest[1::2]
+
+
 def main(argv):
-    if len(argv) == 2 and argv[0] == "emit":
-        return emit(argv[1])
-    if len(argv) == 5 and argv[0] == "check" and argv[3] == "--workspace":
-        return check(argv[1], argv[2], argv[4])
+    if len(argv) >= 2 and argv[0] == "emit" and (req := requires(argv[2:])) is not None:
+        return emit(argv[1], req)
+    if len(argv) >= 5 and argv[0] == "check" and argv[3] == "--workspace" and (req := requires(argv[5:])) is not None:
+        return check(argv[1], argv[2], argv[4], req)
     print(__doc__.split("\n\n")[1], file=sys.stderr)
     return 2
 

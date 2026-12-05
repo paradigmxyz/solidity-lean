@@ -5,7 +5,8 @@ Each case builds a workspace with a lake-manifest.json naming a git package and 
 (as vendor/evmyul is) and module files in each library, and runs the script. They show that the
 pins cover the path packages' libraries, that a pin list without one of their modules, a build at
 another path or other bytes are refused, and that a library the manifest does not name is never
-left out silently.
+left out silently, and that a required module (--require) missing from the build or the pins is
+refused.
 """
 import json, os, re, subprocess, sys, tempfile, unittest
 
@@ -55,8 +56,8 @@ class Pins(unittest.TestCase):
             f.write(r.stdout)
         return path, r.stdout.splitlines()
 
-    def check(self, pins, ws=None, workspace=None):
-        return self.run_pins("check", pins, ws or self.ws, "--workspace", workspace or self.ws)
+    def check(self, pins, ws=None, workspace=None, *rest):
+        return self.run_pins("check", pins, ws or self.ws, "--workspace", workspace or self.ws, *rest)
 
     def test_emit_covers_path_packages(self):
         _, lines = self.emit()
@@ -123,6 +124,35 @@ class Pins(unittest.TestCase):
         r = self.check(pins)
         self.assertEqual(r.returncode, 1)
         self.assertIn("bad pin line", r.stderr)
+
+
+    def test_required_module_present(self):
+        self.file(".lake/build/lib/lean/Root/Post.olean")
+        r = self.run_pins("emit", self.ws, "--require", "Root.Post")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        pins, _ = self.emit()
+        r = self.check(pins, None, None, "--require", "Root.Post", "--require", "Root")
+        self.assertEqual(r.returncode, 0, r.stderr)
+
+    def test_emit_refuses_build_without_required_module(self):
+        r = self.run_pins("emit", self.ws, "--require", "Root.Post")
+        self.assertEqual(r.returncode, 1)
+        self.assertEqual(r.stdout, "")
+        self.assertIn("Root.Post: a required module the build lacks", r.stderr)
+
+    def test_check_refuses_pins_without_required_module(self):
+        # The build skipped the module too, so the files match the pins: the requirement refuses.
+        pins, _ = self.emit()
+        self.assertEqual(self.check(pins).returncode, 0)
+        r = self.check(pins, None, None, "--require", "Root.Post")
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("Root.Post: a required module the pins lack", r.stderr)
+
+    def test_bad_require_arguments(self):
+        pins, _ = self.emit()
+        for rest in (["--require"], ["--require", "Root/Post"], ["--other", "Root"]):
+            self.assertEqual(self.check(pins, None, None, *rest).returncode, 2, rest)
+            self.assertEqual(self.run_pins("emit", self.ws, *rest).returncode, 2, rest)
 
 
 if __name__ == "__main__":
