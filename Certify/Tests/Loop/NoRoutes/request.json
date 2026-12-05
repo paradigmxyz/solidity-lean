@@ -1,0 +1,28 @@
+{
+  "body": {
+    "any_caller": false,
+    "constructor_args": [],
+    "constructor_widths": [],
+    "contract": "Counter",
+    "documents": [],
+    "lean": {
+      "heartbeats": 200000,
+      "max_rec_depth": null
+    },
+    "module": "Certified.no_routes",
+    "name": "no_routes",
+    "negative": null,
+    "report": "report.json",
+    "routes": [],
+    "source": {
+      "path": "x.sol",
+      "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+    },
+    "source_closure_sha256": null,
+    "succeeds_witness": null,
+    "tier": "certified"
+  },
+  "kind": "certify_request",
+  "schema": "solar-certify",
+  "version": "2.4"
+}

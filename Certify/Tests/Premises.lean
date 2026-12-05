@@ -265,6 +265,8 @@ def f3 : Prop := ∃ c : Nat, Pin c
 -- x = 1), never together. Separate theorems for each do not count.
 namespace j1
 def S : Prop := ∃ x, (x > 5 → WideSeparated x → True) ∧ (x < 2 → WideSeparated x → True)
+-- Each guard's own obligation, with the sibling read as a constraint, as r6 built them: met by
+-- w = 6 and w = 1, never one w.
 theorem a : ∃ w, (w < 2 → WideSeparated w → True) ∧ w > 5 ∧ WideSeparated w :=
   ⟨6, fun _ _ => trivial, by decide, (by decide : 6 < 10)⟩
 theorem b : ∃ w, (w > 5 → WideSeparated w → True) ∧ w < 2 ∧ WideSeparated w :=
@@ -313,6 +315,7 @@ def l1 : Prop := ∀ e : Nat × (Nat → Prop), ∃ n, e.2 n ∧ (n > 3 → True
 -- covered by a conjunct about another value (Sep 0), and the instance is not built at all.
 namespace cv1
 def S : Prop := (FootSeparated 0 → True) ∧ ∀ x : Nat, (True ↔ (FootSeparated x → True))
+-- r7 matched the Iff's Sep x to this conjunct and accepted the statement with it.
 theorem inst : FootSeparated 0 := (by decide : 0 < 3)
 end cv1
 #eval expect ``cv1.S true "the statement's instance does not cover it"
@@ -388,6 +391,16 @@ def S : Prop := ∃ (_ : FootSeparated 0 → True), True
 theorem inst : FootSeparated 0 := (by decide : 0 < 3)
 end pb2
 #eval expect ``pb2.S false "proved by Certify.Tests.Premises.pb2.inst"
+-- A data binder whose type reaches a premise is refused, under ∀ and under ∃: the instance would
+-- not hold the premise's hypotheses. Their twins, over a type that reaches none, have instances.
+def db1 : Prop := ∀ x : {k : Nat // FootSeparated k}, x.1 = x.1
+#eval expectSatThrows ``db1 "a premise inside the type of a binder"
+def db2 : Prop := ∃ x : {k : Nat // FootSeparated k}, x.1 = 0
+#eval expectSatThrows ``db2 "a premise inside the type of an existential binder"
+def db3 : Prop := ∀ x : {k : Nat // k < 3}, x.1 = x.1
+#eval expectSat ``db3 "∃ x, True"
+def db4 : Prop := ∃ x : {k : Nat // k < 3}, x.1 = 0 ∧ ∀ j : Nat, j < x.1 → True
+#eval expectSat ``db4 "∃ x, x.val = 0 ∧ ∃ j, j < x.val"
 
 -- Inside a hypothesis, an existential's proof binder type is opened too: a witness with x = 0
 -- satisfies ∃ (_ : x > 5 → Sep x), True without Sep, so it is refused.
@@ -403,6 +416,12 @@ theorem inst : ∃ x : Nat, (x < 2 ∧ FootSeparated x) ∧ ∃ (_ : x < 2 ∧ F
   ⟨0, ⟨by decide, (by decide : 0 < 3)⟩, ⟨by decide, (by decide : 0 < 3)⟩, trivial⟩
 end hb2
 #eval expect ``hb2.S false "proved by Certify.Tests.Premises.hb2.inst"
+-- Inside a hypothesis, a data binder's type that reaches a premise is refused: the instance
+-- would hide the premise in the subtype. Its twin, a premise in the body, is a conjunct.
+def hd1 : Prop := ∀ y : Nat, (∃ _ : {k : Nat // FootSeparated k}, y = 0) → True
+#eval expectSatThrows ``hd1 "the type of an existential binder inside a hypothesis"
+def hd2 : Prop := ∀ y : Nat, (∃ x : {k : Nat // k < 3}, x.1 = y ∧ FootSeparated y) → True
+#eval expectSat ``hd2 "∃ y x, x.val = y ∧ FootSeparated y"
 -- A shape that is one branch of a disjunction is not asserted: its inhabited field covers nothing.
 namespace so1
 def S : Prop := SolidCore.Refinement.Shapes.Compiled 0 0 0 (fun x => x < 2 ∧ FootSeparated x) ∨ True

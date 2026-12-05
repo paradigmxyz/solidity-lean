@@ -1,0 +1,34 @@
+{
+  "body": {
+    "any_caller": true,
+    "constructor_args": [],
+    "constructor_widths": [],
+    "contract": "Counter",
+    "documents": [
+      {
+        "kind": "stage_manifest",
+        "path": "counter_stages.json",
+        "sha256": "d33d7fd1efacf228cfe1ba54a916f7cb27aed2308029f937e02b82dfc232cf5b"
+      }
+    ],
+    "lean": {
+      "heartbeats": 2000000,
+      "max_rec_depth": null
+    },
+    "module": "Certified.counter",
+    "name": "counter",
+    "negative": null,
+    "report": "report.json",
+    "routes": [],
+    "source": {
+      "path": "counter.sol",
+      "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+    },
+    "source_closure_sha256": null,
+    "succeeds_witness": null,
+    "tier": "certified"
+  },
+  "kind": "certify_request",
+  "schema": "solar-certify",
+  "version": "2.4"
+}

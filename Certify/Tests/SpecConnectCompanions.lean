@@ -8,7 +8,7 @@ bundle is imported or defined from the `spec_export` document: when the bundle i
 of the constants beside it (`_ghostSets`, `_ghostRefused`, `_ctor`, `_ctorRefused`,
 `_ctorGhostSets`) may be defined either, whether the document states it or says it is absent.
 
-The 2.1 fixture (Certify/Tests/fixtures/spec_export.json) states `Entry_ghostSets`,
+The 2.4 fixture (Certify/Tests/fixtures/spec_export.json) states `Entry_ghostSets`,
 `Entry_ghostRefused` and `Entry_ctorGhostSets`, and no constructor spec or refusal. Controls:
 `certify_spec_bundle` beside an `_ctor` the document says is absent, and beside a `_ctorGhostSets`
 it states with the same value, is refused and defines nothing; `#certify spec_connect` on a run whose
@@ -61,7 +61,7 @@ def runDir : System.FilePath := ".lake/certify-companions"
 /-- A request of the run `Certify.Tests.AbsentRun` (contract `Entry`) naming `doc`, the bytes of its
 `spec_export` document `spec.json`, with its SHA-256. -/
 def request (doc : ByteArray) : Json :=
-  Json.mkObj [("schema", "solar-certify"), ("version", "2.1"), ("kind", "certify_request"),
+  Json.mkObj [("schema", "solar-certify"), ("version", "2.4"), ("kind", "certify_request"),
     ("body", Json.mkObj [("any_caller", Json.bool true), ("constructor_args", Json.arr #[]),
       ("constructor_widths", Json.arr #[]), ("contract", "Entry"),
       ("documents", Json.arr #[Json.mkObj [("kind", "spec_export"), ("path", "spec.json"),
@@ -71,6 +71,7 @@ def request (doc : ByteArray) : Json :=
       ("negative", Json.mkObj [("expected_class", "stage mismatch"), ("id", "stage-opcode")]),
       ("report", "report.json"), ("routes", Json.arr #[]),
       ("source", Json.mkObj [("path", "absent_run.sol"), ("sha256", "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff")]),
+      ("source_closure_sha256", Json.null),
       ("succeeds_witness", Json.mkObj [("args", Json.arr #["1", "0"]), ("arity", 2),
         ("function", "Entry.echo"), ("selector", 2404511224), ("value", "0")]),
       ("tier", "certified")])]

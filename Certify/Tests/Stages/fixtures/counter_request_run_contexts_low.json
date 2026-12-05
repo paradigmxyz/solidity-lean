@@ -1,0 +1,39 @@
+{
+  "schema": "solar-certify",
+  "version": "2.5",
+  "kind": "certify_request",
+  "body": {
+    "any_caller": true,
+    "constructor_args": [],
+    "constructor_widths": [],
+    "contract": "Counter",
+    "documents": [
+      {
+        "kind": "asm_cert",
+        "path": "counter_asm_cert_run_contexts_low.json",
+        "sha256": "da3e7bc582d4402e86b13e0d405156e0d5684137e1bdd141c5d4f93455f25f1c"
+      },
+      {
+        "kind": "interface",
+        "path": "counter_interface.json",
+        "sha256": "cddb8f648c39e7c6dbaaa41e18a334ad04c8e6930364970b54431d0bac0d22dc"
+      }
+    ],
+    "lean": {
+      "heartbeats": 2000000,
+      "max_rec_depth": null
+    },
+    "module": "Certified.counter",
+    "name": "counter",
+    "negative": null,
+    "report": "report.json",
+    "routes": [],
+    "source": {
+      "path": "counter.sol",
+      "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+    },
+    "source_closure_sha256": null,
+    "succeeds_witness": null,
+    "tier": "certified"
+  }
+}

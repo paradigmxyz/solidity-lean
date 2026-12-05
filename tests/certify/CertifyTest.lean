@@ -1,9 +1,12 @@
 import Certify.Cli
+import Certify.Tests.Negative.CheckFinalCycle
+import Certify.Tests.Backend.ReceiptReplay
+import Certify.Tests.Statement.FinalNegDiag
 
 /-! # Tests of the audit commands of `lake exe certify`
 
 ```
-lake build certify certifyTest && lake exe certifyTest [unit|admission|cli|replay|cleanup|check-final]
+lake build Certify certify certifyTest && lake exe certifyTest [unit|admission|cli|replay|cleanup|check-final|plan|tree]
 ```
 
 With no argument every group runs; one argument selects its group. An unknown group, or more than
@@ -66,6 +69,13 @@ def Result.nat (r : Result) (k : String) : Nat :=
 
 def Result.ok (r : Result) : Bool :=
   r.code == 0 && (r.json.getObjValAs? Bool "ok").toOption == some true
+
+/-- check-final's refusal record (its result's `refusal`, `Certify.Statement.Refusal`) read into
+its check's id and its declaration; none without one or with one it cannot read. -/
+def Result.refusal (r : Result) : Option (String × Name) :=
+  match r.json.getObjVal? "refusal" >>= fromJson? (α := Certify.Statement.FinalNeg.RefusalEntry) with
+  | .ok e => e.read.toOption.map fun (c, d) => (c.id, d)
+  | .error _ => none
 
 /-- Runs the command line ARGS of the executable CMD with the fixture directory DIR as the search
 path (and ENV). With DETACHED its stderr is discarded rather than read, so that the call returns
@@ -227,13 +237,15 @@ def deepGood := "theorem deepLemma (n : Nat) : n + 0 = n := Nat.add_zero n\n"
 def deepSorry := "theorem deepLemma (n : Nat) : n + 0 = n := by sorry\n"
 def deepAxiom := "axiom deepFact (n : Nat) : n + 0 = n\ntheorem deepLemma (n : Nat) : n + 0 = n := deepFact n\n"
 
-/-- Deep -> Mid -> Final, with Statement beside them. -/
+/-- Deep -> Mid -> Final, with Statement beside them, and the non-vacuity companion: Sat's
+Satisfiable (True: the statement has no hypothesis) and Final's satisfiable. -/
 def replayModules (deep : String) (extra : List (String × String) := [])
-    (final := "import Mid\nimport Statement\ntheorem final : Statement := midLemma 3 4\n") :
+    (final := "import Mid\nimport Statement\nimport Sat\ntheorem satisfiable : Satisfiable := trivial\ntheorem final : Statement := midLemma 3 4\n") :
     List (String × String) :=
   [("Deep", deep),
    ("Mid", "import Deep\ntheorem midLemma (a b : Nat) : (a + 0) + b = a + b := by rw [deepLemma]\n"),
-   ("Statement", "def Statement : Prop := (3 + 0) + 4 = 3 + 4\ndef Other : Prop := 3 + 4 = 4 + 3\n")] ++
+   ("Statement", "def Statement : Prop := (3 + 0) + 4 = 3 + 4\ndef Other : Prop := 3 + 4 = 4 + 3\n"),
+   ("Sat", "import Statement\ndef Satisfiable : Prop := True\n")] ++
   extra ++ [("Final", final)]
 
 def replayArgs (c : Ctx) (pre : String) (n : Nat) (flags : List String := [])
@@ -260,8 +272,67 @@ def copyRecords (c : Ctx) (pre new : String) (n : Nat) : IO Unit := do
     for ext in ["plan", "proofs", "out", "status"] do
       IO.FS.writeFile (shardFile c new k n ext) (← IO.FS.readFile (shardFile c pre k n ext))
 
+/-- The receipt fields the companion controls read, decoded once: the digest is a string, and a
+receipt with it null or absent does not decode. -/
+structure ReceiptView where
+  companion : Option String := none
+  statement_sha256 : String
+  deriving FromJson, Inhabited
+
 def refused (name : String) (r : Result) : T Unit :=
   check s!"{name} is refused" (r.code == 1 && !r.ok) s!"exit {r.code}: {r.out}{r.err}"
+
+/-- The non-vacuity companion's kernel replay beside final (Certify/Audit/Replay.lean). -/
+def companionReplayTests (c : Ctx) (_good : FilePath) : T Unit := do
+  -- The non-vacuity companion (satisfiable : Satisfiable) is replayed with final.
+  let comp ← fixture c "comp" (replayModules deepGood
+    (extra := [("Sat", "import Statement\ndef Satisfiable : Prop := 1 + 1 = 2\n")])
+    (final := "import Mid\nimport Statement\nimport Sat\ntheorem satisfiable : Satisfiable := rfl\n" ++
+      "theorem otherProof : 3 + 4 = 4 + 3 := Nat.add_comm 3 4\ntheorem final : Statement := midLemma 3 4\n"))
+  let r ← replay c comp "cmp" 2
+  check "replay replays the companion with final" r.ok s!"{r.out}{r.err}"
+  check "the plan holds the companion"
+    (contains (← readFile (shardFile c "cmp" 0 2 "plan")) "satisfiable ") (← readFile (shardFile c "cmp" 0 2 "plan"))
+  check "the shard records name the companion"
+    (contains (← readFile (shardFile c "cmp" 0 2 "out")) "COMPANION satisfiable : Satisfiable") (← readFile (shardFile c "cmp" 0 2 "out"))
+  -- The accounting requires the companion too: every shard names it, and the plan holds it.
+  check "the accounting of records with the companion succeeds" (← account c "cmp" 2).ok
+  copyRecords c "cmp" "cmpl" 2
+  for k in [0:2] do
+    let o := shardFile c "cmpl" k 2 "out"
+    IO.FS.writeFile o ("\n".intercalate (((← IO.FS.readFile o).splitOn "\n").filter (!·.startsWith "COMPANION ")))
+  let r ← account c "cmpl" 2
+  refused "legacy records without the companion" r
+  check "it is named" (contains (r.str "error") "does not report replaying the non-vacuity companion satisfiable") (r.str "error")
+  copyRecords c "cmp" "cmpo" 2
+  let o1 := shardFile c "cmpo" 1 2 "out"
+  IO.FS.writeFile o1 ("\n".intercalate (((← IO.FS.readFile o1).splitOn "\n").filter (!·.startsWith "COMPANION ")))
+  refused "records where one shard omits the companion" (← account c "cmpo" 2)
+  -- And its statement: a companion line naming another statement is not the companion.
+  copyRecords c "cmp" "cmps" 2
+  for k in [0:2] do
+    let o := shardFile c "cmps" k 2 "out"
+    IO.FS.writeFile o ((← IO.FS.readFile o).replace "COMPANION satisfiable : Satisfiable" "COMPANION satisfiable : Other")
+  let r ← account c "cmps" 2
+  refused "records whose companion proves another statement" r
+  check "it is named" (contains (r.str "error") "satisfiable : Satisfiable") (r.str "error")
+  let r ← replay c comp "cmpt" 1 ["--tamper", "satisfiable", "otherProof"]
+  refused "a tampered companion proof" r
+  check "the kernel rejects the tampered companion"
+    (contains (← readFile (shardFile c "cmpt" 0 1 "out")) "satisfiable") (← readFile (shardFile c "cmpt" 0 1 "out"))
+  let compBad ← fixture c "compbad" (replayModules deepGood
+    (extra := [("Sat", "import Statement\ndef Satisfiable : Prop := 1 + 1 = 2\n")])
+    (final := "import Mid\nimport Statement\nimport Sat\ntheorem satisfiable : 1 + 1 = 2 := rfl\ntheorem final : Statement := midLemma 3 4\n"))
+  let compNone ← fixture c "compnone" (replayModules deepGood
+    (final := "import Mid\nimport Statement\ntheorem final : Statement := midLemma 3 4\n"))
+  let r ← replay c compNone "cmpn" 1
+  refused "a replay without the non-vacuity companion" r
+  check "it is named" (contains (← readFile (shardFile c "cmpn" 0 1 "out")) "the non-vacuity companion satisfiable : Satisfiable is missing")
+    (← readFile (shardFile c "cmpn" 0 1 "out"))
+  let r ← replay c compBad "cmpb" 1
+  refused "a companion whose type is not exactly Satisfiable" r
+  check "it is named" (contains (← readFile (shardFile c "cmpb" 0 1 "out")) "the type of the companion satisfiable is not exactly Satisfiable")
+    (← readFile (shardFile c "cmpb" 0 1 "out"))
 
 def replayTests (c : Ctx) : T Unit := do
   let good ← fixture c "good" (replayModules deepGood)
@@ -314,7 +385,8 @@ def replayTests (c : Ctx) : T Unit := do
       | _ => []).mergeSort (· ≤ ·)) ==
       (["closure", "replayed_count", "trusted_count", "trusted", "unaccounted", "unit", "theorem",
         "statement", "closure_sha256", "kinds", "theorem_proofs", "axioms", "axioms_allowed",
-        "sorry_present", "constants", "shards", "checker", "toolchain"].mergeSort (· ≤ ·)))
+        "sorry_present", "constants", "shards", "checker", "toolchain", "companion",
+        "statement_sha256"].mergeSort (· ≤ ·)))
   -- The receipt as the interchange's replay_receipt document.
   let doc := c.tmp / "gd.document.json"
   let gd ← certifyAdmitted c good 1 ["replay", "Final", "final", "Statement", (c.tmp / "gd").toString,
@@ -327,19 +399,27 @@ def replayTests (c : Ctx) : T Unit := do
       (← readFile doc).endsWith "\n" &&
       (← readFile doc).startsWith "{\n  \"body\": {\n    \"axioms\": [") (← readFile doc |>.map (fun s => (s.take 300).toString))
   -- replay REQUEST: the request names the run; the records, receipt and document go beside it.
-  IO.FS.writeFile (good / "request.json") ("{\"schema\": \"solar-certify\", \"version\": \"2.1\", \"kind\": \"certify_request\", \"body\": " ++
+  IO.FS.writeFile (good / "request.json") ("{\"schema\": \"solar-certify\", \"version\": \"" ++
+    s!"{Certify.Schema.version.1}.{Certify.Schema.version.2}" ++ "\", \"kind\": \"certify_request\", \"body\": " ++
     "{\"name\": \"q\", \"contract\": \"C\", \"module\": \"Certified.q\", \"tier\": \"certified\", " ++
     "\"source\": {\"path\": \"q.sol\", \"sha256\": \"0000000000000000000000000000000000000000000000000000000000000000\"}, \"documents\": [], \"constructor_args\": [], " ++
     "\"lean\": {\"heartbeats\": 200000, \"max_rec_depth\": null}, \"report\": \"report.json\", " ++
-    "\"succeeds_witness\": null, \"routes\": [], \"any_caller\": false, \"constructor_widths\": [], \"negative\": null}}\n")
+    "\"succeeds_witness\": null, \"routes\": [], \"any_caller\": false, \"constructor_widths\": [], \"negative\": null, \"source_closure_sha256\": null}}\n")
   compile c good [
     ("q.Statement", "namespace Certified.q.Final
 def Statement : Prop := ∀ p : Prop, p ∨ ¬p
 end Certified.q.Final
 "),
+    ("q.Satisfiable", "import q.Statement
+namespace Certified.q.Final
+def Satisfiable : Prop := ∃ p : Prop, True
+end Certified.q.Final
+"),
     ("q.Final", "import q.Statement
+import q.Satisfiable
 namespace Certified.q.Final
 theorem final : Statement := fun p => Classical.em p
+theorem satisfiable : Satisfiable := ⟨True, trivial⟩
 end Certified.q.Final
 ")]
   let rq ← certifyAdmitted c good 2 ["replay", (good / "request.json").toString, "--shards", "2"]
@@ -349,6 +429,28 @@ end Certified.q.Final
     (rq.ok && get qd "kind" == .str "replay_receipt" &&
       get qb "theorem" == .str "Certified.q.Final.final" &&
       (← (good / "replay" / "receipt.json").pathExists)) s!"{rq.out}"
+  -- The receipt always carries the companion (its name, or null) and the statement's digest.
+  let view (j : Json) : ReceiptView := (fromJson? j).toOption.getD default
+  let gdv := view rj
+  let qv := view qb
+  let g3v := view r3
+  check "the receipt names the companion the replay covered"
+    (gd.ok && gdv.companion == some "satisfiable" && gdv.statement_sha256.length == 64) rj.compress
+  check "the companion beside the final is replayed with it and named in the receipt"
+    (rq.ok && qv.companion == some "Certified.q.Final.satisfiable" &&
+      contains (← readFile (good / "replay" / "closure.0-of-2.out")) "COMPANION Certified.q.Final.satisfiable") s!"{qb.compress.take 300}"
+  check "the statement digest is the statement's: equal for one statement, different for another"
+    (gdv.statement_sha256 == g3v.statement_sha256 && qv.statement_sha256.length == 64 &&
+      qv.statement_sha256 != gdv.statement_sha256) s!"{gdv.statement_sha256} {g3v.statement_sha256} {qv.statement_sha256}"
+  -- A companion of another type is refused before any shard runs.
+  let wrong ← fixture c "wrongcomp" [("Statement", "def Statement : Prop := 1 + 1 = 2
+def Satisfiable : Prop := True
+"),
+    ("Final", "import Statement
+theorem final : Statement := rfl
+theorem satisfiable : 1 = 1 := rfl
+")]
+  refused "a companion whose type is not Satisfiable" (← replay c wrong "wc" 1)
   let bad ← certify c good ["replay", (c.tmp / "no-such-request.json").toString]
   check "a missing request is refused with one JSON object" (bad.code == 1 && !bad.ok && !(bad.str "error").isEmpty) s!"{bad.out}"
   -- A sorry, an axiom deep in the closure.
@@ -358,6 +460,7 @@ end Certified.q.Final
   let a ← replay c axiomD "a" 1
   refused "an axiom deep in the closure" a
   check "the axiom is named" (contains (← readFile (shardFile c "a" 0 1 "out")) "deepFact")
+  companionReplayTests c good
   -- A tampered Init lemma, in one shard and in three.
   let t ← replay c good "t" 1 ["--tamper", "Nat.add_zero", "Nat.le_refl"]
   refused "a tampered Init lemma (Nat.add_zero)" t
@@ -387,7 +490,7 @@ end Certified.q.Final
   -- only the kernel refuses it.
   let skip ← fixture c "skip" (replayModules deepGood
     (extra := [("Fake", "import Lean\nopen Lean Elab Command Term Meta in\nrun_cmd liftTermElabM do\n  let opt := Name.mkStr (Name.mkStr .anonymous \"debug\") \"skipKernelTC\"\n  withOptions (·.setBool opt true) do\n    addDecl (.thmDecl { name := `fake, levelParams := [], type := mkConst ``False, value := mkConst ``True.intro })\n")])
-    (final := "import Mid\nimport Statement\nimport Fake\ntheorem final : Statement := False.elim fake\n"))
+    (final := "import Mid\nimport Statement\nimport Fake\nimport Sat\ntheorem satisfiable : Satisfiable := trivial\ntheorem final : Statement := False.elim fake\n"))
   let sk ← replay c skip "skip" 1
   refused "a declaration the kernel never checked" sk
   check "the kernel names it" (contains (← readFile (shardFile c "skip" 0 1 "out")) "fake")
@@ -441,15 +544,18 @@ def shapesStub : String :=
 
 /-- n.Statement: `runtimeBytes` 0x608060, `code` built from it, and a claim only classical logic
 proves, applying the certified shape to `code`. -/
-def statementSrc (extraImport : String := "") (stmt? : Option String := none) : String :=
+def statementSrc (extraImport : String := "") (stmt? : Option String := none)
+    (sat? : Option String := some "∃ p : Prop, True") : String :=
   "import ShapesStub\n" ++ extraImport ++
   "namespace Certified.n.Final\ndef runtimeBytes : List Nat := [96, 128, 96]\n" ++
   "def code : ByteArray := ⟨(runtimeBytes.map UInt8.ofNat).toArray⟩\n" ++
   "def Statement : Prop := " ++ stmt?.getD
     "[96, 128, 96] = runtimeBytes ∧ (SolidCore.Refinement.Shapes.Certified 0 0 code ∧ ∀ p : Prop, p ∨ ¬p)" ++
+  -- The non-vacuity instance (Certify/Audit/NonVacuity.lean) of the default claim: its ∀ p : Prop.
+  (match sat? with | some s => "\ndef Satisfiable : Prop := " ++ s | none => "") ++
   "\nend Certified.n.Final\n"
 
-def finalSrc (thm : String := "theorem final : Statement := ⟨rfl, trivial, fun p => Classical.em p⟩") : String :=
+def finalSrc (thm : String := "theorem satisfiable : Satisfiable := ⟨True, trivial⟩\ntheorem final : Statement := ⟨rfl, trivial, fun p => Classical.em p⟩") : String :=
   "import n.Statement\nimport n.Helper\nnamespace Certified.n.Final\n" ++ thm ++ "\nend Certified.n.Final\n"
 
 def helperClean := "theorem n_aux_ok (a : Nat) : a + 0 = a := Nat.add_zero a\n"
@@ -458,6 +564,233 @@ def finalPkg (c : Ctx) (name : String) (helper : String := helperClean) (stmt :=
     (final := finalSrc) : IO FilePath :=
   fixture c name [("ShapesStub", shapesStub), ("n.Helper", helper), ("n.Statement", stmt),
     ("n.Final", final)]
+
+/-- The part of a lean_report the non-vacuity cases read, decoded once. -/
+structure ReportRow where
+  name : String
+  status : String
+  axioms : Array String
+  companion_of : Option String := none
+  deriving FromJson, Repr
+
+structure ReportBody where
+  theorems : Array ReportRow
+  deriving FromJson
+
+structure ReportDoc where
+  body : ReportBody
+  deriving FromJson
+
+/-- A document a report says it read, with the SHA-256 of the bytes it read. -/
+structure DocRead where
+  kind : String
+  path : String
+  sha256 : String
+  deriving FromJson, BEq, Repr
+
+/-- What check-final's report says it read: its request, or why it names nothing. -/
+structure FinalDocProbes where
+  documents : Option (Array DocRead) := none
+  documents_unbound : Option String := none
+  deriving FromJson
+
+/-- check-final's report body, as far as the documents tests read it. -/
+structure FinalDocBody where
+  module : String
+  probes : FinalDocProbes
+  deriving FromJson
+
+/-- check-final's report document. -/
+structure FinalDocReport where
+  body : FinalDocBody
+  deriving FromJson
+
+/-- check-final's report at `p`, decoded once, or none when it does not read. -/
+def finalDocs (p : FilePath) : IO (Option FinalDocReport) := do
+  return (Json.parse (← readFile p) >>= fromJson?).toOption
+
+/-- The class of check-final's refusal (`Certify.Class`), decoded once from its result. -/
+structure ClassOf where
+  «class» : Option String := none
+  deriving FromJson
+
+/-- The non-vacuity companion and the premise audit, end to end through check-final. -/
+def nonVacuityTests (c : Ctx) : T Unit := do
+  -- Non-vacuity and premises (Certify/Audit/NonVacuity.lean, Premises.lean): Satisfiable, outside
+  -- the proof module, is the instance of every hypothesis together and satisfiable proves it; a
+  -- runner premise only as a claim; a witness premise covered by the companion. Each result is
+  -- decoded once into Premises.Verdict, the report into ReportDoc.
+  let premStub := "namespace SolidCore.Refinement.Solar.AssembleCallSeg\ndef StaticRunner (g : Nat) : Prop := g < 10\nend SolidCore.Refinement.Solar.AssembleCallSeg\n" ++
+    "namespace SolidCore.Refinement.Shapes\ndef FootSeparated (k : Nat) : Prop := k < 3\nend SolidCore.Refinement.Shapes\n"
+  let inst := "∃ k, SolidCore.Refinement.Shapes.FootSeparated k ∧ ∃ p : Prop, True"
+  let premPkg (name claim proof : String) (sat? : Option String) (satProof? : Option String := some "trivial")
+      (helper := helperClean) : IO FilePath :=
+    fixture c name [("ShapesStub", shapesStub ++ premStub), ("n.Helper", "import ShapesStub\n" ++ helper),
+      ("n.Statement", statementSrc (sat? := sat?)
+        (stmt? := some s!"[96, 128, 96] = runtimeBytes ∧ (SolidCore.Refinement.Shapes.Certified 0 0 code ∧ {claim})")),
+      ("n.Final", finalSrc ((satProof?.map (s!"theorem satisfiable : Satisfiable := {·}\n")).getD "" ++
+        s!"theorem final : Statement := ⟨rfl, trivial, {proof}⟩"))]
+  let verdict (r : Result) : Certify.Audit.Premises.Verdict :=
+    (fromJson? r.json).toOption.getD { ok := false, error := some s!"undecodable check-final result: {r.out}" }
+  let why (r : Result) : String := (verdict r).error.getD ""
+  let rows (r : Result) : Array Certify.Audit.Premises.Row := (verdict r).premises.getD #[]
+  let classed (r : Result) (k : Certify.Class) : T Unit :=
+    let got := ((fromJson? r.json : Except String ClassOf).toOption.bind (·.«class»))
+    check s!"its class is {k.name}" (got == some k.name) s!"{got}"
+  let runner := "SolidCore.Refinement.Solar.AssembleCallSeg.StaticRunner 3"
+  let pr ← premPkg "cf-prem-runner" s!"({runner} → ∀ p : Prop, p ∨ ¬p)" "fun _ p => Classical.em p"
+    (some s!"{runner} ∧ ∃ p : Prop, True") (some "⟨(by decide : 3 < 10), True, trivial⟩")
+  let r ← certify c pr ["check-final", "n", "n.Helper"]
+  refused "a statement that assumes a runner premise" r
+  check "it is named" (contains (why r) "premises: " &&
+    contains (why r) "runner premise SolidCore.Refinement.Solar.AssembleCallSeg.StaticRunner is a hypothesis") (why r)
+  let pc ← premPkg "cf-prem-claim" s!"{runner} ∧ ∀ p : Prop, p ∨ ¬p" "(by decide : 3 < 10), fun p => Classical.em p" (some "∃ p : Prop, True") (some "⟨True, trivial⟩")
+  let r ← certify c pc ["check-final", "n", "n.Helper"]
+  check "check-final accepts a runner premise the statement proves"
+    ((verdict r).ok && (rows r).any (fun w => w.position == "claim" && !w.refused)) s!"{r.out}{r.err}"
+  let wa := "(∀ k, SolidCore.Refinement.Shapes.FootSeparated k → ∀ p : Prop, p ∨ ¬p)"
+  let instProof := "⟨0, (by decide : 0 < 3), True, trivial⟩"
+  let r ← certify c (← premPkg "cf-nv-missing" wa "fun _ _ p => Classical.em p" none none) ["check-final", "n", "n.Helper"]
+  refused "a statement with no non-vacuity companion" r
+  check "it is named" (contains (why r) "nonvacuity: Certified.n.Final.Satisfiable is not defined") (why r)
+  classed r .nonvacuityMissing
+  let r ← certify c (← premPkg "cf-nv-true" wa "fun _ _ p => Classical.em p" (some "True")) ["check-final", "n", "n.Helper"]
+  refused "a companion weaker than the statement's hypotheses (True)" r
+  check "it is named" (contains (why r) "is not the instance of the statement's hypotheses") (why r)
+  classed r .nonvacuityFailed
+  let r ← certify c (← premPkg "cf-nv-later" "(∀ k, SolidCore.Refinement.Shapes.FootSeparated k → k < 2 → ∀ p : Prop, p ∨ ¬p)"
+    "fun _ _ _ p => Classical.em p" (some inst) (some instProof)) ["check-final", "n", "n.Helper"]
+  refused "a companion that drops a hypothesis" r
+  check "it is named" (contains (why r) "is not the instance of the statement's hypotheses") (why r)
+  classed r .nonvacuityFailed
+  -- Unsatisfiable hypotheses: no k < 0, so no companion can be proved.
+  let uc := "(∀ k : Nat, k < 0 → ∀ p : Prop, p ∨ ¬p)"
+  let r ← certify c (← premPkg "cf-nv-unsat" uc "fun _ _ p => Classical.em p" (some "∃ k : Nat, k < 0 ∧ ∃ p : Prop, True") none) ["check-final", "n", "n.Helper"]
+  refused "a statement with unsatisfiable hypotheses" r
+  check "it is named" (contains (why r) "no theorem Certified.n.Final.satisfiable proves") (why r)
+  classed r .nonvacuityMissing
+  let r ← certify c (← premPkg "cf-nv-sorry" uc "fun _ _ p => Classical.em p" (some "∃ k : Nat, k < 0 ∧ ∃ p : Prop, True") (some "sorry")) ["check-final", "n", "n.Helper"]
+  refused "a companion proved by sorry" r
+  check "it is named" (contains (why r) "sorryAx") (why r)
+  classed r .nonvacuityFailed
+  let r ← certify c (← premPkg "cf-nv-inproof" wa "fun _ _ p => Classical.em p" none (some instProof)
+    (helper := helperClean ++ s!"namespace Certified.n.Final\ndef Satisfiable : Prop := {inst}\nend Certified.n.Final\n"))
+    ["check-final", "n", "n.Helper"]
+  refused "a companion instance declared by the proof module" r
+  check "it is named" (contains (why r) "imports n.Helper") (why r)
+  classed r .nonvacuityFailed
+  let tp ← fixture c "cf-nv-type" [("ShapesStub", shapesStub ++ premStub), ("n.Helper", "import ShapesStub\n" ++ helperClean),
+    ("n.Statement", statementSrc (sat? := some inst)
+      (stmt? := some s!"[96, 128, 96] = runtimeBytes ∧ (SolidCore.Refinement.Shapes.Certified 0 0 code ∧ {wa})")),
+    ("n.Final", finalSrc s!"theorem satisfiable : {inst} := {instProof}\ntheorem final : Statement := ⟨rfl, trivial, fun _ _ p => Classical.em p⟩")]
+  let r ← certify c tp ["check-final", "n", "n.Helper"]
+  refused "a companion whose type is the instance unfolded" r
+  check "it is named" (contains (why r) "is not exactly Certified.n.Final.Satisfiable") (why r)
+  classed r .nonvacuityFailed
+  let r ← certify c (← premPkg "cf-nv-empty" "(∀ x : Empty, ∀ p : Prop, p ∨ ¬p)" "fun _ p => Classical.em p"
+    (some "∃ x : Empty, ∃ p : Prop, True") none) ["check-final", "n", "n.Helper"]
+  refused "a statement over an empty type" r
+  check "it is named" (contains (why r) "no theorem Certified.n.Final.satisfiable proves") (why r)
+  classed r .nonvacuityMissing
+  let r ← certify c (← premPkg "cf-nv-empty-true" "(∀ x : Empty, ∀ p : Prop, p ∨ ¬p)" "fun _ p => Classical.em p"
+    (some "True") (some "trivial")) ["check-final", "n", "n.Helper"]
+  refused "a statement over an empty type whose companion is True" r
+  check "it is named" (contains (why r) "is not the instance of the statement's hypotheses") (why r)
+  classed r .nonvacuityFailed
+  -- The companion's axioms are in its report row.
+  let ap ← premPkg "cf-nv-axioms" wa "fun _ _ p => Classical.em p" (some inst) (some s!"Classical.choice ⟨{instProof}⟩")
+  let arep := c.tmp / "cf-nv-axioms.report.json"
+  let r ← certify c ap ["check-final", "n", "n.Helper", "--report", arep.toString]
+  let atxt ← readFile arep
+  let adoc : Except String ReportDoc := Json.parse atxt >>= fromJson?
+  check "the companion's row names its axioms"
+    (r.ok && match adoc with
+     | .ok d => d.body.theorems.any (fun t => t.name == "Certified.n.Final.satisfiable" && t.axioms.contains "Classical.choice")
+     | .error _ => false) s!"{r.out.take 300} {atxt.take 400}"
+  -- A witness premise whose hypothesis is no conjunct of the instance (inside an Iff, an atom of
+  -- the instance) is refused, even with a checked companion.
+  let r ← certify c (← premPkg "cf-nv-iff" "(SolidCore.Refinement.Shapes.FootSeparated 1 ↔ True) ∧ ∀ p : Prop, p ∨ ¬p"
+    "⟨fun _ => trivial, fun _ => (by decide : 1 < 3)⟩, fun p => Classical.em p" (some "∃ p : Prop, True") (some "⟨True, trivial⟩"))
+    ["check-final", "n", "n.Helper"]
+  refused "a witness premise inside an atom the instance does not open" r
+  check "it is named" (contains (why r) "nonvacuity: the walk cannot build the instance") (why r)
+  -- A function with no parameters end to end: check-final recomputes the instance (its argument
+  -- list of length 0 asks for no member) and the replay carries the companion.
+  let gt ← premPkg "cf-nv-getter" "(∀ n : Nat, n = 0 → ∃ args : List Nat, args.length = n ∧ ∀ a ∈ args, a < 5) ∧ ∀ p : Prop, p ∨ ¬p"
+    "fun n h => ⟨[], by subst h; rfl, fun _ ha => nomatch ha⟩, fun p => Classical.em p"
+    (some "(∃ n : Nat, n = 0) ∧ ∃ p : Prop, True") (some "⟨⟨0, rfl⟩, True, trivial⟩")
+  let r ← certify c gt ["check-final", "n", "n.Helper"]
+  check "check-final accepts a parameterless function's companion" (verdict r).ok s!"{r.out}{r.err}"
+  let rg ← certifyAdmitted c gt 1 ["replay", "n.Final", "Certified.n.Final.final", "Certified.n.Final.Statement",
+    (c.tmp / "getter").toString, "--receipt", (c.tmp / "getter.receipt").toString, "--toolchain", c.sysroot, "--shards", "1"]
+  check "the replay carries a parameterless function's companion"
+    (rg.ok && contains (← readFile (shardFile c "getter" 0 1 "out")) "COMPANION Certified.n.Final.satisfiable : Certified.n.Final.Satisfiable")
+    s!"{rg.out}{rg.err}"
+  check "its records are accounted with the companion"
+    (← certify c c.tmp ["replay-account", (c.tmp / "getter").toString, "1", (c.tmp / "getter.receipt2").toString,
+      "--theorem", "Certified.n.Final.final", "--statement", "Certified.n.Final.Statement", "--toolchain", c.sysroot]).ok
+  let gp ← premPkg "cf-nv-good" wa "fun _ _ p => Classical.em p" (some inst) (some instProof)
+  let rep := c.tmp / "cf-nv-good.report.json"
+  let r ← certify c gp ["check-final", "n", "n.Helper", "--report", rep.toString]
+  check "check-final accepts a separation premise its companion covers"
+    ((verdict r).ok && (rows r).any (·.witness == some "Certified.n.Final.satisfiable")) s!"{r.out}{r.err}"
+  let txt ← readFile rep
+  let doc : Except String ReportDoc := Json.parse txt >>= fromJson?
+  check "its lean_report has the companion's row, checked, the companion of the final"
+    (match doc with
+     | .ok d => d.body.theorems.any (fun t => t.name == "Certified.n.Final.satisfiable" && t.status == "checked" &&
+         t.companion_of == some "Certified.n.Final.final")
+     | .error _ => false) s!"{repr (doc.map (·.body.theorems.map (·.name)))}"
+  -- The controls the non-vacuity rule exists for: a headline conditional on False, with no
+  -- companion, and with a companion that is not the instance of its hypotheses.
+  let fh := "(False → ∀ p : Prop, p ∨ ¬p)"
+  let fp := "fun _ p => Classical.em p"
+  let r ← certify c (← premPkg "cf-nv-false" fh fp none none) ["check-final", "n", "n.Helper"]
+  refused "a headline whose hypothesis is False, with no companion" r
+  check "it is named" (contains (why r) "nonvacuity: Certified.n.Final.Satisfiable is not defined") (why r)
+  classed r .nonvacuityMissing
+  let r ← certify c (← premPkg "cf-nv-false-unlinked" fh fp (some "True") (some "trivial"))
+    ["check-final", "n", "n.Helper"]
+  refused "a headline whose hypothesis is False, with a companion not linked to it (True)" r
+  check "it is named" (contains (why r) "is not the instance of the statement's hypotheses") (why r)
+  classed r .nonvacuityFailed
+  let r ← certify c (← premPkg "cf-nv-false-inst" fh fp (some "False ∧ ∃ p : Prop, True") none) ["check-final", "n", "n.Helper"]
+  refused "a headline whose hypothesis is False, with its instance and no proof" r
+  check "it is named" (contains (why r) "no theorem Certified.n.Final.satisfiable proves") (why r)
+  classed r .nonvacuityMissing
+  -- A companion proved from a declared axiom, not only the three.
+  let r ← certify c (← premPkg "cf-nv-axiom" wa "fun _ _ p => Classical.em p" (some inst) (some "n_sat_ax")
+    (helper := helperClean ++ s!"axiom n_sat_ax : {inst}\n")) ["check-final", "n", "n.Helper"]
+  refused "a companion proved from a declared axiom" r
+  check "it is named" (contains (why r) "depends on axioms beyond propext, Classical.choice and Quot.sound" &&
+    contains (why r) "n_sat_ax") (why r)
+  classed r .nonvacuityFailed
+  -- The companion's proof may add auxiliary declarations under satisfiable (a match's matcher,
+  -- satisfiable.match_1_1), in a module of the run; a name under satisfiable from a module outside
+  -- the run is refused.
+  let auxProof := "match (⟨True, trivial⟩ : ∃ p : Prop, True) with | ⟨p, h⟩ => ⟨p, h⟩"
+  -- The companion in a module of its own, as a run's NAME.Companion, which the final imports.
+  let ax ← fixture c "cf-nv-aux" [("ShapesStub", shapesStub), ("n.Helper", helperClean), ("n.Statement", statementSrc),
+    ("n.Companion", s!"import n.Statement\nnamespace Certified.n.Final\ntheorem satisfiable : Satisfiable := {auxProof}\nend Certified.n.Final\n"),
+    ("n.Final", "import n.Statement\nimport n.Helper\nimport n.Companion\nnamespace Certified.n.Final\n" ++
+      "theorem final : Statement := ⟨rfl, trivial, fun p => Classical.em p⟩\nend Certified.n.Final\n")]
+  let probe ← try
+      compile c ax [("Probe", "import Lean\nimport n.Companion\nopen Lean in\nrun_cmd do\n  let aux := (← getEnv).constants.fold (init := #[]) fun acc n _ =>\n    if n.getPrefix == `Certified.n.Final.satisfiable && n.toString.endsWith \"match_1_1\" then acc.push n else acc\n  unless aux.size == 1 do\n    throwError \"no auxiliary matcher under satisfiable: {aux}\"\n")]
+      pure true
+    catch _ => pure false
+  check "the companion's proof adds the auxiliary satisfiable.match_1_1" probe
+  let r ← certify c ax ["check-final", "n", "n.Helper", "608060"]
+  check "check-final accepts a companion with an auxiliary declaration under satisfiable" r.ok s!"{r.out}{r.err}"
+  let fo ← fixture c "cf-nv-aux-foreign" [("ShapesStub", shapesStub ++
+      "namespace Certified.n.Final.satisfiable\ndef extra : Nat := 0\nend Certified.n.Final.satisfiable\n"),
+    ("n.Helper", helperClean), ("n.Statement", statementSrc), ("n.Final", finalSrc)]
+  let r ← certify c fo ["check-final", "n", "n.Helper", "608060"]
+  refused "a name under satisfiable declared outside the run" r
+  check "it is named, as checker_refused"
+    (contains (r.str "error") "Certified.n.Final.satisfiable.extra is declared under the statement's namespace" &&
+      r.str "class" == "checker_refused") s!"{r.str "error"} {r.str "class"}"
+  check "its refusal record: foreign_name on Certified.n.Final.satisfiable.extra"
+    (r.refusal == some ("foreign_name", `Certified.n.Final.satisfiable.extra)) s!"{r.out}"
 
 def checkFinalTests (c : Ctx) : T Unit := do
   let hex := "608060"
@@ -488,19 +821,44 @@ def checkFinalTests (c : Ctx) : T Unit := do
     (r.ok && (t.getObjValAs? String "status").toOption == some "checked" &&
       (t.getObjValAs? String "name").toOption == some "Certified.n.Final.final") (← readFile rep |>.map (fun s => (s.take 300).toString))
   -- A certify request names the run and where its report goes.
-  IO.FS.writeFile (d / "request.json") ("{\"schema\": \"solar-certify\", \"version\": \"2.1\", \"kind\": \"certify_request\", \"body\": " ++
+  IO.FS.writeFile (d / "request.json") ("{\"schema\": \"solar-certify\", \"version\": \"" ++
+    s!"{Certify.Schema.version.1}.{Certify.Schema.version.2}" ++ "\", \"kind\": \"certify_request\", \"body\": " ++
     "{\"name\": \"n\", \"contract\": \"C\", \"module\": \"Certified.n\", \"tier\": \"certified\", " ++
     "\"source\": {\"path\": \"n.sol\", \"sha256\": \"0000000000000000000000000000000000000000000000000000000000000000\"}, \"documents\": [], \"constructor_args\": [], " ++
     "\"lean\": {\"heartbeats\": 200000, \"max_rec_depth\": null}, \"report\": \"req-report.json\", " ++
-    "\"succeeds_witness\": null, \"routes\": [], \"any_caller\": false, \"constructor_widths\": [], \"negative\": null}}\n")
+    "\"succeeds_witness\": null, \"routes\": [], \"any_caller\": false, \"constructor_widths\": [], \"negative\": null, \"source_closure_sha256\": null}}\n")
   let rq ← certify c d ["check-final", (d / "request.json").toString, "n.Helper", hex]
-  let t ← thm0 (d / "req-report.json")
-  check "check-final reads a certify request and reports where it says"
+  let t ← thm0 (d / "check_final.json")
+  check "check-final reads a certify request and reports beside it (check_final.json)"
     (rq.ok && (t.getObjValAs? String "status").toOption == some "checked") s!"{rq.out}"
+  -- The report names the request it read, by its path and the SHA-256 of its bytes, as a part's does.
+  let reqPath := (d / "request.json").toString
+  let reqSha := Certify.Sha256.hexDigest (← IO.FS.readBinFile (d / "request.json"))
+  let fd ← finalDocs (d / "check_final.json")
+  check "check-final's report names its request and the request's digest"
+    (fd.bind (·.body.probes.documents) == some #[{ kind := "certify_request", path := reqPath, sha256 := reqSha }])
+    s!"{repr (fd.map (·.body.probes.documents))}"
+  -- The request swapped once check-final has read it (the test runtime's swap-request fault): the
+  -- report names the bytes it read, and the run they name.
+  let swapPath := (d / "request-swap.json").toString
+  IO.FS.writeFile swapPath (← readFile (d / "request.json"))
+  IO.FS.writeFile (swapPath ++ ".swap") ((← readFile (d / "request.json")).replace "\"name\": \"n\"" "\"name\": \"m\"")
+  let rs ← certify c d ["check-final", swapPath, "n.Helper", hex, "--report", (d / "swap_final.json").toString]
+    (faults := [("swap-request", 0)])
+  let fs ← finalDocs (d / "swap_final.json")
+  let nowSha := Certify.Sha256.hexDigest (← IO.FS.readBinFile swapPath)
+  check "a request swapped after check-final read it does not change the digest its report names"
+    (rs.ok && nowSha != reqSha && (fs.map (·.body.module)) == some "n.Final" &&
+      fs.bind (·.body.probes.documents) == some #[{ kind := "certify_request", path := swapPath, sha256 := reqSha }])
+    s!"{rs.out} {repr (fs.map (·.body.probes.documents))} now {nowSha}"
   let md ← certify c d ["check-final", "--closure", "--request", (d / "request.json").toString]
   check "check-final --closure lists the request's final's closure" (md.ok && contains md.out "\"module\": \"n.Final\"") md.out
   let rep2 := c.tmp / "cf-stale.report.json"
   refused "a stale byte" (← certify c d ["check-final", "n", "n.Helper", "608061", "--report", rep2.toString])
+  let fu ← finalDocs rep2
+  check "check-final without a request writes no documents probe, and says so"
+    ((fu.map fun r => (r.body.probes.documents.isNone, r.body.probes.documents_unbound.isSome)) == some (true, true))
+    (← readFile rep2 |>.map (fun s => (s.take 300).toString))
   let t ← thm0 rep2
   check "its lean_report: final failed, with why"
     ((t.getObjValAs? String "status").toOption == some "failed" &&
@@ -508,6 +866,8 @@ def checkFinalTests (c : Ctx) : T Unit := do
   let sub ← certify c d ["check-final", "n", "n.Helper", "6080"]
   refused "a substituted artifact" sub
   check "the gate names the bytes" (contains (sub.str "error") "fresh-byte gate") (sub.str "error")
+  check "its refusal record: fresh_byte_gate on Certified.n.Final.runtimeBytes"
+    (sub.refusal == some ("fresh_byte_gate", `Certified.n.Final.runtimeBytes)) s!"{sub.out}"
   let imp ← finalPkg c "cf-imports" (stmt := statementSrc "import n.Helper\n")
   let r ← certify c imp ["check-final", "n", "n.Helper", hex]
   refused "a statement that imports the proof module" r
@@ -517,6 +877,8 @@ def checkFinalTests (c : Ctx) : T Unit := do
   let r ← certify c unf ["check-final", "n", "n.Helper", hex]
   refused "a final whose type is the statement unfolded" r
   check "it is named" (contains (r.str "error") "is not exactly Certified.n.Final.Statement") (r.str "error")
+  check "its refusal record: final_type on Certified.n.Final.final"
+    (r.refusal == some ("final_type", `Certified.n.Final.final)) s!"{r.out}"
   let tru ← finalPkg c "cf-true" (stmt := statementSrc (stmt? := some "True"))
     (final := finalSrc "theorem final : Statement := trivial")
   let r ← certify c tru ["check-final", "n", "n.Helper"]
@@ -553,6 +915,22 @@ def checkFinalTests (c : Ctx) : T Unit := do
   let r ← certify c mac ["check-final", "n", "n.Helper", hex]
   refused "a macro that rewrites the final's command" r
   check "the rewritten type is named" (contains (r.str "error") "is not exactly") (r.str "error")
+  -- A name under the statement's namespace the proof module declares, and a declaration of it the
+  -- kernel never checked (Certify.Negative.Final.check).
+  let fo ← finalPkg c "cf-foreign"
+    (helper := helperClean ++ "namespace Certified.n.Final.Shapes\ndef Certified : Prop := True\nend Certified.n.Final.Shapes\n")
+  let r ← certify c fo ["check-final", "n", "n.Helper", hex]
+  refused "a name under the statement's namespace that the proof module declares" r
+  check "it is named, as checker_refused"
+    (contains (r.str "error") "Certified.n.Final.Shapes.Certified is declared under the statement's namespace" &&
+      r.str "class" == "checker_refused") s!"{r.str "error"} {r.str "class"}"
+  let sk ← finalPkg c "cf-skip-kernel"
+    (helper := "import Lean\nopen Lean Elab Command Term Meta in\nrun_cmd liftTermElabM do\n  let opt := Name.mkStr (Name.mkStr .anonymous \"debug\") \"skipKernelTC\"\n  withOptions (·.setBool opt true) do\n    addDecl (.thmDecl { name := `n_fake, levelParams := [], type := mkConst ``False, value := mkConst ``True.intro })\n" ++ helperClean)
+  let r ← certify c sk ["check-final", "n", "n.Helper", hex]
+  refused "a proof module with a declaration the kernel never checked" r
+  check "the kernel refuses it again, as kernel_replay"
+    (contains (r.str "error") "the kernel refuses n_fake again" && r.str "class" == "kernel_replay")
+    s!"{r.str "error"} {r.str "class"}"
   -- The module-wide guard alone.
   let r ← certify c d ["axioms", "n", "n.Final"]
   check "axioms accepts clean modules" (r.ok && r.nat "modules" == 3) s!"{r.out}"
@@ -583,58 +961,7 @@ def checkFinalTests (c : Ctx) : T Unit := do
   guarded "extern" "@[extern \"n_ext\"] opaque n_ext : Nat → Nat\n" "is extern"
   guarded "implemented_by" "def n_impl (x : Nat) : Nat := x\n@[implemented_by n_impl] def n_spec (x : Nat) : Nat := x\n" "is implemented_by"
   guarded "unsafe" "unsafe def n_unsafe : Nat := 0\n" "is unsafe"
-  -- Premises (Certify/Audit/Premises.lean): a runner premise only as a claim, a witness premise
-  -- only with its satisfiable instance proved by a theorem of final's replay closure in the run's
-  -- modules, or entailed by the statement. Each result is decoded once into Premises.Verdict.
-  let premStub := "namespace SolidCore.Refinement.Solar.AssembleCallSeg\ndef StaticRunner (g : Nat) : Prop := g < 10\nend SolidCore.Refinement.Solar.AssembleCallSeg\n" ++
-    "namespace SolidCore.Refinement.Shapes\ndef FootSeparated (k : Nat) : Prop := k < 3\nend SolidCore.Refinement.Shapes\n"
-  let inst := "(∃ k, SolidCore.Refinement.Shapes.FootSeparated k)"
-  let witness := s!"theorem n_wit : {inst} := ⟨0, (by decide : 0 < 3)⟩\n"
-  let premPkg (name claim proof : String) (helper := helperClean) (stub := "") : IO FilePath :=
-    fixture c name [("ShapesStub", shapesStub ++ premStub ++ stub), ("n.Helper", "import ShapesStub\n" ++ helper),
-      ("n.Statement", statementSrc (stmt? := some s!"[96, 128, 96] = runtimeBytes ∧ (SolidCore.Refinement.Shapes.Certified 0 0 code ∧ {claim})")),
-      ("n.Final", finalSrc s!"theorem final : Statement := ⟨rfl, trivial, {proof}⟩")]
-  let verdict (r : Result) : Certify.Audit.Premises.Verdict :=
-    (fromJson? r.json).toOption.getD { ok := false, error := some s!"undecodable check-final result: {r.out}" }
-  let why (r : Result) : String := (verdict r).error.getD ""
-  let rows (r : Result) : Array Certify.Audit.Premises.Row := (verdict r).premises.getD #[]
-  let pr ← premPkg "cf-prem-runner" "(SolidCore.Refinement.Solar.AssembleCallSeg.StaticRunner 3 → ∀ p : Prop, p ∨ ¬p)" "fun _ p => Classical.em p"
-  let r ← certify c pr ["check-final", "n", "n.Helper"]
-  refused "a statement that assumes a runner premise" r
-  check "it is named" (contains (why r) "premises: " &&
-    contains (why r) "runner premise SolidCore.Refinement.Solar.AssembleCallSeg.StaticRunner is a hypothesis") (why r)
-  let pc ← premPkg "cf-prem-claim" "SolidCore.Refinement.Solar.AssembleCallSeg.StaticRunner 3 ∧ ∀ p : Prop, p ∨ ¬p" "(by decide : 3 < 10), fun p => Classical.em p"
-  let r ← certify c pc ["check-final", "n", "n.Helper"]
-  check "check-final accepts a runner premise the statement proves"
-    ((verdict r).ok && (rows r).any (fun w => w.position == "claim" && !w.refused)) s!"{r.out}{r.err}"
-  let wa := "(∀ k, SolidCore.Refinement.Shapes.FootSeparated k → ∀ p : Prop, p ∨ ¬p)"
-  let wm ← premPkg "cf-prem-nowitness" wa "fun _ _ p => Classical.em p"
-  let r ← certify c wm ["check-final", "n", "n.Helper"]
-  refused "a statement that assumes a separation premise with no witness" r
-  check "it is named" (contains (why r) "no theorem of the run proves its satisfiable instance") (why r)
-  let wo ← premPkg "cf-prem-foreignwitness" wa "fun _ _ p => Classical.em p" (stub := witness)
-  refused "a witness outside the run's modules" (← certify c wo ["check-final", "n", "n.Helper"])
-  let wu ← premPkg "cf-prem-unusedwitness" wa "fun _ _ p => Classical.em p" (helper := helperClean ++ witness)
-  let r ← certify c wu ["check-final", "n", "n.Helper"]
-  refused "a witness outside final's replay closure" r
-  check "it is named" (contains (why r) "no theorem of the run proves its satisfiable instance") (why r)
-  let wd ← premPkg "cf-prem-disjunct" s!"({inst} ∨ True) ∧ {wa}" "Or.inr trivial, fun _ _ p => Classical.em p"
-  let r ← certify c wd ["check-final", "n", "n.Helper"]
-  refused "a disjunct of the statement as the witness" r
-  check "it is named" (contains (why r) "no theorem of the run proves its satisfiable instance") (why r)
-  let wl ← premPkg "cf-prem-later" "(∀ k, SolidCore.Refinement.Shapes.FootSeparated k → k > 5 → ∀ p : Prop, p ∨ ¬p)"
-    "Exists.elim n_wit (fun _ _ _ _ _ p => Classical.em p)" (helper := helperClean ++ witness)
-  let r ← certify c wl ["check-final", "n", "n.Helper"]
-  refused "a witness that drops a later hypothesis on its binder" r
-  check "it is named" (contains (why r) "And (SolidCore.Refinement.Shapes.FootSeparated k) (GT.gt k 5)") (why r)
-  let wp ← premPkg "cf-prem-witness" wa "Exists.elim n_wit (fun _ _ _ _ p => Classical.em p)" (helper := helperClean ++ witness)
-  let r ← certify c wp ["check-final", "n", "n.Helper"]
-  check "check-final accepts a separation premise with its instance proved in final's closure"
-    ((verdict r).ok && (rows r).any (·.witness == some "n_wit")) s!"{r.out}{r.err}"
-  let wc ← premPkg "cf-prem-conjunct" s!"{inst} ∧ {wa}" "⟨0, (by decide : 0 < 3)⟩, fun _ _ p => Classical.em p"
-  let r ← certify c wc ["check-final", "n", "n.Helper"]
-  check "check-final accepts a separation premise whose instance the statement claims"
-    ((verdict r).ok && (rows r).any (·.witness == some "statement_claim")) s!"{r.out}{r.err}"
+  nonVacuityTests c
 
 /-! ## The replay's memory admission and strict command lines -/
 
@@ -802,15 +1129,16 @@ def cliTests (c : Ctx) : T Unit := do
     let r ← runCmd c c.self c.tmp args
     check s!"certifyTest with {what} is a usage error listing the groups"
       (r.code == 2 && !contains r.out "all certify audit tests pass" &&
-        contains r.err "the groups are unit, admission, cli, replay, cleanup, check-final")
+        contains r.err "the groups are unit, admission, cli, replay, cleanup, check-final, plan, tree")
       s!"exit {r.code}: {r.out.take 200}{r.err}"
-  IO.FS.writeFile (d / "request.json") ("{\"schema\": \"solar-certify\", \"version\": \"2.1\", \"kind\": \"certify_request\", \"body\": " ++
+  IO.FS.writeFile (d / "request.json") ("{\"schema\": \"solar-certify\", \"version\": \"" ++
+    s!"{Certify.Schema.version.1}.{Certify.Schema.version.2}" ++ "\", \"kind\": \"certify_request\", \"body\": " ++
     "{\"name\": \"n\", \"contract\": \"C\", \"module\": \"Certified.n\", \"tier\": \"certified\", " ++
     "\"source\": {\"path\": \"n.sol\", \"sha256\": \"0000000000000000000000000000000000000000000000000000000000000000\"}, \"documents\": [], \"constructor_args\": [], " ++
     "\"lean\": {\"heartbeats\": 200000, \"max_rec_depth\": null}, \"report\": \"req-report.json\", " ++
-    "\"succeeds_witness\": null, \"routes\": [], \"any_caller\": false, \"constructor_widths\": [], \"negative\": null}}\n")
+    "\"succeeds_witness\": null, \"routes\": [], \"any_caller\": false, \"constructor_widths\": [], \"negative\": null, \"source_closure_sha256\": null}}\n")
   usageErr "check-final REQUEST without the proof module" (← certify c d ["check-final", (d / "request.json").toString]) "PROOF_MODULE is required"
-  check "it wrote no report" !(← (d / "req-report.json").pathExists)
+  check "it wrote no report" !(← (d / "check_final.json").pathExists)
   let r ← certify c d ["check-final", "n", "n.Nope", hex]
   refused "check-final with a proof module the final does not import" r
   check "it is named" (contains (r.str "error") "n.Final does not import the proof module n.Nope") (r.str "error")
@@ -824,6 +1152,158 @@ def cliTests (c : Ctx) : T Unit := do
   usageErr "axioms with --report cut short" (← certify c d ["axioms", "n", "n.Final", "--report"]) "--report takes 1 value(s), got 0"
   let r ← certify c d ["check-final", "n", "n.Helper", hex]
   check "check-final with its proof module still accepts the good statement" r.ok s!"{r.out}"
+
+/-! ## The module plan's imports
+
+`Verify.Generic.CtorWords` (the constructor's words) and `SolidCore.Refinement.Generic.CallSourceRun`
+(under the shape's call route, `Verify.ShapeCall`) both declare
+`SolidCore.Refinement.Generic.widthsOf_length.match_1_1`, so no module may import both. For runs of
+each kind (certified and compiled, with and without constructor widths, every caller, the loop
+route) every module `certify modules` plans is checked on its modules' import headers: the
+library modules its environment holds (its own library imports and those of every planned module
+it reaches) reach at most one of the two. Then the library imports of a certified run's `Shape`,
+beside its `SpecConnect`, are compiled as one module with `lean`, without and with constructor
+widths, and the pair the default parts used to give (`Certify.Shape` beside the constructor's spec
+connection) is checked to clash. Run after `lake build Certify`, which builds every module the
+plans name. -/
+
+def ctorSide : Name := `Verify.Generic.CtorWords
+def callSide : Name := `SolidCore.Refinement.Generic.CallSourceRun
+
+/-- The modules reachable from ROOTS through their sources' import headers, found on the source
+search path (`LEAN_SRC_PATH`, which lake sets; these are the headers lake built the oleans from),
+not reading the toolchain's and Mathlib's, which import neither side. -/
+def libClosure (roots : Array Name) : IO NameSet := do
+  let sp : List FilePath := ((← IO.getEnv "LEAN_SRC_PATH").map System.SearchPath.parse).getD []
+  let skip : List Name := [`Init, `Lean, `Std, `Lake, `Mathlib, `Batteries, `Aesop, `Qq, `ProofWidgets,
+    `Plausible, `LeanSearchClient, `ImportGraph]
+  let mut seen : NameSet := {}
+  let mut todo := roots.toList
+  while !todo.isEmpty do
+    let m := todo.head!
+    todo := todo.tail!
+    if seen.contains m || skip.contains m.getRoot then continue
+    seen := seen.insert m
+    let some dir ← sp.findM? (fun d => (modToFilePath d m "lean").pathExists) | continue
+    let file := modToFilePath dir m "lean"
+    let (imps, _, _) ← Lean.Elab.parseImports (← IO.FS.readFile file) (some file.toString)
+    todo := imps.toList.map (·.module) ++ todo
+  return seen
+
+/-- The library modules the planned module M's environment imports directly or through the
+planned modules it reaches. -/
+def planLibs (ps : Array Certify.Modules.Planned) (m : String) : Array Name := Id.run do
+  let mut seen : Array String := #[]
+  let mut libs : Array Name := #[]
+  let mut todo := [m]
+  while !todo.isEmpty do
+    let x := todo.head!
+    todo := todo.tail!
+    if seen.contains x then continue
+    seen := seen.push x
+    match ps.find? (·.module == x) with
+    | some p => todo := p.imports.toList ++ todo
+    | none => libs := libs.push x.toName
+  return libs
+
+/-- A request body for the run `plan_run` with EXTRA fields. -/
+def planReq (extra : List (String × Json)) : Except String Certify.Schema.CertifyRequest :=
+  let base : List (String × Json) := [("name", "plan_run"), ("contract", "C"),
+    ("module", "Certified.plan_run"), ("tier", "certified"),
+    ("source", Json.mkObj [("path", "plan_run.sol"), ("sha256", String.ofList (List.replicate 64 'f'))]),
+    ("documents", Json.arr #[]), ("constructor_args", Json.arr #[]),
+    ("lean", Json.mkObj [("budgets", Json.mkObj []), ("heartbeats", (200000 : Nat)), ("max_rec_depth", Json.null)]),
+    ("report", "lean_report.json"),
+    ("routes", Json.arr #[Json.mkObj [("function", "C.f"), ("selector", (1 : Nat)), ("route", "generic")]]),
+    ("any_caller", false), ("succeeds_witness", Json.null), ("constructor_widths", Json.arr #[]),
+    ("negative", Json.null), ("source_closure_sha256", Json.null)]
+  fromJson? (Json.mkObj (base.filter (fun (k, _) => !extra.any (·.1 == k)) ++ extra))
+
+def planInputs : Certify.Modules.Inputs :=
+  { genDir := ["gen", "C"], stages := #["Stage0", "Mir1", "Sched", "Evm1", "Evm2"], specExport := true,
+    specFns := #["C.f"] }
+
+def planImportTests (c : Ctx) : T Unit := do
+  let widths : List (String × Json) := [("constructor_widths", Json.arr #[(115792089237316195423570985008687907853269984665640564039457584007913129639935 : Nat)])]
+  let loop : List (String × Json) := [("routes", Json.arr #[Json.mkObj [("function", "C.f"), ("selector", (1 : Nat)),
+    ("route", Json.mkObj [("loopErasure", Json.mkObj [("loop", (0 : Nat))])])]])]
+  let runs : List (String × List (String × Json) × Certify.Modules.Inputs) := [
+    ("certified", [], planInputs),
+    ("certified, constructor widths", widths, planInputs),
+    ("certified, every caller", [("any_caller", true)], { planInputs with mayBeAny := true, anyCaller := true }),
+    ("compiled", [("tier", "compiled")], { planInputs with specExport := false }),
+    ("compiled, constructor widths", ([("tier", "compiled")] : List (String × Json)) ++ widths, { planInputs with specExport := false }),
+    ("certified, loop route", loop, planInputs),
+    ("certified, loop route, constructor widths", loop ++ widths, planInputs)]
+  let mut plans : List (String × Array Certify.Modules.Planned) := []
+  for (what, extra, inp) in runs do
+    match planReq extra >>= (Certify.Modules.plan · inp) with
+    | .error e => check s!"plan ({what})" false e
+    | .ok ps =>
+      plans := plans ++ [(what, ps)]
+      let mut both : Array String := #[]
+      for p in ps do
+        let cl ← libClosure (planLibs ps p.module)
+        if cl.contains ctorSide && cl.contains callSide then both := both.push p.module
+      check s!"no module of the plan ({what}, {ps.size} modules) imports both CtorWords and CallSourceRun"
+        both.isEmpty s!"{both}"
+  -- The shape of a certified run, beside its spec connection: one side each, as the parts need.
+  let sideOf (what m : String) : IO (Option (Bool × Bool)) := do
+    let some (_, ps) := plans.find? (·.1 == what) | return none
+    let cl ← libClosure (planLibs ps m)
+    return some (cl.contains ctorSide, cl.contains callSide)
+  check "the certified Shape reaches the call route and not CtorWords"
+    ((← sideOf "certified" "plan_run.Shape") == some (false, true))
+  check "the certified SpecConnect reaches neither side" ((← sideOf "certified" "plan_run.SpecConnect") == some (false, false))
+  check "with constructor widths the Shape and SpecConnect reach CtorWords and not the call route"
+    ((← sideOf "certified, constructor widths" "plan_run.Shape") == some (true, false) &&
+      (← sideOf "certified, constructor widths" "plan_run.SpecConnect") == some (true, false))
+  check "every caller with constructor widths has no plan"
+    (match planReq (([("any_caller", true)] : List (String × Json)) ++ widths) >>= (Certify.Modules.plan · { planInputs with anyCaller := true }) with
+      | .ok _ => false
+      | .error e => contains e "fixed caller only")
+  -- Compile the Shape's library imports as one module, with the package's search path.
+  let leanPath := (← IO.getEnv "LEAN_PATH").getD ""
+  let compileImports (name : String) (imps : Array Name) : IO IO.Process.Output := do
+    let d := c.tmp / "plan-imports"
+    IO.FS.createDirAll d
+    let file := d / s!"{name}.lean"
+    let text := String.join (imps.toList.map (fun m => s!"import {m}\n")) ++ "\n#check (0 : Nat)\n"
+    IO.FS.writeFile file text
+    IO.Process.output {
+      cmd := c.lean
+      args := #[file.toString]
+      cwd := d
+      env := #[("LEAN_PATH", some leanPath), ("LEAN_NUM_THREADS", some "2")] }
+  for (what, file) in [("certified", "ShapeDefault"), ("certified, constructor widths", "ShapeCtor")] do
+    let some (_, ps) := plans.find? (·.1 == what) | check s!"the {what} Shape compiles beside its SpecConnect" false "no plan"
+    let imps := planLibs ps "plan_run.Shape"
+    let o ← compileImports file imps
+    check s!"the {what} Shape's library imports, beside its SpecConnect's, compile as one module"
+      (o.exitCode == 0) s!"{imps}: {o.stdout}{o.stderr}"
+  let bad := #[`Certify.Shape, `Certify.SpecConnect.Ctor]
+  let cl ← libClosure bad
+  check "the check sees both sides in Certify.Shape beside Certify.SpecConnect.Ctor"
+    (cl.contains ctorSide && cl.contains callSide)
+  let o ← compileImports "Clash" bad
+  check "and lean refuses that pair: the environment already contains widthsOf_length.match_1_1"
+    (o.exitCode != 0 && contains (o.stdout ++ o.stderr) "widthsOf_length.match_1_1") s!"{o.stdout}{o.stderr}"
+
+/-! ## The source tree
+
+Every test writes its reports and outputs under the build directory (`.lake/build`) or a fresh
+scratch directory, never into the source tree, where the driver would see a checkout that is not
+its commit. Run after `lake build Certify` (whose test modules run their parts), from the package
+root. -/
+
+/-- The `lean_report` files a part writes (`<module>.report.json`) under DIR. -/
+def reportsUnder (dir : FilePath) : IO (Array FilePath) := do
+  unless ← dir.pathExists do return #[]
+  return (← dir.walkDir).filter (·.toString.endsWith ".report.json")
+
+def treeTests : T Unit := do
+  let left ← reportsUnder "Certify"
+  check "no test left a part's report in the source tree (Certify/)" left.isEmpty s!"{left}"
 
 /-! ## Units -/
 
@@ -859,6 +1339,19 @@ def unitTests : T Unit := do
   check "a selection of no group fails" (noGroup.fails == #["no test group is selected"]) s!"{noGroup.fails}"
   let (_, one) ← (runGroups [("one", check "a case" true)]).run {}
   check "a group that runs a passing case passes" (one.fails.isEmpty && one.ran == 1) s!"{one.fails}"
+  -- Read here at run time, so a schema edit fails this pin even when Tests/Schema is not rebuilt.
+  let schema := Certify.Sha256.hexDigest (← IO.FS.readBinFile "Certify/Tests/fixtures/schema/2.4.schema.json")
+  check "the vendored 2.4 schema is solar's, by its pinned digest"
+    (schema == "9d5aaa13aedd7e48cd0598748379088a3642c0da21ef17b790cb2c5054598001") schema
+  let schema25 := Certify.Sha256.hexDigest (← IO.FS.readBinFile "Certify/Tests/fixtures/schema/2.5.schema.json")
+  check "the vendored 2.5 schema is solar's, by its pinned digest"
+    (schema25 == "039af8095365945d8372dcbeb3055d579392d18bd96013e80a6a8998cfac9210") schema25
+  let schema26 := Certify.Sha256.hexDigest (← IO.FS.readBinFile "Certify/Tests/fixtures/schema/2.6.schema.json")
+  check "the vendored 2.6 schema is solar's, by its pinned digest"
+    (schema26 == "2338723aa68be62234507e0155e2bb54ef90d94511b152e8c7b39e4d80573667") schema26
+  let schema27 := Certify.Sha256.hexDigest (← IO.FS.readBinFile "Certify/Tests/fixtures/schema/2.7.schema.json")
+  check "the vendored 2.7 schema is the pinned one, by its digest"
+    (schema27 == "161137e1d47b2bb92a1e9421140f7d4536878496ba6c816faea14cfbd5d84b6f") schema27
 
 /-- The faults `--fault KIND K` names before `--certify`, and the command line after it; none when
 the arguments are not a `--certify` call. -/
@@ -895,8 +1388,18 @@ def main (args : List String) : IO UInt32 := do
     lean := (sysroot / "bin" / "lean").toString
     sysroot := (← IO.FS.realPath sysroot).toString, tmp, deleg, scopes := ← IO.mkRef 0 }
   let groups : List (String × T Unit) := [("unit", unitTests), ("admission", admissionTests c),
-    ("cli", cliTests c), ("replay", replayTests c), ("cleanup", cleanupTests c),
-    ("check-final", checkFinalTests c)]
+    ("cli", cliTests c), ("replay", do
+      replayTests c
+      let lp := (← IO.getEnv "LEAN_PATH").getD ""
+      for (n, ok, d) in ← Certify.Tests.Backend.ReceiptReplay.cases
+          (fun as => do let r ← certifyAdmitted c lp 2 as; pure (r.code, r.out ++ r.err)) c.tmp c.sysroot do
+        check n ok d), ("cleanup", cleanupTests c),
+    ("check-final", do
+      checkFinalTests c
+      for (n, ok, d) in ← Certify.Tests.Negative.CheckFinalCycle.cases c.self c.lean c.sysroot c.tmp do
+        check n ok d
+      for (n, ok, d) in ← Certify.Tests.Statement.FinalNegDiag.cases c.lean c.tmp do
+        check n ok d), ("plan", planImportTests c), ("tree", treeTests)]
   let selected ← match selectGroups (groups.map (·.1)) args with
     | .ok names => pure (groups.filter (names.contains ·.1))
     | .error why =>

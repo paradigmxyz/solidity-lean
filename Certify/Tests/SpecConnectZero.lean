@@ -125,13 +125,13 @@ def exportDoc (b : Bundle) : IO Json := do
   let c : ContractExportJ := {
     name := "Events", bundle := b, facts := [], ctor_refused := none, ghost_refused := [],
     ghost_sets := [], ctor_ghost_sets := [], ctor_ghost_sets_declared := false, ctor_export := none }
-  return Json.mkObj [("schema", "solar-certify"), ("version", "2.1"), ("kind", "spec_export"),
+  return Json.mkObj [("schema", "solar-certify"), ("version", "2.4"), ("kind", "spec_export"),
     ("body", toJson { e with contracts := [c] })]
 
 /-- A request of the run `module` (contract `Events`, name `name`) naming `doc`, the bytes of its
 `spec_export` document `spec.json`, with its SHA-256. -/
 def request (name module : String) (doc : ByteArray) : Json :=
-  Json.mkObj [("schema", "solar-certify"), ("version", "2.1"), ("kind", "certify_request"),
+  Json.mkObj [("schema", "solar-certify"), ("version", "2.4"), ("kind", "certify_request"),
     ("body", Json.mkObj [("any_caller", Json.bool false), ("constructor_args", Json.arr #[]),
       ("constructor_widths", Json.arr #[]), ("contract", "Events"),
       ("documents", Json.arr #[Json.mkObj [("kind", "spec_export"), ("path", "spec.json"),
@@ -141,6 +141,7 @@ def request (name module : String) (doc : ByteArray) : Json :=
       ("negative", Json.null),
       ("report", "report.json"), ("routes", Json.arr #[]),
       ("source", Json.mkObj [("path", s!"{name}.sol"), ("sha256", "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff")]),
+      ("source_closure_sha256", Json.null),
       ("succeeds_witness", Json.mkObj [("args", Json.arr #["1", "0"]), ("arity", 2),
         ("function", "Events.transfer"), ("selector", 217554442), ("value", "0")]),
       ("tier", "certified")])]
@@ -191,7 +192,7 @@ error: spec_connect: 1 failures, 0 refutations (see the report)
   match r.theorems with
   | [t, m] =>
     unless t.name == "zero_run.SpecConnect.*.spec" && t.status == "refused" &&
-        t.why == some "refused (unproved): no function spec is selected, so the run would prove nothing" &&
+        t.why == some "spec refused: refused (unproved): no function spec is selected, so the run would prove nothing" &&
         m.name == s!"{mod}" && m.status == "failed" do
       throwError "the report has {t.name} {t.status}: {t.why}, {m.name} {m.status}"
   | ts => throwError "the report has {ts.length} theorems: {ts.map (·.name)} {ts.map (·.status)}"

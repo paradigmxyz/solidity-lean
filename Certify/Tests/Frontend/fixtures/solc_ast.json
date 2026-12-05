@@ -1,0 +1,273 @@
+{
+  "body": {
+    "ast": {
+      "absolutePath": "/tmp/solar-certify-src/f4f025137b9fbabcb0e9855fc8717c5ecf415615261ec55b613b2ee7e546a2f1/entry_f4f02513.sol",
+      "exportedSymbols": {
+        "Entry": [
+          21
+        ]
+      },
+      "id": 22,
+      "nodeType": "SourceUnit",
+      "nodes": [
+        {
+          "id": 1,
+          "literals": [
+            "solidity",
+            "^",
+            "0.8",
+            ".0"
+          ],
+          "nodeType": "PragmaDirective",
+          "src": "0:23:0"
+        },
+        {
+          "abstract": false,
+          "baseContracts": [],
+          "canonicalName": "Entry",
+          "contractDependencies": [],
+          "contractKind": "contract",
+          "fullyImplemented": true,
+          "id": 21,
+          "linearizedBaseContracts": [
+            21
+          ],
+          "name": "Entry",
+          "nameLocation": "34:5:0",
+          "nodeType": "ContractDefinition",
+          "nodes": [
+            {
+              "body": {
+                "id": 19,
+                "nodeType": "Block",
+                "src": "215:61:0",
+                "statements": [
+                  {
+                    "condition": {
+                      "id": 12,
+                      "isConstant": false,
+                      "isLValue": false,
+                      "isPure": false,
+                      "lValueRequested": false,
+                      "nodeType": "UnaryOperation",
+                      "operator": "!",
+                      "prefix": true,
+                      "src": "229:8:0",
+                      "subExpression": {
+                        "id": 11,
+                        "name": "enabled",
+                        "nodeType": "Identifier",
+                        "overloadedDeclarations": [],
+                        "referencedDeclaration": 4,
+                        "src": "230:7:0",
+                        "typeDescriptions": {
+                          "typeIdentifier": "t_bool",
+                          "typeString": "bool"
+                        }
+                      },
+                      "typeDescriptions": {
+                        "typeIdentifier": "t_bool",
+                        "typeString": "bool"
+                      }
+                    },
+                    "id": 16,
+                    "nodeType": "IfStatement",
+                    "src": "225:22:0",
+                    "trueBody": {
+                      "expression": {
+                        "arguments": [],
+                        "expression": {
+                          "argumentTypes": [],
+                          "id": 13,
+                          "name": "revert",
+                          "nodeType": "Identifier",
+                          "overloadedDeclarations": [
+                            -19,
+                            -19
+                          ],
+                          "referencedDeclaration": -19,
+                          "src": "239:6:0",
+                          "typeDescriptions": {
+                            "typeIdentifier": "t_function_revert_pure$__$returns$__$",
+                            "typeString": "function () pure"
+                          }
+                        },
+                        "id": 14,
+                        "isConstant": false,
+                        "isLValue": false,
+                        "isPure": false,
+                        "kind": "functionCall",
+                        "lValueRequested": false,
+                        "nameLocations": [],
+                        "names": [],
+                        "nodeType": "FunctionCall",
+                        "src": "239:8:0",
+                        "tryCall": false,
+                        "typeDescriptions": {
+                          "typeIdentifier": "t_tuple$__$",
+                          "typeString": "tuple()"
+                        }
+                      },
+                      "id": 15,
+                      "nodeType": "ExpressionStatement",
+                      "src": "239:8:0"
+                    }
+                  },
+                  {
+                    "expression": {
+                      "id": 17,
+                      "name": "value",
+                      "nodeType": "Identifier",
+                      "overloadedDeclarations": [],
+                      "referencedDeclaration": 6,
+                      "src": "264:5:0",
+                      "typeDescriptions": {
+                        "typeIdentifier": "t_uint256",
+                        "typeString": "uint256"
+                      }
+                    },
+                    "functionReturnParameters": 10,
+                    "id": 18,
+                    "nodeType": "Return",
+                    "src": "257:12:0"
+                  }
+                ]
+              },
+              "documentation": {
+                "id": 2,
+                "nodeType": "StructuredDocumentation",
+                "src": "46:89:0",
+                "text": "@custom:succeeds-if msg.value == 0 && enabled\n @custom:ensures result == value"
+              },
+              "functionSelector": "8f51edf8",
+              "id": 20,
+              "implemented": true,
+              "kind": "function",
+              "modifiers": [],
+              "name": "echo",
+              "nameLocation": "149:4:0",
+              "nodeType": "FunctionDefinition",
+              "parameters": {
+                "id": 7,
+                "nodeType": "ParameterList",
+                "parameters": [
+                  {
+                    "constant": false,
+                    "id": 4,
+                    "mutability": "mutable",
+                    "name": "enabled",
+                    "nameLocation": "159:7:0",
+                    "nodeType": "VariableDeclaration",
+                    "scope": 20,
+                    "src": "154:12:0",
+                    "stateVariable": false,
+                    "storageLocation": "default",
+                    "typeDescriptions": {
+                      "typeIdentifier": "t_bool",
+                      "typeString": "bool"
+                    },
+                    "typeName": {
+                      "id": 3,
+                      "name": "bool",
+                      "nodeType": "ElementaryTypeName",
+                      "src": "154:4:0",
+                      "typeDescriptions": {
+                        "typeIdentifier": "t_bool",
+                        "typeString": "bool"
+                      }
+                    },
+                    "visibility": "internal"
+                  },
+                  {
+                    "constant": false,
+                    "id": 6,
+                    "mutability": "mutable",
+                    "name": "value",
+                    "nameLocation": "176:5:0",
+                    "nodeType": "VariableDeclaration",
+                    "scope": 20,
+                    "src": "168:13:0",
+                    "stateVariable": false,
+                    "storageLocation": "default",
+                    "typeDescriptions": {
+                      "typeIdentifier": "t_uint256",
+                      "typeString": "uint256"
+                    },
+                    "typeName": {
+                      "id": 5,
+                      "name": "uint256",
+                      "nodeType": "ElementaryTypeName",
+                      "src": "168:7:0",
+                      "typeDescriptions": {
+                        "typeIdentifier": "t_uint256",
+                        "typeString": "uint256"
+                      }
+                    },
+                    "visibility": "internal"
+                  }
+                ],
+                "src": "153:29:0"
+              },
+              "returnParameters": {
+                "id": 10,
+                "nodeType": "ParameterList",
+                "parameters": [
+                  {
+                    "constant": false,
+                    "id": 9,
+                    "mutability": "mutable",
+                    "name": "",
+                    "nameLocation": "-1:-1:-1",
+                    "nodeType": "VariableDeclaration",
+                    "scope": 20,
+                    "src": "206:7:0",
+                    "stateVariable": false,
+                    "storageLocation": "default",
+                    "typeDescriptions": {
+                      "typeIdentifier": "t_uint256",
+                      "typeString": "uint256"
+                    },
+                    "typeName": {
+                      "id": 8,
+                      "name": "uint256",
+                      "nodeType": "ElementaryTypeName",
+                      "src": "206:7:0",
+                      "typeDescriptions": {
+                        "typeIdentifier": "t_uint256",
+                        "typeString": "uint256"
+                      }
+                    },
+                    "visibility": "internal"
+                  }
+                ],
+                "src": "205:9:0"
+              },
+              "scope": 21,
+              "src": "140:136:0",
+              "stateMutability": "pure",
+              "virtual": false,
+              "visibility": "external"
+            }
+          ],
+          "scope": 22,
+          "src": "25:253:0",
+          "usedErrors": [],
+          "usedEvents": []
+        }
+      ],
+      "src": "0:279:0"
+    },
+    "closure": null,
+    "solc": {
+      "sha256": "fa8ac9a32d301ad023a36ee5a29f8e291fe3200c60244e43c142539e82a617f4",
+      "version": "0.8.35"
+    },
+    "source": {
+      "path": "entry_f4f02513.sol",
+      "sha256": "f4f025137b9fbabcb0e9855fc8717c5ecf415615261ec55b613b2ee7e546a2f1"
+    }
+  },
+  "kind": "solc_ast",
+  "schema": "solar-certify",
+  "version": "2.4"
+}

@@ -32,7 +32,7 @@ elab_rules : command
       unless ok do throwError "budget {budget}: {s.failures.map (·.reason)}"
     probe `Certify.Tests.limitsHigh 4000000 200
     probe `Certify.Tests.limitsLow 100 100
-    let cfg := configOfRequest (← getEnv) req `Certify.Tests.limitsBundle
+    let cfg := configOfRequest (← getEnv) req `Certify.Tests.limitsBundle (← read).budget.heartbeats
     unless cfg.heartbeats == req.lean.heartbeats do
       throwError "the proof budget {cfg.heartbeats} is not the request's {req.lean.heartbeats}"
 

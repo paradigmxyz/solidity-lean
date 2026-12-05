@@ -8,9 +8,9 @@ open Lean Certify.SpecConnect
 #eval show IO Unit from do
   IO.FS.createDirAll ".lake"
   IO.FS.writeFile ".lake/certify-spec-export-events.json"
-    (Json.mkObj [("schema", "solar-certify"), ("version", "2.1"), ("kind", "spec_export"),
+    (Json.mkObj [("schema", "solar-certify"), ("version", "2.4"), ("kind", "spec_export"),
       ("body", Json.mkObj [("manifest", Json.mkObj [("source", "x.sol"), ("sourceSha256", String.ofList (List.replicate 64 '0')),
-        ("compiler", "test"), ("options", Json.arr #[]), ("bytecodeSha256", "")]), ("trusted", Json.arr #[]),
+        ("compiler", "test"), ("options", Json.arr #[]), ("bytecodeSha256", "")]), ("trusted", Json.arr #[]), ("closure", Json.null),
       ("contracts", Json.arr #[Json.mkObj [("name", "Events"),
         ("bundle", toJson Certified.events.gen.Events.Spec.Events), ("facts", Json.arr #[]),
         ("ctor_refused", Json.null), ("ghost_refused", Json.arr #[]), ("ghost_sets", Json.arr #[]),

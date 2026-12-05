@@ -1,0 +1,44 @@
+{
+  "body": {
+    "contract": "RecSum",
+    "index": 8,
+    "pass": "block-layout",
+    "program": {
+      "evm": {
+        "blocks": [
+          {
+            "instrs": [],
+            "label": 0
+          },
+          {
+            "instrs": [],
+            "label": 8
+          },
+          {
+            "instrs": [],
+            "label": 3
+          },
+          {
+            "instrs": [],
+            "label": 6
+          },
+          {
+            "instrs": [],
+            "label": 10
+          },
+          {
+            "instrs": [],
+            "label": 13
+          },
+          {
+            "instrs": [],
+            "label": 12
+          }
+        ]
+      }
+    }
+  },
+  "kind": "stage",
+  "schema": "solar-certify",
+  "version": "2.4"
+}

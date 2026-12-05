@@ -2,7 +2,7 @@ import Certify.SpecConnect.SpecExport
 
 /-! # The spec bundle from `spec_export` documents
 
-solar's own fixtures (its `crates/certify-schema/tests/fixtures/spec_export.json`, schema 2.1, and
+solar's own fixtures (its `crates/certify-schema/tests/fixtures/spec_export.json`, schema 2.4, and
 `v2.0/spec_export.json`, copied here as `spec_export_v2_0.json`): integers as decimal strings, one
 contract with ghosts whose ghost transition is in `ghost_sets` (the bundle's `FnSpec.ghostSets` stay
 empty), declared constructor ghost assignments and no constructor export. Then the 2.0 fixture and
@@ -32,7 +32,7 @@ example : Certify.Tests.Fixture.Entry_ctorGhostSets = [("deployed", [], .lit 1)]
 
 namespace Certify.Tests.SpecExportFixture
 
-/-- The 2.1 fixture's path. -/
+/-- The 2.4 fixture's path. -/
 def fixture : System.FilePath := "Certify/Tests/fixtures/spec_export.json"
 
 /-- What the reader makes of the document `text`: `ok` and the contract, or its refusal. -/
@@ -46,7 +46,7 @@ def dropKey (k : String) : Json → Json
   | .obj kvs => Json.mkObj (kvs.toArray.toList.filter (·.1 != k))
   | j => j
 
-/-- The 2.1 fixture's text with `f` applied to its contract. -/
+/-- The 2.4 fixture's text with `f` applied to its contract. -/
 def withContract (f : Json → Json) : IO String := do
   let j ← IO.ofExcept (Json.parse (← IO.FS.readFile fixture))
   let body := j.getObjValD "body"
@@ -62,11 +62,11 @@ def expect (what text needle : String) : IO Unit := do
   unless has e needle do throw (IO.userError s!"{what}: expected {needle.quote}, got {e}")
 
 #eval show IO Unit from do
-  expect "the 2.1 fixture" (← IO.FS.readFile fixture) "ok Entry"
-  -- 2.0 has no decoder here: solar's 2.0 fixture is refused, not read as 2.1.
+  expect "the 2.4 fixture" (← IO.FS.readFile fixture) "ok Entry"
+  -- 2.0 has no decoder here: solar's 2.0 fixture is refused, not read as 2.4.
   expect "the 2.0 fixture" (← IO.FS.readFile "Certify/Tests/fixtures/spec_export_v2_0.json")
-    "version 2.0 is not readable at version 2.1"
-  -- Every 2.1 field is required.
+    "version 2.0 is not readable at version 2.4"
+  -- Every 2.4 field is required.
   expect "no ghost_sets" (← withContract (dropKey "ghost_sets")) "missing field \"ghost_sets\""
   expect "a fact without unclassified" (← withContract fun c =>
     c.setObjVal! "facts" (Json.arr (((c.getObjValD "facts").getArr?.toOption.getD #[]).map (dropKey "unclassified"))))
@@ -123,9 +123,9 @@ end Certify.Tests.SpecExportFixture
 /-- A contract without ghosts: no ghost transition, a constructor export, declared constructor ghost
 assignments, or (`refused`) the constructor's refusal instead of its export. -/
 def Certify.Tests.SpecExportFixture.derived (refused : Bool) : Json := Json.mkObj [
-    ("schema", "solar-certify"), ("version", "2.1"), ("kind", "spec_export"),
+    ("schema", "solar-certify"), ("version", "2.4"), ("kind", "spec_export"),
     ("body", Json.mkObj [("manifest", Json.mkObj [("source", "x.sol"), ("sourceSha256", String.ofList (List.replicate 64 '0')),
-        ("compiler", "test"), ("options", Json.arr #[]), ("bytecodeSha256", "")]), ("trusted", Json.arr #[]),
+        ("compiler", "test"), ("options", Json.arr #[]), ("bytecodeSha256", "")]), ("trusted", Json.arr #[]), ("closure", Json.null),
       ("contracts", Json.arr #[Json.mkObj [
       ("facts", Json.arr #[]), ("ctor_refused", if refused then Json.str "constructor: calls a function" else Json.null),
       ("ghost_refused", Json.arr #[]), ("ghost_sets", Json.arr #[]),
