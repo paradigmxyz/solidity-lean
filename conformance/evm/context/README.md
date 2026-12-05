@@ -33,7 +33,7 @@ hash as the zero word: the value the model reads.
 ## The cases
 
 [generate.py](generate.py) draws from the differential's seed (`{seed}:context:{sha}`) and reuses
-its call generator over the 28 runtime fixtures of [runtimes.json](../differential/runtimes.json):
+its call generator over the 30 runtime fixtures of [runtimes.json](../differential/runtimes.json):
 
 - the differential's calls of each runtime on each of its storages. The first four calls of each
   runtime run from all seven callers (0x2000, the differential's sender, 0x0, 0x1, 0x0fff, 0x1001
@@ -68,7 +68,7 @@ refusing test for each of these, and the job runs it first.
 ## Result
 
 At execution-specs `e27f097e` (the commit [differential.toml](../differential/differential.toml)
-pins): 20,596 cases, 20,596 equal, 0 incomplete, 0 unobserved writes. The probe gave an
+pins): 21,980 cases, 21,980 equal, 0 incomplete, 0 unobserved writes. The probe gave an
 observation for every case and the reference raised on none.
 
 ## The transaction's warm set: a measured divergence
@@ -84,7 +84,7 @@ of the caller and of 0x1000 to differ:
 - The words that differ are the cold/warm `BALANCE` costs of the caller, 0x1000 and 0x100 and
   the gas left at the end (84 rows each), and those of the coinbase and 0x1 (72; not where the
   caller is that address).
-- No case of the 28 runtime fixtures differs: none of them observes the starting warmth.
+- No case of the 30 runtime fixtures differs: none of them observes the starting warmth.
 
 So the statement's gas is that of a message whose accounts start cold, where a transaction would
 charge some accesses as warm; for the fixtures, success, output, logs and storage do not depend
@@ -103,7 +103,7 @@ both sides succeeded:
 
 | Control | Change | Required word | Rows that differ |
 |---|---|---|---|
-| `value-zero` | the message carries no value | `callvalue` | 257 (fixtures' rows among them) |
+| `value-zero` | the message carries no value | `callvalue` | 277 (fixtures' rows among them) |
 | `origin` | the origin is not the caller | `origin` | 84 |
 | `balance` | the caller holds one more wei | `balance:caller` | 84 |
 | `no-transfer` | the value is not transferred | `selfbalance` | 56 |
