@@ -25,8 +25,12 @@ hypothesis it meets, together:
 Atoms (no hypothesis below them): `Not`, `Iff`, `Ne`, equalities and other indexed or recursive
 inductives, a premise of Certify/Audit/Premises.lean, and the certified shapes that carry their own
 non-vacuity (`inhabited`) and resources or termination fields: `Shapes.Certified`, `Compiled`,
-`Generic.CertifiedAt`, `TranslationAt`. A disjunction with a hypothesis inside is refused: which
-branch must be satisfiable is unknown. A statement with no hypothesis has the instance `True`. -/
+`Generic.CertifiedAt`, `TranslationAt`. An atom whose arguments reach a premise is refused, and so
+is a hypothesis the walk cannot open that reaches one; each is read with its projections reduced
+to the fields they read (`spec.entries` of a spec whose `Post` carries a premise is its entries'
+list, which carries none), the structure put in weak head normal form and the field never unfolded.
+A disjunction with a hypothesis inside is refused: which branch must be satisfiable is unknown. A
+statement with no hypothesis has the instance `True`. -/
 
 namespace Certify.Audit.NonVacuity
 

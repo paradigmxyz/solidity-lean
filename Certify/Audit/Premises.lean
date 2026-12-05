@@ -423,12 +423,42 @@ partial def desugarFields (ty : Expr) : MetaM Expr := do
       else mkExistsFVar x rest
   | _ => return mkConst ``True
 
+/-- The field a projection application reads, when its structure is a constructor once put in
+weak head normal form stopping at a premise (`specAny.entries` of `def specAny : Spec where …` is
+the `entries` given there), applied to the rest of the arguments; none otherwise. Only the
+structure is reduced, never the field's value, so a premise the field names stays named. -/
+def projField? (e : Expr) : AuditM (Option Expr) := do
+  let (s, i, rest) ← match e.getAppFn with
+    | .proj _ i s => pure (s, i, e.getAppArgs)
+    | .const c _ => do
+      let some info ← getProjectionFnInfo? c | return none
+      if info.fromClass then return none
+      let args := e.getAppArgs
+      let some s := args[info.numParams]? | return none
+      pure (s, info.i, args.extract (info.numParams + 1) args.size)
+    | _ => return none
+  let s' ← whnfStop s
+  let .const k _ := s'.getAppFn | return none
+  let some (.ctorInfo cv) := (← getEnv).find? k | return none
+  let some v := s'.getAppArgs[cv.numParams + i]? | return none
+  return some (mkAppN v rest).headBeta
+
+/-- `e` with every projection read off by `projField?`, inside out: a term then names a premise
+only when a field it reads does. -/
+def reduceProjs (e : Expr) : AuditM Expr :=
+  Meta.transform e (post := fun x => do
+    match ← projField? x with
+    | some x' => return .visit x'
+    | none => return .done x)
+
 /-- Refuses to build an instance across an atom (a term the instance does not open) whose
 arguments reach a premise: a hypothesis there would be missing from the instance, so coverage
-holds by construction wherever an instance is built. -/
+holds by construction wherever an instance is built. An argument is read with its projections
+reduced (`reduceProjs`): a spec's `Allowed` field names no premise because its `Contexts`
+field does. -/
 def opaqueAtom (what : String) (args : Array Expr) : AuditM Unit := do
   for a in args do
-    if ← mentionsE a then
+    if ← mentionsE (← reduceProjs a) then
       throwError "a premise inside {what}, which the instance does not open: its hypotheses would be missing from the instance"
 
 mutual
@@ -579,6 +609,10 @@ partial def satHyp (t : Expr) (fuel : Nat) : AuditM Expr := do
   | .proj .. | .lam .. =>
     if let some t' ← step t then return ← satHyp t' (fuel - 1)
   | _ => pure ()
+  -- A hypothesis the walk does not open (`e ∈ spec.entries`, `∀ A ∈ spec.assumptions, A`) whose
+  -- only route to a premise is a projection of a structure another field of which names one: read
+  -- with its projections reduced, it reaches none, so it is kept whole.
+  unless ← mentionsE (← reduceProjs t) do return t
   throwError "a premise inside the hypothesis {t}, where the instance cannot state it: holding the hypothesis would not establish the premise"
 
 /-- `b` is the body of `∀ x, b`. When it is `x ∈ l → B x` (`Membership.mem` or `List.Mem`), with

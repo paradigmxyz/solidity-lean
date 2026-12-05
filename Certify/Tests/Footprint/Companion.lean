@@ -45,13 +45,22 @@ theorem Certified.TokPing.Final.satisfiable : Certified.TokPing.Final.Satisfiabl
 #print Certified.TokFlat.Final.Satisfiable
 
 /-! The global premise is refused at non-vacuity: no instance of `TokGlobal` can be built (the refuted
-premise sits in the spec's assumptions, which every rejection the coverage states reaches), so it
-has no `Satisfiable`, and check-final's rule refuses it. -/
+premise is the spec's assumption, and the hypothesis that the assumptions hold, `∀ A ∈
+spec.assumptions, A`, is one the instance cannot open), so it has no `Satisfiable`, and
+check-final's rule refuses it. The spec's other fields name no premise: the entries' membership
+reads only the `entries` field. -/
 
-/-- error: certify_sat%: a premise inside the hypothesis List.Mem e
-  Certified.TokGlobal.Final.spec.entries, where the instance cannot state it: holding the hypothesis would not establish the premise -/
-#guard_msgs in
-def tokGlobalSat : Prop := certify_sat% Certified.TokGlobal.Final.Statement
+#eval show MetaM Unit from do
+  let some (.defnInfo d) := (← getEnv).find? `Certified.TokGlobal.Final.Statement | throwError "no statement"
+  let r ← try
+      let i ← Certify.Audit.NonVacuity.instanceOf d.value
+      pure (some (toString (← ppExpr i)))
+    catch e => do
+      let m ← e.toMessageData.toString
+      for needle in ["a premise inside the hypothesis", "Certified.TokGlobal.Final.spec.assumptions"] do
+        unless (m.splitOn needle).length > 1 do throwError "TokGlobal: refused, but not for {needle}: {m}"
+      pure none
+  if let some i := r then throwError "TokGlobal: an instance was built: {i}"
 
 #eval show MetaM Unit from do
   match ← Certify.Audit.NonVacuity.holds `Certified.TokGlobal.Final with

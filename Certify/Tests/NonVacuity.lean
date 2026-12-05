@@ -90,4 +90,73 @@ theorem g0_sat : g0Sat := ⟨0, rfl⟩
 def d1 : Prop := (∀ k : Nat, k < 0 → False) ∨ True
 #eval expectThrows ``d1 "disjunction"
 
+/-! Projections read off. A spec's field reaches a premise only when that field names one: a
+hypothesis or an atom that reads another field of a spec whose `Post` carries a premise is read
+with the projection reduced to the field's value (`specP.entries` is a list literal with no
+premise). The premise must still be named where a field puts it: an entry, `Post` under `¬`. -/
+
+/-- A witness premise (by its name) whose body names none: unfolding it would hide it. -/
+def DemoScopedSep (n : Nat) : Prop := n ≠ 1
+
+structure DSpec where
+  entries : List (String × (Nat → Prop))
+  Valid : Nat → Prop
+  Allowed : Nat → Prop
+  Post : Nat → Prop
+  assumptions : List Prop
+
+/-- `Spec.Covered` and `Expected`'s shape (Verify/Generic/Expected.lean), on numbers. -/
+def DExpected (s : DSpec) : Prop :=
+  (∀ e ∈ s.entries, ∃ c, s.Valid c ∧ e.2 c) ∧ (∃ c, s.Valid c ∧ ¬ s.Allowed c) ∧
+    ((∀ A ∈ s.assumptions, A) → ∀ c, s.Valid c → s.Post c → c < 10)
+
+-- The premise in `Post`, as a hypothesis the instance opens: the entries' membership, the
+-- assumptions' bound and `Allowed` under `¬` read their own fields.
+def specP : DSpec :=
+  { entries := [("f", fun c => c = 3)], Valid := (· < 10), Allowed := (· < 9), Post := DemoScopedSep,
+    assumptions := [] }
+def p1 : Prop := DExpected specP
+#eval expect ``p1 "(∃ e, List.Mem e specP.entries) ∧ (∀ (A : Prop), A ∈ specP.assumptions → A) ∧ ∃ c, c < 10 ∧ DemoScopedSep c"
+def p1Sat : Prop := certify_sat% p1
+theorem p1_sat : p1Sat :=
+  ⟨⟨("f", fun c => c = 3), List.Mem.head _⟩, fun _ h => by simp [specP] at h, 0, by decide,
+    by simp [DemoScopedSep]⟩
+-- The same spec as an `abbrev` and as a structure literal.
+abbrev specPA : DSpec :=
+  { entries := [("f", fun c => c = 3)], Valid := (· < 10), Allowed := (· < 9), Post := DemoScopedSep,
+    assumptions := [] }
+def p2 : Prop := DExpected specPA
+def p2Sat : Prop := certify_sat% p2
+def p3 : Prop := DExpected
+  { entries := [("f", fun c => c = 3)], Valid := (· < 10), Allowed := (· < 9), Post := DemoScopedSep,
+    assumptions := [] }
+def p3Sat : Prop := certify_sat% p3
+-- Refused: an entry whose predicate is the premise (the list really carries one).
+def specE : DSpec :=
+  { entries := [("f", fun c => DemoScopedSep c)], Valid := (· < 10), Allowed := (· < 9),
+    Post := (· = 2), assumptions := [] }
+def r1 : Prop := DExpected specE
+#eval expectThrows ``r1 "a premise inside the hypothesis List.Mem e"
+-- Refused: an assumption that is the premise.
+def specA : DSpec :=
+  { entries := [], Valid := (· < 10), Allowed := (· < 9), Post := (· = 2),
+    assumptions := [DemoScopedSep 2] }
+def r2 : Prop := DExpected specA
+#eval expectThrows ``r2 "a premise inside the hypothesis"
+-- Refused: the premise in `Post` under `¬`, whether `Post` reaches it through a definition or
+-- names it at its head (reduced only to the field's value, never into the premise's body).
+def NDExpected (s : DSpec) : Prop := ∃ c, s.Valid c ∧ ¬ s.Post c
+def PostVia (c : Nat) : Prop := c < 5 ∧ (c > 1 → DemoScopedSep c)
+def specV : DSpec :=
+  { entries := [], Valid := (· < 10), Allowed := (· < 9), Post := PostVia, assumptions := [] }
+def r3 : Prop := NDExpected specV
+#eval expectThrows ``r3 "a premise inside Not"
+def r4 : Prop := NDExpected specP
+#eval expectThrows ``r4 "a premise inside Not"
+-- Its twin with a `Post` that names no premise builds.
+def specQ : DSpec :=
+  { entries := [], Valid := (· < 10), Allowed := (· < 9), Post := (· = 2), assumptions := [] }
+def q1 : Prop := NDExpected specQ
+#eval expect ``q1 "True"
+
 end Certify.Tests.NonVacuity
