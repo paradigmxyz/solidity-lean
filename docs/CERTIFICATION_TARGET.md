@@ -38,19 +38,36 @@ Replacement: separation scoped to the finite set of preimages a call touches (it
 (pairwise injectivity over the hash applications that occur, not a universal axiom). Single-level maps over 160-bit keys have no such
 cardinality obstruction but are still a named computational assumption, printed in the statement.
 
+## Non-vacuity: every published statement's hypotheses are satisfiable (check-final)
+Every published statement comes with a companion that exhibits one instance satisfying all its hypotheses together,
+kernel-checked (Certify/Audit/NonVacuity.lean):
+- `def Certified.NAME.Final.Satisfiable : Prop := certify_sat% Certified.NAME.Final.Statement`, in NAME.Satisfiable
+  (or NAME.Statement): a module that reaches neither the proof module nor NAME.Final. The Statement is unchanged.
+- `theorem Certified.NAME.Final.satisfiable : Certified.NAME.Final.Satisfiable`, in a module under NAME that NAME.Final
+  reaches, with only propext, Classical.choice and Quot.sound.
+`certify_sat%` walks the statement's positive positions: `∀ x` becomes `∃ x`, a hypothesis `H →` becomes `H ∧`,
+both sides of `∧` share the outer variables, `∃ x` keeps the claims that pin `x`, Prop structures stand for their
+fields, definitions unfold. `Not`, `Iff`, equalities, premises and the shapes that carry their own `inhabited` and
+resources or termination fields (`Shapes.Certified`, `Compiled`, `Generic.CertifiedAt`, `TranslationAt`) are atoms;
+a disjunction with a hypothesis inside is refused. A statement with no hypothesis has the instance `True`.
+check-final recomputes the instance from the Statement's value and refuses (classes `nonvacuity_missing`,
+`nonvacuity_failed`) when Satisfiable or satisfiable is missing, Satisfiable is not that instance, satisfiable's type is
+not exactly Satisfiable, or its axioms are not the three. The report has the companion's own theorem row, whose
+`companion_of` is the final, and a `nonvacuity` probe. A statement whose hypotheses cannot all hold can have no
+companion, so it is refused.
+
 ## Premises: proved or refused (check-final)
 `certify check-final` audits the published statement's value (Certify/Audit/Premises.lean) after its
 axiom checks, walking it with polarity through Prop definitions, projections and Prop structures:
 - A runner or model premise (`StaticRunner`, `CalleesRun*`, `EcrecoverAgree`, `OutputRunner`, `SitesRun`, or any
-  definition documented as a "Named hypothesis") may occur only as a claim. Assumed anywhere, the statement is refused.
+  definition documented as a "Named hypothesis") may occur only as a claim. Assumed anywhere, the statement is refused:
+  a satisfiable instance is not a proof.
 - A hash, separation or environment premise (`*Separated`, `HashScope`, `ScopedSep`, `KeccakSep`, `CallEnvOk`,
-  `CallWorldOk`, ...) may be assumed only with its satisfiable instance `∃ x₁ … xₙ, H₁ ∧ … ∧ Hₖ ∧ H` (the binders the
-  hypothesis depends on and the hypotheses that constrain them) proved by a theorem of the run's modules that final's
-  replay closure holds, or entailed outright by the statement (a conjunct, never one branch of a disjunction). A
-  witness theorem final never reaches is not replayed, so it does not count. The refusal prints the instance to prove. An unsatisfiable premise such as
-  `NestedSlotsSeparated` can never pass.
+  `CallWorldOk`, ...) may be assumed: the checked non-vacuity companion above gives one instance of it jointly with
+  every other hypothesis. An unsatisfiable premise such as `NestedSlotsSeparated` can never have one.
 - A premise anywhere else (inside data, a decision, an inductive family) is refused.
-The findings are the report's `premises` probe (`Premises.Row`, derived `ToJson`/`FromJson`). The registry in Premises.lean is the one place to add a premise.
+The findings are the report's `premises` probe (`Premises.Row`, derived `ToJson`/`FromJson`). The registry in
+Premises.lean is the one place to add a premise.
 
 ## First slice: UniswapV2ERC20.transfer (scope named; never advertised as Uniswap)
 Valid: selector transfer(address,uint256), well-formed calldata, callvalue 0, ANY caller, any to and value, any storage.
