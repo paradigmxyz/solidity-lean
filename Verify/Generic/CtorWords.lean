@@ -402,14 +402,25 @@ theorem ctorParamOk_tag {p : BindingDecl} (h : ctorParamOk p = true) : tagOf p.t
   unfold tagOf at ht
   split at ht <;> simp_all
 
-/-- The words bind as `argVals` do: no constructor parameter is a calldata struct. -/
+/-- A constructor parameter's word binds as itself: its tag is neither `tup1` nor `bytesN`
+(`bytes32` is its own tag), so `argVal` neither wraps nor shifts it. -/
+theorem argVal_ctor {p : BindingDecl} (h : ctorParamOk p = true) (a : Nat) :
+    argVal p.ty a = .word a := by
+  unfold ctorParamOk at h
+  simp only [Bool.and_eq_true] at h
+  obtain ⟨-, h⟩ := h
+  unfold argVal
+  split at h <;> simp_all [tagOf]
+
+/-- The words bind as `argVals` do: no constructor parameter is a calldata struct or a short
+`bytesN`. -/
 theorem argVals_ctor : ∀ {ps : List BindingDecl} {as : List Nat}, ctorParams ps = true →
     as.length = ps.length → argVals (ps.map BindingDecl.ty) as = as.map Value.word
   | [], [], _, _ => rfl
   | [], _ :: _, _, h | _ :: _, [], _, h => by simp at h
   | p :: ps, a :: as, hp, hl => by
     simp only [ctorParams, List.all_cons, Bool.and_eq_true] at hp
-    simp only [List.map_cons, argVals, argVal, ctorParamOk_tag hp.1, ↓reduceIte,
+    simp only [List.map_cons, argVals, argVal_ctor hp.1,
       argVals_ctor (ps := ps) (as := as) hp.2 (by simpa using hl)]
 
 /-- **SolidCore's constructor on an argument list runs as its body's erasure**, for parameters of
