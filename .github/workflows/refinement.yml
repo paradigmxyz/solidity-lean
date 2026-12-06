@@ -247,6 +247,11 @@ jobs:
           key: refinement-lake-${{ hashFiles('lean-toolchain', 'lake-manifest.json') }}-${{ github.sha }}
           restore-keys: refinement-lake-${{ hashFiles('lean-toolchain', 'lake-manifest.json') }}-
 
+      # The packages' oleans when no Lake build was restored; receipt.sh rebuilds only the root
+      # package's outputs.
+      - name: Get the Mathlib cache
+        run: lake exe cache get || true
+
       - name: Install strace
         run: |
           sudo apt-get update -q
