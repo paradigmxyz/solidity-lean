@@ -56,9 +56,29 @@ def workspace() -> None:
         rel = pathlib.Path(*module.split(".")).with_suffix(".lean")
         (WS / rel).parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(CHECKOUT / rel, WS / rel)
-    (WS / "vendor").symlink_to(CHECKOUT / "vendor")
-    (WS / ".lake").mkdir()
-    (WS / ".lake" / "packages").symlink_to(CHECKOUT / ".lake" / "packages")
+    (WS / "vendor").mkdir()
+    (WS / ".lake" / "packages").mkdir(parents=True)
+    for name in ("vendor", ".lake/packages"):
+        for pkg in sorted((CHECKOUT / name).iterdir()):
+            unbuilt(pkg, WS / name / pkg.name)
+
+
+def unbuilt(src: pathlib.Path, dst: pathlib.Path) -> None:
+    """DST: the package directory SRC with each entry linked but its .lake/build, so the check, as
+    receipt.sh runs it on a workspace whose package outputs it removed, finds no package output an
+    earlier build of the checkout made (lake exe cache get's Cache modules among them)."""
+    if not src.is_dir() or src.is_symlink():
+        dst.symlink_to(src)
+        return
+    dst.mkdir(parents=True)
+    for entry in sorted(src.iterdir()):
+        if entry.name != ".lake" or not entry.is_dir() or entry.is_symlink():
+            (dst / entry.name).symlink_to(entry)
+            continue
+        (dst / ".lake").mkdir()
+        for sub in sorted(entry.iterdir()):
+            if sub.name != "build":
+                (dst / ".lake" / sub.name).symlink_to(sub)
 
 
 def root_env() -> dict[str, str]:
@@ -162,6 +182,28 @@ class ReuseUnderAnotherCap(unittest.TestCase):
             self.captured,
         )
         self.assertTrue(all(c.caps == (CAP,) for c in self.captured), self.captured)
+
+    def test_package_output_refused(self):
+        # The unbuilt packages hide nothing from the check: a package's Lean artifact no compile in
+        # the capture wrote, as lake exe cache get leaves its Cache modules, fails the script.
+        build = WS / ".lake" / "packages" / "mathlib" / ".lake" / "build"
+        self.assertIn(str(build), lcc.dep_builds(str(REPO)))
+        planted = build / "lib" / "lean" / "Cache" / "Planted.olean"
+        planted.parent.mkdir(parents=True)
+        planted.write_bytes(b"planted")
+        try:
+            p = subprocess.run(
+                [sys.executable, "-I", str(HERE / "lean-cap-check.py"), "--snapshot", os.path.join(self.tmp, "planted.json"),
+                 "--execve", self.capture, self.log_path, CAP],
+                cwd=REPO,
+                capture_output=True,
+                text=True,
+            )
+        finally:
+            shutil.rmtree(build)
+        self.assertNotEqual(p.returncode, 0, p.stdout + p.stderr)
+        want = f"{os.path.realpath(planted)}: no toolchain lean the root lake ran to compile that package's module wrote it in place"
+        self.assertIn(want, p.stdout + p.stderr)
 
 
 if __name__ == "__main__":
