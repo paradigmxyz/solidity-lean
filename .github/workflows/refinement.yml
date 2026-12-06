@@ -228,6 +228,17 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 360
     steps:
+      # receipt.sh builds the packages from source (--no-cache) in a copy of the checkout and seals
+      # a second copy of that build, more than the runner's free disk holds beside its preinstalled
+      # toolchains, which nothing here uses.
+      - name: Free disk
+        run: |
+          df -h / /tmp
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup \
+            /opt/hostedtoolcache /usr/share/swift /usr/local/share/powershell /usr/local/share/chromium
+          sudo docker image prune --all --force > /dev/null
+          df -h / /tmp
+
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -240,17 +251,13 @@ jobs:
           rm elan-init.sh
           echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
 
-      - name: Restore the Lake build
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: .lake
-          key: refinement-lake-${{ hashFiles('lean-toolchain', 'lake-manifest.json') }}-${{ github.sha }}
-          restore-keys: refinement-lake-${{ hashFiles('lean-toolchain', 'lake-manifest.json') }}-
-
-      # The packages' oleans when no Lake build was restored; receipt.sh rebuilds only the root
-      # package's outputs.
-      - name: Get the Mathlib cache
-        run: lake exe cache get || true
+      # The packages' sources at the manifest's revisions, and no build: receipt.sh removes every
+      # package output and builds with --no-cache, so a restored Lake build or Mathlib's cache would
+      # only be copied into its workspace and deleted there.
+      - name: Fetch the packages
+        run: |
+          lake env true
+          df -h / /tmp
 
       - name: Install strace
         run: |
@@ -277,9 +284,15 @@ jobs:
           LEAN_NUM_THREADS: "2"
         run: |
           set -euo pipefail
+          # The free disk every five minutes, in the log and in a notice with its least value.
+          disk="$RUNNER_TEMP/disk.log"
+          (while :; do echo "$(date -u +%FT%TZ) $(df -Pk /tmp | awk 'NR == 2 { print $4 }')"; sleep 300; done) > "$disk" 2>&1 &
+          sampler=$!
+          trap 'kill "$sampler" || true; df -h / /tmp; echo "::notice title=disk::free KiB at start $(head -n 1 "$disk" | cut -d" " -f2), least $(cut -d" " -f2 "$disk" | sort -n | head -n 1), at end $(df -Pk /tmp | awk "NR == 2 { print \$4 }")"' EXIT
           python3 -I scripts/refinement/test_lean_cap_check.py
           python3 -I scripts/refinement/test_lean_cap_rebuild.py
           python3 -I tests/test_yul_ast.py
+          df -h / /tmp
           RECEIPT_REV="$GITHUB_SHA" scripts/refinement/receipt.sh "$RUNNER_TEMP/receipts" 6000
 
       # receipt.sh's receipts (the builds' logs and redacted captures, the cap check, certifyTest's
@@ -290,6 +303,14 @@ jobs:
         with:
           name: refinement-receipts
           path: ${{ runner.temp }}/receipts
+          if-no-files-found: warn
+
+      - name: Upload the disk samples
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: receipt-disk
+          path: ${{ runner.temp }}/disk.log
           if-no-files-found: warn
 
   # Loop-invariant CTIs (Verify/Infer/CTI.md): regenerate the corpus byte for byte, re-check every
