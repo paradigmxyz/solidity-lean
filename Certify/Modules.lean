@@ -8,8 +8,8 @@ import Certify.Stages.Cut.Infer
 # `lake exe certify modules <request>`: a run's module plan
 
 The certify driver writes a `certify_request` and its documents into a directory of its own (the
-request may live anywhere in the package, or under its `.lake`), then asks Lean for the modules to
-build. This command lays the run out:
+request may live anywhere in the package, or under its `.lake`, or be the `certify_request.json` of
+the sandbox's run mount), then asks Lean for the modules to build. This command lays the run out:
 
 * it reads the request and the documents the plan depends on (each after its SHA-256 checks):
   the `stage_manifest` (the export's stage files, in its order, and the directory they live in),
@@ -48,7 +48,11 @@ build. This command lays the run out:
   to overwrite a different file of the same path (the same bytes are kept). The line names the
   request by a path that resolves the same from
   the package root, where lake builds: relative to it, or absolute when the request is under the
-  package's `.lake` and that resolves outside the package. A request anywhere else is refused;
+  package's `.lake` and that resolves outside the package, or when it is exactly
+  `<mount>/certify_request.json` for the run mount `mount` (`runMountOf`: the value of
+  `CERTIFY_RUN_MOUNT`, else `/tmp/certify-run`, where the driver's sandbox mounts the run's sealed
+  directory and every build of the run sees it), named as given, absolute with no `.` or `..`
+  component and no symbolic link on the way. A request anywhere else is refused;
 * it declares the run's library in `lakefile.lean` when the lakefile does not (the stanza the
   driver's pins accept: `lean_lib «<name>»` with `srcDir := "Certified"`), so lake resolves
   `<name>.<Module>`;
@@ -648,7 +652,8 @@ structure Layout where
   relDir : System.FilePath
   /-- The request's path as each module's `#certify` line names it, resolving the same from the
   package root (where lake builds): relative to the package root when the request is in the
-  package, else absolute (a request under the package's `.lake` where that resolves outside it). -/
+  package, else absolute (a request under the package's `.lake` where that resolves outside it, or
+  the run mount's request). -/
   ref : String
   deriving Repr, BEq
 
@@ -657,11 +662,38 @@ def under (dir path : System.FilePath) : Option String :=
   let pre := dir.toString ++ "/"
   if path.toString.startsWith pre then some (String.ofList (path.toString.toList.drop pre.length)) else none
 
+/-- The environment variable naming the run mount (`runMountOf`). -/
+def runMountVar : String := "CERTIFY_RUN_MOUNT"
+
+/-- The run mount when `CERTIFY_RUN_MOUNT` is unset or empty: where the driver's sandbox mounts the
+run's sealed directory. -/
+def defaultRunMount : String := "/tmp/certify-run"
+
+/-- Whether `p` is absolute and plain: `/` then one or more components, none empty, `.` or `..` (so
+no trailing `/` either). -/
+def plainAbsolute (p : System.FilePath) : Bool :=
+  p.isAbsolute && match p.toString.splitOn "/" with
+    | "" :: rest => !rest.isEmpty && rest.all (fun c => c != "" && c != "." && c != "..")
+    | _ => false
+
+/-- The run mount for the value `v` of `CERTIFY_RUN_MOUNT`: `defaultRunMount` when unset or empty;
+none (no run mount is accepted) when the value is not plain and absolute (`plainAbsolute`). -/
+def runMountOf (v : Option String) : Option System.FilePath :=
+  let s := match v with
+    | none => defaultRunMount
+    | some "" => defaultRunMount
+    | some s => s
+  let p : System.FilePath := s
+  if plainAbsolute p then some p else none
+
 /-- The layout of the run `name` whose request is at `reqPath` (relative to `root` unless absolute),
 in the package at `root`. The request may be anywhere in the package, or under the package's
-`.lake` (which may resolve elsewhere); any other request is refused, since a module's `#certify`
-line could not name it as lake sees the package. -/
-def layout (root reqPath : System.FilePath) (req : CertifyRequest) : IO Layout := do
+`.lake` (which may resolve elsewhere), or be exactly `<mount>/certify_request.json` for the run
+mount `mount`, as given (plain and absolute) and its own resolved path (no link on the way, the
+mount's included); any other request is refused, since a module's `#certify` line could not name
+it as lake sees the package. -/
+def layout (root reqPath : System.FilePath) (req : CertifyRequest)
+    (mount : Option System.FilePath) : IO Layout := do
   let rootR ← IO.FS.realPath root
   let reqR ← IO.FS.realPath (if reqPath.isAbsolute then reqPath else root / reqPath)
   let relDir := (req.moduleRoot.splitOn ".").foldl (· / ·) (System.FilePath.mk "Certified")
@@ -670,13 +702,17 @@ def layout (root reqPath : System.FilePath) (req : CertifyRequest) : IO Layout :
   let lake := root / ".lake"
   if ← lake.isDir then
     if (under (← IO.FS.realPath lake) reqR).isSome then return { moduleDir, relDir, ref := reqR.toString }
+  if let some m := mount then
+    if plainAbsolute reqPath && reqPath.parent == some m && reqPath.fileName == some "certify_request.json"
+        && reqR == reqPath then
+      return { moduleDir, relDir, ref := reqPath.toString }
   throw <| IO.userError s!"the request {reqR} is outside the package {rootR} and its .lake"
 
 /-- `certify modules REQUEST`: writes the run's modules and the `lean_report` whose `modules`
 probe is the build list. Exit 0 with the list; 1 when the request cannot be laid out (the report
 then holds the refusal; no module is written when the plan is refused); 2 on a usage error or an
-unreadable request. -/
-def main (args : List String) : IO UInt32 := do
+unreadable request. The run mount is `mount` (`runMountOf`); `main` reads it from `CERTIFY_RUN_MOUNT`. -/
+def runAt (mount : Option System.FilePath) (args : List String) : IO UInt32 := do
   let emit (code : UInt32) (kvs : List (String × Json)) : IO UInt32 := do
     IO.println (Json.mkObj ([("command", Json.str "modules")] ++ kvs)).compress
     return code
@@ -693,7 +729,7 @@ def main (args : List String) : IO UInt32 := do
     writeDocument reportPath "lean_report" (toJson report)
     emit 1 [("ok", false), ("error", "refused"), ("message", why), ("report", reportPath.toString)]
   try
-    let lay ← layout (← IO.currentDir) reqPath req
+    let lay ← layout (← IO.currentDir) reqPath req mount
     let inp ← readInputs req dir
     let inp ← match ← decideRoute req inp reqPath with
       | .ok any => pure { inp with anyCaller := any }
@@ -732,5 +768,9 @@ def main (args : List String) : IO UInt32 := do
     emit 0 [("ok", true), ("modules", ps.size), ("written", written), ("lakefile", lib),
       ("report", reportPath.toString)]
   catch e => refuse (toString e)
+
+/-- `certify modules REQUEST` (`runAt`) with the run mount `CERTIFY_RUN_MOUNT` names (`runMountOf`). -/
+def main (args : List String) : IO UInt32 := do
+  runAt (runMountOf (← IO.getEnv runMountVar)) args
 
 end Certify.Modules

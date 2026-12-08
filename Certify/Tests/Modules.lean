@@ -416,6 +416,12 @@ def modules (args : List String) : IO (UInt32 × Emitted) := do
   let e ← IO.ofExcept ((Json.parse out.trimAscii.toString) >>= fromJson?)
   return (c, e)
 
+/-- Runs `certify modules` on `args` with the run mount `mount`, its output captured. -/
+def modulesAt (mount : Option System.FilePath) (args : List String) : IO (UInt32 × Emitted) := do
+  let (out, c) ← IO.FS.withIsolatedStreams (Certify.Modules.runAt mount args)
+  let e ← IO.ofExcept ((Json.parse out.trimAscii.toString) >>= fromJson?)
+  return (c, e)
+
 /-- The fixtures a run's documents are made of: the manifest with two EVM IR stages, the
 interface and the spec export. -/
 structure RunFixtures where
@@ -442,7 +448,9 @@ def putRun (fx : RunFixtures) (run : System.FilePath) : IO System.FilePath := do
 /-- The request where the driver keeps it, `<package>/.lake/certify-runs/<name>`: the modules go to
 `Certified/<name>` (created), name the request relative to the package root, and the report goes
 beside the request. A `.lake` that resolves outside the package: the modules name the request by its
-absolute path. A request outside the package (and its `.lake`): refused, nothing written. -/
+absolute path. A request outside the package (and its `.lake`): refused, nothing written. The request
+at exactly the run mount's `certify_request.json` (`CERTIFY_RUN_MOUNT`, here a scratch directory):
+named absolutely; one beside, under, through `..` to or through a link to the run mount: refused. -/
 def runLakeTest : IO String := do
   let home ← IO.currentDir
   let scratch := home / ".lake" / "certify-tests" / s!"modules-lake-{← IO.monoNanosNow}"
@@ -485,6 +493,35 @@ def runLakeTest : IO String := do
     let real ← IO.FS.realPath req2
     let shape2 ← IO.FS.readFile (root2 / "Certified" / "entry_f4f02513" / "Shape.lean")
     log := log.push s!"symlinked .lake: ln exit {ln.exitCode}, exit {c2}, names the resolved path {(shape2.splitOn "\n").contains s!"#certify shape {real.toString.quote}"}, resolved outside the package {!(real.toString.startsWith ((← IO.FS.realPath root2).toString ++ "/"))}"
+    -- The run mount: the CERTIFY_RUN_MOUNT values, then a request at exactly `<mount>/certify_request.json`
+    -- (accepted, named absolutely) and the requests beside, under, through `..` to or through a link
+    -- to it (refused, nothing written).
+    IO.Process.setCurrentDir root
+    IO.FS.createDirAll (scratch / "mount")
+    let mount ← IO.FS.realPath (scratch / "mount")
+    let showMount (v : Option String) : String := ((Certify.Modules.runMountOf v).map (·.toString)).getD "none"
+    log := log.push s!"run mount values: unset {showMount none}, empty {showMount (some "")}, scratch {Certify.Modules.runMountOf (some mount.toString) == some mount}, relative {showMount (some "certify-run")}, dot-dot {showMount (some "/tmp/x/../certify-run")}, trailing slash {showMount (some "/tmp/certify-run/")}"
+    let m := Certify.Modules.runMountOf (some mount.toString)
+    let reqM := mount / "certify_request.json"
+    discard <| putRun fx mount
+    let (cm, _) ← modulesAt m [reqM.toString]
+    let shapeM ← IO.FS.readFile (mods / "Shape.lean")
+    log := log.push s!"run mount: exit {cm}, names the request absolutely {(shapeM.splitOn "\n").contains s!"#certify shape {reqM.toString.quote}"}, report beside it {← (mount / "lean_report.json").pathExists}"
+    IO.FS.removeDirAll mods
+    let sib := scratch / "certify-run"
+    discard <| putRun fx sib
+    let (cs, es) ← modulesAt m [(← IO.FS.realPath (sib / "certify_request.json")).toString]
+    let whyS := es.message.getD ""
+    log := log.push s!"sibling of the run mount: exit {cs}, says outside the package and its .lake {(whyS.splitOn "is outside the package").length == 2 && whyS.endsWith "and its .lake"}, modules written {← mods.pathExists}"
+    discard <| putRun fx (mount / "deeper")
+    let (cd, _) ← modulesAt m [(mount / "deeper" / "certify_request.json").toString]
+    log := log.push s!"deeper under the run mount: exit {cd}, modules written {← mods.pathExists}"
+    let (ct, _) ← modulesAt m [s!"{mount}/../mount/certify_request.json"]
+    log := log.push s!"dot-dot to the run mount: exit {ct}, modules written {← mods.pathExists}"
+    let link := scratch / "mount-link"
+    let lnM ← IO.Process.output { cmd := "ln", args := #["-s", mount.toString, link.toString] }
+    let (cl, _) ← modulesAt (Certify.Modules.runMountOf (some link.toString)) [(link / "certify_request.json").toString]
+    log := log.push s!"linked run mount: ln exit {lnM.exitCode}, exit {cl}, modules written {← mods.pathExists}"
   finally
     IO.Process.setCurrentDir home
   IO.FS.removeDirAll scratch
@@ -575,7 +612,7 @@ edited exit 1, kept true, class "input"
 -/
 #guard_msgs in #eval do IO.println (← Certify.Tests.Modules.runTest)
 
--- The request where the driver keeps it, `.lake/certify-runs/<name>`; outside the package.
+-- The request where the driver keeps it, `.lake/certify-runs/<name>`; outside the package; the run mount.
 /-- info: lake exit 0, report ".lake/certify-runs/entry_f4f02513/lean_report.json", 22 modules, request probe ".lake/certify-runs/entry_f4f02513/certify_request.json", plan[0] {"module":"entry_f4f02513.Source","part":"source","path":"Certified/entry_f4f02513/Source.lean"}, stage module true, none beside the request true
 Shape.lean:
 import Certify.Shape
@@ -589,6 +626,12 @@ import entry_f4f02513.gen.Entry.Bytecode
 absolute exit 0, Shape.lean unchanged true
 outside exit 1, error "refused", report "../outside/entry_f4f02513/lean_report.json", status "refused", says outside the package and its .lake true, modules written false
 symlinked .lake: ln exit 0, exit 0, names the resolved path true, resolved outside the package true
+run mount values: unset /tmp/certify-run, empty /tmp/certify-run, scratch true, relative none, dot-dot none, trailing slash none
+run mount: exit 0, names the request absolutely true, report beside it true
+sibling of the run mount: exit 1, says outside the package and its .lake true, modules written false
+deeper under the run mount: exit 1, modules written false
+dot-dot to the run mount: exit 1, modules written false
+linked run mount: ln exit 0, exit 1, modules written false
 -/
 #guard_msgs in #eval show IO Unit from do
   let out ← Certify.Tests.Modules.runLakeTest
