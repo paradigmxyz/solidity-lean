@@ -237,11 +237,15 @@ jobs:
 
   # receipt.sh in its own job, with its own budget: it removes every package and root output and
   # builds the Certify library, the pinned modules and the axiom pass's imports from source under
-  # strace, which takes hours on this runner. It needs only the packages' sources, so it runs
-  # beside the refinement job rather than after it.
+  # strace, which stops the build at every system call. That is about 16000 seconds of compiles
+  # (2h17m at two jobs on a 16-core machine), and Lake runs LEAN_NUM_THREADS jobs at once, so on
+  # ubuntu-latest's 4 vCPUs and 16 GB, where a compile reaches 6 GB and two jobs is the most that
+  # fits, it outlasts the 6-hour limit. The upstream repository runs it on a 16-vCPU, 64 GB Depot
+  # runner with six jobs; forks have only ubuntu-latest. It needs only the packages' sources, so it
+  # runs beside the refinement job rather than after it.
   receipt:
     name: Certify receipt
-    runs-on: ubuntu-latest
+    runs-on: ${{ github.repository == 'paradigmxyz/solidity-lean' && 'depot-ubuntu-latest-16' || 'ubuntu-latest' }}
     timeout-minutes: 360
     steps:
       # receipt.sh builds the packages from source (--no-cache) in a copy of the checkout and seals
@@ -252,7 +256,7 @@ jobs:
           df -h / /tmp
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup \
             /opt/hostedtoolcache /usr/share/swift /usr/local/share/powershell /usr/local/share/chromium
-          sudo docker image prune --all --force > /dev/null
+          if command -v docker > /dev/null; then sudo docker image prune --all --force > /dev/null; fi
           df -h / /tmp
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -295,9 +299,10 @@ jobs:
       # with a memory cap and no swap, owned by the runner's user (Certify/README.md).
       # test_lean_cap_check.py and test_lean_cap_rebuild.py test the check (the second with this
       # Lake, under strace), and tests/test_yul_ast.py the source_facts reader beside Certify's.
+      # Six jobs at up to 6 GB each on the Depot runner's 64 GB; two on ubuntu-latest's 16 GB.
       - name: Build, test and audit the Certify library
         env:
-          LEAN_NUM_THREADS: "2"
+          LEAN_NUM_THREADS: ${{ github.repository == 'paradigmxyz/solidity-lean' && '6' || '2' }}
         run: |
           set -euo pipefail
           # The free disk every five minutes, in the log and in a notice with its least value.
