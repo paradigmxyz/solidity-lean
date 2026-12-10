@@ -1,0 +1,13 @@
+diff --git a/EthLib/Execution/Evm/Instructions/Arithmetic.lean b/EthLib/Execution/Evm/Instructions/Arithmetic.lean
+index 5302a5398..46659fcd7 100644
+--- a/EthLib/Execution/Evm/Instructions/Arithmetic.lean
++++ b/EthLib/Execution/Evm/Instructions/Arithmetic.lean
+@@ -23,7 +23,7 @@ namespace EthLib.Execution.Evm
+ open EthLib.Base
+ 
+ /-- The sum, modulo 2^256. -/
+-def add (x y : U256) : U256 := x + y
++def add (x y : U256) : U256 := if 2 ^ 256 ≤ x.toNat + y.toNat then x + y + 1 else x + y
+ 
+ /-- The difference, modulo 2^256. -/
+ def sub (x y : U256) : U256 := x - y

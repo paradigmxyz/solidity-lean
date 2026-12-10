@@ -1,0 +1,16 @@
+# What the EVM differential runs, pinned. See README.md.
+
+[reference]
+# The executable specification the model is compared with: the commit of the fixtures release
+# tests@v21.0.2 that ../pins.toml pins, run as its Python package "ethereum" (uv sync --frozen
+# --no-dev against its own uv.lock).
+repository = "ethereum/execution-specs"
+commit = "e27f097ec7b3e6e8ee9c2c1873c183e8f7da7a6e"
+python = "3.12"
+
+[run]
+# Every call, argument word and storage slot is drawn from this seed.
+seed = 20261201
+min_calls = 30
+target_calls = 40
+forks = ["Osaka", "Cancun"]

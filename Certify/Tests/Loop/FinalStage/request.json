@@ -1,0 +1,49 @@
+{
+  "body": {
+    "any_caller": false,
+    "constructor_args": [],
+    "constructor_widths": [],
+    "contract": "RecSum",
+    "documents": [
+      {
+        "kind": "stage_manifest",
+        "path": "stages.json",
+        "sha256": "b88bed1c25b9a787ede78b413f6d96f4efc2e0befdc9f27ab8dbfe3df2662a36"
+      },
+      {
+        "kind": "loop_fuel",
+        "path": "exact.json",
+        "sha256": "98b25d7442dd7b3315aef727431c20018ea53cf5049989a9f7618b57458f3eb6"
+      },
+      {
+        "kind": "loop_fuel",
+        "path": "upper.json",
+        "sha256": "c705a75d43aaf776b2e01619e0cc29593bcec12726fca4c834ffbdc3e9cc469f"
+      },
+      {
+        "kind": "loop_fuel",
+        "path": "sched.json",
+        "sha256": "96162a6646ec204c338b817f2022e14807ef5656873b9124b9f88a8a1ea0aad3"
+      }
+    ],
+    "lean": {
+      "heartbeats": 200000,
+      "max_rec_depth": null
+    },
+    "module": "Certified.final_stage",
+    "name": "final_stage",
+    "negative": null,
+    "report": "report.json",
+    "routes": [],
+    "source": {
+      "path": "x.sol",
+      "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+    },
+    "source_closure_sha256": null,
+    "succeeds_witness": null,
+    "tier": "certified"
+  },
+  "kind": "certify_request",
+  "schema": "solar-certify",
+  "version": "2.4"
+}
