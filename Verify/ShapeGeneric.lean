@@ -1,6 +1,8 @@
 import Verify.Shapes
 import Verify.Basic
 import SolidCore.Refinement.Generic.TotalValue
+-- The generated shape modules also use the linear walk and its label proof.
+import SolidCore.Refinement.Solar.AssembleFast
 import SolidCore.Refinement.Solar.AssembleGasLoop
 import SolidCore.Refinement.Solar.RunOracle
 import SolidCore.Refinement.Keccak.TwoWords

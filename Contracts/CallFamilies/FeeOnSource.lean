@@ -110,6 +110,31 @@ theorem fac_eval (ctx : Context) (rt : Runtime) (hf : AddrFieldOk ctx "factory" 
 theorem feeOnCall_eq (σ : List (Nat × Nat)) :
     FeeOn.feeOnCall σ = Evm.Wide.callAt 1328766218 [] σ := rfl
 
+/-- When both branches erase, we can use their joint tree without deciding
+whether the condition already folds to a literal. In this proof the external
+call's reply is a variable, not a value to reduce in the kernel. -/
+private theorem evalBoth (ρ : Val) (E : EraseEnv) (ctx : Context) (n : Nat)
+    (c : Expr) (t e : Stmt) (S : SymState) {bt be b : Br}
+    (ht : eraseStmt E n t S = some bt) (he : eraseStmt E n e S = some be)
+    (hb : condBr E.fields S c bt be = some b) (rt : Runtime)
+    (hrel : StmtRel ρ E ctx rt S) :
+    ∃ r, Stmt.eval (n + 1) E.tbl ctx rt (.ifElse c t e) = .done (.ok r) ∧
+      LeafRel ρ E ctx r (b.eval ρ) := by
+  rcases eval_cond ρ E.fields ctx rt S hrel.expr c bt be b _ hb (Nat.lt_succ_self _) with
+    ⟨k, hk, hbk⟩ | ⟨w, hw, hk, hbw⟩
+  · rw [Stmt.eval, hbk]
+    simp only [Expr.eval, hk]
+    exact ⟨_, rfl, rfl⟩
+  · rw [Stmt.eval, hbw]
+    simp only [Expr.eval, hk, caught_done_ok, bind_done_ok, Value.expectWord, norm_lt hw, wordTruthy]
+    by_cases hv : w = 0
+    · obtain ⟨r, hr, hl⟩ := eval_stmt ρ E ctx n e S be he rt hrel
+      refine ⟨r, ?_, by simpa [hv] using hl⟩
+      simp [hv, hr]
+    · obtain ⟨r, hr, hl⟩ := eval_stmt ρ E ctx n t S bt ht rt hrel
+      refine ⟨r, ?_, by simpa [hv] using hl⟩
+      simp [hv, hr]
+
 theorem feeOn_source (k : Nat) (V : World) {c : SolidCore.Solidity.TypeCheck.CheckedContract}
     {d : SolidCore.Solidity.Source.State} (hd : Wide.DeployedAt (k + 5) c d [])
     (hfind : c.core.findFunctionBySelector? 1328766218 = some feeOnFn)
@@ -260,8 +285,9 @@ theorem feeOn_source (k : Nat) (V : World) {c : SolidCore.Solidity.TypeCheck.Che
               have hl2' : LeafRel ρ E ctx r2 (.normal S3) := hl2
               cases r2 with
               | normal rt2 =>
-                obtain ⟨r3, hr3, hl3⟩ := eval_stmt ρ E ctx (k + 2 + 1) (Stmt.ifElse (Expr.var "on")
-                  (Stmt.assign (LValue.storage "kLast") (Expr.word 1)) Stmt.skip) S3 _ rfl _ hl2'
+                obtain ⟨r3, hr3, hl3⟩ := evalBoth ρ E ctx (k + 2) (Expr.var "on")
+                  (Stmt.assign (LValue.storage "kLast") (Expr.word 1)) Stmt.skip S3
+                  rfl rfl rfl _ hl2'
                 simp only [done_bind', sbind_pure] at hrun
                 rw [hr3] at hrun
                 let S4 : SymState := ⟨S3.scopes, [(.lit 3, writeField (.init 3) (.lit 1) 0 32)], [], .lit SolidCore.Refinement.Generic.callerWord, [], [], none⟩

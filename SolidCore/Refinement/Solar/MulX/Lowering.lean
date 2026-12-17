@@ -574,11 +574,11 @@ theorem loweringAtValue (o : SolarTV.Machine.Oracle)
 #guard_msgs in
 #print axioms loweringAt
 
-/-- info: 'SolidCore.Refinement.Solar.MulX.checkValue_stage0' depends on axioms: [propext] -/
+/-- info: 'SolidCore.Refinement.Solar.MulX.checkValue_stage0' depends on axioms: [propext, Quot.sound] -/
 #guard_msgs in
 #print axioms checkValue_stage0
 
-/-- info: 'SolidCore.Refinement.Solar.MulX.checkValue_rejects_payable' depends on axioms: [propext] -/
+/-- info: 'SolidCore.Refinement.Solar.MulX.checkValue_rejects_payable' depends on axioms: [propext, Quot.sound] -/
 #guard_msgs in
 #print axioms checkValue_rejects_payable
 

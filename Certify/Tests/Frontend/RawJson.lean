@@ -17,7 +17,7 @@ def frontendFiles : IO (Array System.FilePath) := do
   let ps := (es.map (·.path)).filter (·.extension == some "lean")
   return ps.qsort (·.toString < ·.toString)
 
-/-- info: scanned 9 files, 0 named reads -/
+/-- info: scanned 11 files, 0 named reads -/
 #guard_msgs in #eval show IO Unit from do
   let mut hits : Array String := #[]
   let mut scanned := 0
