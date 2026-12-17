@@ -1,7 +1,6 @@
 import Verify.Shapes
 import Verify.Basic
-import SolidCore.Refinement.Generic.Total
-import SolidCore.Refinement.Solar.Totality
+import SolidCore.Refinement.Generic.TotalValue
 import SolidCore.Refinement.Solar.AssembleGasLoop
 import SolidCore.Refinement.Solar.RunOracle
 import SolidCore.Refinement.Keccak.TwoWords

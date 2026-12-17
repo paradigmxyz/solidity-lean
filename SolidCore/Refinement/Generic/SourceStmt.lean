@@ -1152,6 +1152,48 @@ def eraseYul (fields : List StorageField) (n : Nat) (refs : List Expr) (body : L
     some S'.pop
   else none
 
+/-- Interpret a branch only when every test it actually takes folds to a
+literal word. Test the reduced word, not the unreduced natural number. -/
+def Br.selected : Br → Option Leaf
+  | .leaf l => some l
+  | .ite c t e => do
+    let n ← c.norm.lit?
+    if n % wordSize = 0 then e.selected else t.selected
+
+theorem Br.eval_selected (ρ : Val) {l : Leaf} : ∀ b : Br, b.selected = some l → b.eval ρ = l
+  | .leaf a => fun h => Option.some.inj h
+  | .ite c t e => by
+    intro h
+    simp only [Br.selected, Option.bind_eq_bind, Option.bind_eq_some_iff] at h
+    obtain ⟨n, hn, hit⟩ := h
+    rw [Br.eval, ← WExpr.eval_norm, WExpr.eq_of_lit? hn, WExpr.eval]
+    split at hit
+    · rw [ite_eq_left ‹_›]
+      exact Br.eval_selected ρ e hit
+    · rw [ite_eq_right ‹_›]
+      exact Br.eval_selected ρ t hit
+
+/-- Probe with distinct end markers. A failed arithmetic check returns a
+panic, not either marker. Unknown choices retain both original arms. -/
+def knownCond (fields : List StorageField) (S : SymState) (c : Expr) : Option Bool := do
+  let b ← condBr fields S c (.leaf (.normal S)) (.leaf (.reverted .empty))
+  match ← b.selected with
+  | .normal _ => some true
+  | .reverted .empty => some false
+  | _ => none
+
+/-- When a call has a known base case, erasing both arms would keep
+expanding the recursive arm even after reaching that case. Only drop an
+arm when the condition and the checks on its path fold to a decision. -/
+def eraseChoice (fields : List StorageField) (S : SymState) (c : Expr)
+    (t e : Stmt) (erase : Stmt → SymState → Option Br) : Option Br :=
+  match knownCond fields S c with
+  | some take => erase (if take then t else e) S
+  | none => do
+    let bt ← erase t S
+    let be ← erase e S
+    condBr fields S c bt be
+
 /-- The erasure of a statement of the fragment with fuel `n`, the fuel SolidCore runs it with:
 skips, blocks (a scope each), assignments to locals and to storage fields, compound assignments
 to storage fields (`v += x`, `w ^= x`: the operation's overflow check, then the cleanup's range
@@ -1285,10 +1327,7 @@ def eraseStmt (E : EraseEnv) : Nat → Stmt → SymState → Option Br
       | none => do
         let (gs, vs) ← eraseIntGs S es
         some (guards gs (.leaf (.returned S vs (vs.map fun _ => .int))))
-    | .ifElse c t e => do
-      let bt ← eraseStmt E n t S
-      let be ← eraseStmt E n e S
-      condBr E.fields S c bt be
+    | .ifElse c t e => eraseChoice E.fields S c t e (eraseStmt E n)
     | .panic code => some (.leaf (.reverted (.panic code)))
     | .requireStmt c r => condBr E.fields S c (.leaf (.normal S)) (.leaf (.reverted (failOf r)))
     | .assertStmt c => condBr E.fields S c (.leaf (.normal S)) (.leaf (.reverted (.panic 0x01)))
@@ -7010,6 +7049,60 @@ theorem eval_uncheckedC (ρ : Val) (E : EraseEnv) (ctx : Context) (j : Nat)
   · rw [Br.eval_mapS, Br.eval_mapS, hce]
     exact LeafRel.popScope (LeafRel.popScope hl1)
 
+theorem eval_knownCond {ρ : Val} {fields : List StorageField} {ctx : Context}
+    {rt : Runtime} {S : SymState} {c : Expr} {take : Bool} (hrel : ExprRel ρ fields ctx rt S)
+    (h : knownCond fields S c = some take) :
+    ∃ w, w < wordSize ∧ Expr.eval ctx rt c = .done (.ok (.word w, rt)) ∧
+      (w != 0) = take := by
+  simp only [knownCond, Option.bind_eq_bind, Option.bind_eq_some_iff] at h
+  obtain ⟨b, hb, leaf, picked, h⟩ := h
+  rw [← Br.eval_selected ρ b picked] at h
+  rcases eval_cond ρ fields ctx rt S hrel c _ _ b _ hb (Nat.lt_succ_self _) with
+      ⟨code, _, panic⟩ | ⟨w, hw, he, bind⟩
+  · rw [panic] at h
+    contradiction
+  refine ⟨w, hw, he, ?_⟩
+  rw [bind] at h
+  by_cases hz : w = 0 <;> simp [Br.eval, hz] at h <;> simp [hz, h]
+
+theorem eval_choice {ρ : Val} {E : EraseEnv} {ctx : Context} {n : Nat} {S : SymState}
+    {c : Expr} {t e : Stmt} {b : Br} {rt : Runtime}
+    {erase : Stmt → SymState → Option Br}
+    (ih : ∀ s S b, erase s S = some b → ∀ rt, StmtRel ρ E ctx rt S →
+      ∃ r, Stmt.eval n E.tbl ctx rt s = .done (.ok r) ∧ LeafRel ρ E ctx r (b.eval ρ))
+    (h : eraseChoice E.fields S c t e erase = some b) (hrel : StmtRel ρ E ctx rt S) :
+    ∃ r, Stmt.eval (n + 1) E.tbl ctx rt (.ifElse c t e) = .done (.ok r) ∧
+      LeafRel ρ E ctx r (b.eval ρ) := by
+  unfold eraseChoice at h
+  split at h
+  · rename_i take ht
+    obtain ⟨w, hw, run, rfl⟩ := eval_knownCond hrel.expr ht
+    obtain ⟨r, hr, hl⟩ := ih _ _ _ h _ hrel
+    refine ⟨r, ?_, hl⟩
+    rw [Stmt.eval]
+    simp only [run, caught_done_ok, bind_done_ok, Value.expectWord, norm_lt hw, wordTruthy]
+    by_cases hw0 : w = 0 <;> simpa [hw0] using hr
+  · simp only [Option.bind_eq_bind, Option.bind_eq_some_iff] at h
+    obtain ⟨bt, hbt, be, hbe, hb⟩ := h
+    rcases eval_cond ρ E.fields ctx rt S hrel.expr c bt be b _ hb (Nat.lt_succ_self _) with
+      ⟨k, hk, hbk⟩ | ⟨w, hw, hk, hbw⟩
+    · rw [Stmt.eval, hbk]
+      simp only [Expr.eval, hk]
+      exact ⟨_, rfl, rfl⟩
+    · rw [Stmt.eval, hbw]
+      simp only [Expr.eval, hk, caught_done_ok, bind_done_ok, Value.expectWord, norm_lt hw, wordTruthy]
+      by_cases hv : w = 0
+      · obtain ⟨r, hr, hl⟩ := ih e S be hbe rt hrel
+        refine ⟨r, ?_, by simpa [hv] using hl⟩
+        simp [hv, hr]
+      · obtain ⟨r, hr, hl⟩ := ih t S bt hbt rt hrel
+        refine ⟨r, ?_, by simpa [hv] using hl⟩
+        simp [hv, hr]
+
+/-- info: 'SolidCore.Refinement.Generic.eval_choice' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms eval_choice
+
 theorem eval_stmt (ρ : Val) (E : EraseEnv) (ctx : Context) :
     ∀ n s S b, eraseStmt E n s S = some b → ∀ rt, StmtRel ρ E ctx rt S →
       ∃ r, Stmt.eval n E.tbl ctx rt s = .done (.ok r) ∧ LeafRel ρ E ctx r (b.eval ρ) := by
@@ -7683,22 +7776,8 @@ theorem eval_stmt (ρ : Val) (E : EraseEnv) (ctx : Context) :
         · simp only [hg, Bool.false_eq_true, ↓reduceIte]
           exact ⟨.returned rt (vs.map fun e => Value.int (e.eval ρ)), rfl, hrel, (retVals_ints ρ vs).symm⟩
     case ifElse c t e =>
-      simp only [eraseStmt, Option.bind_eq_bind, Option.bind_eq_some_iff] at h
-      obtain ⟨bt, hbt, be, hbe, hb⟩ := h
-      rcases eval_cond ρ E.fields ctx rt S hrel.expr c bt be b _ hb (Nat.lt_succ_self _) with
-        ⟨k, hk, hbk⟩ | ⟨w, hw, hk, hbw⟩
-      · rw [Stmt.eval, hbk]
-        simp only [Expr.eval, hk]
-        exact ⟨_, rfl, rfl⟩
-      · rw [Stmt.eval, hbw]
-        simp only [Expr.eval, hk, caught_done_ok, bind_done_ok, Value.expectWord, norm_lt hw, wordTruthy]
-        by_cases hv : w = 0
-        · obtain ⟨r, hr, hl⟩ := ih e S be hbe rt hrel
-          refine ⟨r, ?_, by simpa [hv] using hl⟩
-          simp [hv, hr]
-        · obtain ⟨r, hr, hl⟩ := ih t S bt hbt rt hrel
-          refine ⟨r, ?_, by simpa [hv] using hl⟩
-          simp [hv, hr]
+      rw [eraseStmt] at h
+      exact eval_choice ih h hrel
     case exprStmt ex =>
       cases ex
       case incDec op ret cleanup? target =>

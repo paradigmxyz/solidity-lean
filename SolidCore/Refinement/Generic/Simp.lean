@@ -762,13 +762,81 @@ theorem WExpr.eval_zeroSub {ρ : Val} {K : Facts} (h : K.Hold ρ) (e : WExpr) :
       rw [this]; simp [WExpr.eval]
     · rfl
 
-/-- A branch condition in the form the fragment checks: `shl (lit k) x` for `0 < k < 256`, solar's
-check of a `bytesN` parameter, as `and x (lit (2 ^ (256 - k) - 1))`, which is zero exactly when it
-is (`eval_condMask`): the source's `bnGuard`. Every other condition is itself. -/
+/-- A shift tests the high bits. This equivalence is only about zero: the shifted
+word itself need not be a Boolean and must never be replaced in a value position. -/
+theorem width_zero (ρ : Val) (k : Nat) (x : WExpr) (hk : k < 256) :
+    (WExpr.bin .gt x (.lit (2 ^ k - 1))).eval ρ = 0 ↔ (.bin .shr (.lit k) x : WExpr).eval ρ = 0 := by
+  have hw : k < wordSize := Nat.lt_trans hk (by decide)
+  have hp : 2 ^ k < wordSize := Nat.pow_lt_pow_right (by decide) hk
+  have hm : 2 ^ k - 1 < wordSize := Nat.lt_of_le_of_lt (Nat.sub_le ..) hp
+  simp only [WExpr.eval, BinOp.eval, Nat.mod_eq_of_lt hm, Nat.mod_eq_of_lt hw, hk, ↓reduceIte]
+  have hd : x.eval ρ / 2 ^ k < wordSize := Nat.lt_of_le_of_lt (Nat.div_le_self ..) (x.eval_lt ρ)
+  rw [Nat.mod_eq_of_lt hd, Nat.div_eq_zero_iff_lt (Nat.two_pow_pos k)]
+  rw [← Nat.le_sub_one_iff_lt (Nat.two_pow_pos k), ← Nat.not_lt]
+  split <;> rename_i h <;> simp [h, show 1 % wordSize = 1 by decide]
+
+/-- Subtraction is modulo the word size. This holds also at the wrap boundary. -/
+theorem diff_zero (ρ : Val) (a b : WExpr) :
+    (.bin .sub a b : WExpr).eval ρ = 0 ↔ a.eval ρ = b.eval ρ := by
+  have ha := a.eval_lt ρ
+  have hb := b.eval_lt ρ
+  simp only [WExpr.eval, BinOp.eval, Nat.mod_mod]
+  by_cases h : a.eval ρ < b.eval ρ
+  · rw [Nat.mod_eq_of_lt (by omega)]
+    omega
+  · rw [show a.eval ρ + (wordSize - b.eval ρ) = (a.eval ρ - b.eval ρ) + wordSize by omega,
+      Nat.add_mod_right, Nat.mod_eq_of_lt (by omega)]
+    omega
+
+theorem xor_iff (ρ : Val) (a b : WExpr) :
+    (.bin .xor a b : WExpr).eval ρ = 0 ↔ a.eval ρ = b.eval ρ := by
+  simp only [WExpr.eval, BinOp.eval, Nat.mod_eq_of_lt (Nat.xor_lt_two_pow (a.eval_lt ρ) (b.eval_lt ρ))]
+  exact ⟨xor_zero, fun h => by rw [h, Nat.xor_self]⟩
+
+theorem eq_zero (ρ : Val) (a b : WExpr) :
+    (.un .iszero (.bin .eq a b) : WExpr).eval ρ = 0 ↔ a.eval ρ = b.eval ρ := by
+  by_cases h : a.eval ρ = b.eval ρ <;>
+    simp [WExpr.eval, UnOp.eval, BinOp.eval, h, show 1 % wordSize = 1 by decide]
+
+/-- A true strict comparison rules out its converse, but a false comparison does
+not imply the converse: the two words could be equal. -/
+def Facts.branch (K : Facts) (c : WExpr) : Option Bool :=
+  match K.lookup c with
+  | some b => some b
+  | none =>
+    match c with
+    | .bin .lt a b => if K.lookup (.bin .lt b a) = some true then some false else none
+    | .bin .gt a b => if K.lookup (.bin .gt b a) = some true then some false else none
+    | _ => none
+
+theorem Facts.branch_sound {ρ : Val} {K : Facts} (h : K.Hold ρ) {c : WExpr} {b : Bool}
+    (hl : K.branch c = some b) : (c.eval ρ = 0 ↔ b = false) := by
+  unfold Facts.branch at hl
+  split at hl
+  · exact Facts.lookup_sound h (by simpa [← Option.some.inj hl] using ‹K.lookup c = _›)
+  · split at hl <;> try contradiction
+    all_goals
+      split at hl <;> try contradiction
+      rename_i hh
+      have ht := Facts.lookup_sound h hh
+      simp only [Option.some.injEq] at hl
+      subst b
+      simp only [WExpr.eval, BinOp.eval] at ht ⊢
+      split at ht
+      · rename_i hlt
+        simp [Nat.not_lt_of_ge (Nat.le_of_lt hlt)]
+      · simp at ht
+
+/-- Normalize tests only as branch conditions. The shifts test whether the high or
+low bits vanish. Subtraction and exclusive-or test inequality. None of them can
+be replaced by a Boolean in a value position. -/
 def condMask : WExpr → WExpr
   | .bin .shl (.lit k) x =>
     if 0 < k % wordSize ∧ k % wordSize < 256 then .bin .and x (.lit (2 ^ (256 - k % wordSize) - 1))
     else .bin .shl (.lit k) x
+  | .bin .shr (.lit k) x =>
+    if k < 256 then .bin .gt x (.lit (2 ^ k - 1)) else .bin .shr (.lit k) x
+  | .bin .sub a b | .bin .xor a b => .un .iszero (.bin .eq a b)
   | c => c
 
 theorem eval_condMask (ρ : Val) (c : WExpr) : (condMask c).eval ρ = 0 ↔ c.eval ρ = 0 := by
@@ -781,6 +849,12 @@ theorem eval_condMask (ρ : Val) (c : WExpr) : (condMask c).eval ρ = 0 ↔ c.ev
       simp only [WExpr.eval, BinOp.eval, hk.2, ↓reduceIte, Nat.mod_mod]
       exact (shl_mod_eq_zero _ (Nat.le_of_lt hk.2)).symm
     · exact Iff.rfl
+  · rename_i k x
+    split
+    · exact width_zero ρ k x ‹k < 256›
+    · exact Iff.rfl
+  · exact (eq_zero ρ _ _).trans (diff_zero ρ _ _).symm
+  · exact (eq_zero ρ _ _).trans (xor_iff ρ _ _).symm
   · exact Iff.rfl
 
 /-- A tree simplified on the paths the facts hold on: every word simplified, a branch on a
@@ -796,7 +870,7 @@ def Tree.simp (K : Facts) : Tree → Tree
     match c'.lit? with
     | some n => if n % wordSize = 0 then e.simp K else t.simp K
     | none =>
-      match K.lookup c' with
+      match K.branch c' with
       | some true => t.simp K
       | some false => e.simp K
       | none =>
@@ -828,12 +902,12 @@ theorem Tree.eval_simp {ρ : Val} : ∀ {K : Facts}, K.Hold ρ → ∀ T : Tree,
       · rw [if_neg (fun h' => h0 (hz.mp h')), if_neg h0]; exact Tree.eval_simp h t
     · split
       · rename_i hl
-        have := Facts.lookup_sound h hl
+        have := Facts.branch_sound h hl
         simp only [Tree.eval]
         rw [if_neg (fun h0 => absurd (this.mp (hz.mpr h0)) (by decide))]
         exact Tree.eval_simp h t
       · rename_i hl
-        have := Facts.lookup_sound h hl
+        have := Facts.branch_sound h hl
         simp only [Tree.eval]
         rw [if_pos (hz.mp (this.mpr rfl))]
         exact Tree.eval_simp h e

@@ -76,19 +76,6 @@ theorem memPairs_mem {mem : Nat → OByte} : ∀ {ms : List (Nat × Slot)} {ps :
     · exact ⟨e, hj, List.mem_cons_self ..⟩
     · exact (memPairs_mem hr p hp).imp fun _ h => ⟨h.1, List.mem_cons_of_mem _ h.2⟩
 
-theorem memWord_byte {mem : Nat → OByte} {o : Nat} {e : WExpr} (h : memWord mem o = some e)
-    {j : Nat} (hj : j < 32) : mem (o + j) = .byteOf e j := by
-  unfold memWord at h
-  split at h
-  · split at h
-    · rename_i hall
-      simp only [Option.some.injEq] at h
-      subst h
-      have := List.all_eq_true.mp hall j (List.mem_range.mpr hj)
-      simpa using this
-    · simp at h
-  · simp at h
-
 theorem coverFind_some {i : Nat} : ∀ {ms : List (Nat × Slot)} {p : Nat × Slot},
     coverFind i ms = some p → p ∈ ms ∧ p.1 ≤ i ∧ i < p.1 + 32
   | [], _, h => by simp [coverFind] at h
@@ -186,23 +173,24 @@ theorem match_rel {C : Cut} {n : Nat} {σ : Val} (hl : n ≤ σ.args.length) {se
       rw [hF.1 j hnD] at h1
       exact h1
   · -- memory
-    rw [hs'.mem i]
     simp only [Cut.st, memOf]
     cases hcf : coverFind i C.mem with
     | some p =>
       obtain ⟨o, sl⟩ := p
       obtain ⟨hpm, hlo, hhi⟩ : _ ∧ o ≤ i ∧ i < o + 32 := coverFind_some hcf
       obtain ⟨e, hw, hmem⟩ := memPairs_mem hb (o, sl) hpm
-      have hbyte := memWord_byte hw (j := i - o) (by omega)
+      -- The arrival may hold 32 literal zero bytes instead of byte projections
+      -- from a stored word. Compare concrete bytes, not symbolic syntax.
+      have hbyte := memWord_bytes hs'.mem hw (i - o) (by omega)
       rw [Nat.add_sub_cancel' hlo] at hbyte
-      simp only [hbyte, OByte.eval]
+      simp only [hbyte, BitVec.toNat_ofNat, OByte.eval]
       rw [hval (sl, e) (by simp [hmem])]
     | none =>
       have hnc : ¬ Covered MO i := by
         rintro ⟨o, ho, h1⟩
         obtain ⟨p, hp, rfl⟩ := List.mem_map.mp (hMO o ho)
         exact coverFind_none hcf p hp h1
-      rw [hF.2 i hnc]
+      rw [hs'.mem i, hF.2 i hnc]
       rfl
   · -- storage
     rw [hs'.store k]

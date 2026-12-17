@@ -7,7 +7,8 @@ import SolidCore.Refinement.Generic.Packed
 
 `eraseExpr` erases a SolidCore expression of the fragment (word literals, locals, unsigned
 cleanups `uintCleanup b` and truncating casts `uintCast b` for `0 < b ≤ 256`, the latter to
-`and v (2 ^ b - 1)`, checked `+`, `-`, `*`, the bitwise `&`, `|`, `^`, the comparisons `<`,
+`and v (2 ^ b - 1)`, checked `+`, `-`, `*`, the bitwise `&`, `|`, `^`, conditional expressions with short-circuit checks,
+the comparisons `<`,
 `>`, `==`, division `/` by a literal other than zero (which never reverts), reads of unsigned storage fields, alone in their slot or packed with others, and reads of
 mapping entries, by index or, as a public getter reads them, by `.load` through the storage
 path of their one or two keys) to
@@ -644,8 +645,24 @@ def b32Cmp (S : SymState) (op : BinaryOp) (l r : Expr) : Option WExpr := do
   | .gt => some (.bin .gt vl vr)
   | _ => none
 
-/-- The erasure of an expression of the fragment: the overflow conditions it checks, each
-reverting with `Panic(0x11)` when not zero, and its word. -/
+namespace Conditional
+
+/-- Enable a check only when this arm is taken. Keep the division
+check in its original shape so that it still signals Panic(0x12).
+A disabled denominator is one, never zero. -/
+def gate (c : WExpr) : WExpr → WExpr
+  | .bin .eq x (.lit 0) => divGuard (.sel c x (.lit 1))
+  | g => .sel c g (.lit 0)
+
+def checksIf (c : WExpr) (gs : List WExpr) := gs.map (gate c)
+
+def choose (c : WExpr) (left right : List WExpr) :=
+  checksIf c left ++ checksIf (.un .iszero c) right
+
+end Conditional
+
+/-- The erasure of an expression of the fragment: the checks that can revert the
+expression (with the panic code of the first failed check), and its result word. -/
 def eraseExpr (fields : List StorageField) (S : SymState) : Expr → Option (List WExpr × WExpr)
   | .word n => some ([], .lit n)
   | .var x => (S.word? x).map fun e => ([], e)
@@ -663,6 +680,11 @@ def eraseExpr (fields : List StorageField) (S : SymState) : Expr → Option (Lis
       if b = 256 then some (gs, v)
       else if 0 < b ∧ b < 256 then some (gs, .bin .and v (.lit (2 ^ b - 1)))
       else none
+  | .ternary c t e => do
+    let (gc, vc) ← eraseExpr fields S c
+    let (gt, vt) ← eraseExpr fields S t
+    let (ge, ve) ← eraseExpr fields S e
+    some (gc ++ Conditional.choose vc gt ge, .sel vc vt ve)
   | .binary .div l r => do
     let (gl, vl) ← eraseExpr fields S l
     let (gr, vr) ← eraseExpr fields S r
@@ -1153,7 +1175,8 @@ structure ExprRel (ρ : Val) (fields : List StorageField) (ctx : Context) (rt : 
   next : ∀ k, S.next = some k → rt.nextMemory = k
 
 /-- What SolidCore's evaluation of an erased expression gives: `Panic(0x11)` when one of its
-overflow conditions holds, and otherwise its word, with the runtime unchanged. -/
+overflow conditions holds, `Panic(0x12)` on division by zero, and otherwise its word,
+with the runtime unchanged. -/
 def exprResult (ρ : Val) (gs : List WExpr) (v : WExpr) (rt : Runtime) : SolI (Value × Runtime) :=
   if gs.any (fun g => g.eval ρ != 0) then .done (.error (.revert (.panic (failCode ρ gs))))
   else .done (.ok (.word (v.eval ρ), rt))
@@ -1994,6 +2017,72 @@ theorem evalList_two {ρ : Val} {ctx : Context} {rt : Runtime} {i1 i2 : Expr}
 theorem norm0' : SolidCore.Solidity.Shared.norm 0 = 0 := rfl
 theorem norm1' : SolidCore.Solidity.Shared.norm 1 = 1 := rfl
 
+namespace Conditional
+
+theorem gate_active (ρ : Val) {c : WExpr} (hc : c.eval ρ ≠ 0) (g : WExpr) :
+    (gate c g).eval ρ = g.eval ρ ∧ codeOf (gate c g) = codeOf g := by
+  unfold gate
+  split
+  · simp [divGuard, WExpr.eval, hc]
+  · simp [WExpr.eval, hc, codeOf]
+
+theorem gate_off (ρ : Val) {c : WExpr} (hc : c.eval ρ = 0) (g : WExpr) :
+    (gate c g).eval ρ = 0 := by
+  unfold gate
+  split <;> simp [WExpr.eval, hc, divGuard, BinOp.eval]
+
+theorem enabled {ρ : Val} {c : WExpr} (hc : c.eval ρ ≠ 0) (gs : List WExpr) :
+    (checksIf c gs).any (fun g => g.eval ρ != 0) = gs.any (fun g => g.eval ρ != 0) ∧
+      failCode ρ (checksIf c gs) = failCode ρ gs := by
+  induction gs with
+  | nil => exact ⟨rfl,rfl⟩
+  | cons g gs ih =>
+    have eqs := gate_active ρ hc g
+    unfold checksIf at *
+    simp only [List.map_cons, List.any_cons, failCode, eqs.1, eqs.2, ih.1, ih.2, and_self]
+
+theorem disabled {ρ : Val} {c : WExpr} (hc : c.eval ρ = 0) (gs : List WExpr) :
+    (checksIf c gs).any (fun g => g.eval ρ != 0) = false := by
+  simp [checksIf, List.any_map, Function.comp_def, gate_off ρ hc]
+
+
+theorem result_if (ρ : Val) (c x y : WExpr) (ls rs : List WExpr) (rt : Runtime) :
+    exprResult ρ (choose c ls rs) (.sel c x y) rt =
+    if c.eval ρ = 0 then exprResult ρ rs y rt else exprResult ρ ls x rt := by
+  simp only [exprResult, choose, any_append, failCode_append, WExpr.eval]
+  by_cases hz : c.eval ρ = 0
+  · have ht : (WExpr.un .iszero c).eval ρ ≠ 0 := by simp [WExpr.eval, UnOp.eval, hz]
+    have hr := enabled ht rs
+    simp only [hz, disabled hz ls, hr.1, hr.2, Bool.false_or, Bool.false_eq_true, ↓reduceIte]
+  · have ht : (WExpr.un .iszero c).eval ρ = 0 := by simp [WExpr.eval, UnOp.eval, hz]
+    have hl := enabled hz ls
+    simp only [hz, disabled ht rs, hl.1, hl.2, Bool.or_false, ↓reduceIte]
+    split <;> rfl
+
+theorem eval_choice_expr {ρ : Val} {ctx : Context} {rt : Runtime} {c t e : Expr}
+    {gs ls rs : List WExpr} {v x y : WExpr} (n : Nat)
+    (ic : Expr.evalFuel n ctx rt c = exprResult ρ gs v rt)
+    (it : Expr.evalFuel n ctx rt t = exprResult ρ ls x rt)
+    (ie : Expr.evalFuel n ctx rt e = exprResult ρ rs y rt) :
+    Expr.evalFuel (n + 1) ctx rt (.ternary c t e) =
+      exprResult ρ (gs ++ choose v ls rs) (.sel v x y) rt := by
+  rw [Expr.evalFuel, ic]
+  simp only [bind_exprResult]
+  by_cases fail : gs.any (fun g => g.eval ρ != 0) = true
+  · simp only [exprResult, any_append, failCode_append, fail, Bool.true_or, ↓reduceIte]
+  · have clean : gs.any (fun g => g.eval ρ != 0) = false := Bool.eq_false_iff.mpr fail
+    have same : exprResult ρ (gs ++ choose v ls rs) (.sel v x y) rt =
+        exprResult ρ (choose v ls rs) (.sel v x y) rt := by
+      simp only [exprResult, any_append, failCode_append, clean, Bool.false_or,
+        Bool.false_eq_true, ↓reduceIte]
+    rw [same, result_if]
+    simp only [clean, Bool.false_eq_true, ↓reduceIte, bind, EvmCompiler.Simulation.Interaction.bind,
+      Value.expectWord, liftM, monadLift, MonadLift.monadLift, SolI.ofExcept, wordTruthy,
+      norm_lt (v.eval_lt ρ)]
+    by_cases h : v.eval ρ = 0 <;> simp [h,it,ie]
+
+end Conditional
+
 theorem eval_boolAnd {ρ : Val} {ctx : Context} {rt : Runtime} {l r : Expr} {gl gr : List WExpr}
     {vl vr : WExpr} (n : Nat)
     (ihl : Expr.evalFuel n ctx rt l = exprResult ρ gl vl rt)
@@ -2559,6 +2648,15 @@ theorem eval_erase (ρ : Val) (fields : List StorageField) (ctx : Context) (rt :
                 split
                 · exact Nat.lt_of_le_of_lt (Nat.div_le_self _ _) hal
                 · decide))
+  | ternary c t e =>
+    simp only [eraseExpr, Option.bind_eq_bind, Option.bind_eq_some_iff, Option.some.injEq,
+      Prod.mk.injEq] at h
+    obtain ⟨⟨gc, vc⟩, hc, ⟨gt, vt⟩, ht, ⟨ge, ve⟩, he, rfl, rfl⟩ := h
+    simp only [Expr.orderFuel] at hf
+    exact Conditional.eval_choice_expr n
+      (eval_erase ρ fields ctx rt S hrel c gc vc n hc (by omega))
+      (eval_erase ρ fields ctx rt S hrel t gt vt n ht (by omega))
+      (eval_erase ρ fields ctx rt S hrel e ge ve n he (by omega))
   | unary op e =>
     cases op
     case logicalNot =>

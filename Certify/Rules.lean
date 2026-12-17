@@ -10,7 +10,7 @@ import Verify.Spec.MulFacts
 import Verify.ShapeSpecExport
 import Verify.ShapeSpecExportTac
 import W1Proofs.Tactic
-import W1Proofs.Segment
+import Certify.Rules.Segment
 
 /-!
 # Certify's rule sets and `certify_vc`
@@ -321,7 +321,7 @@ syntax (name := certifyVc) "certify_vc" (" [" Lean.Parser.Tactic.simpLemma,* "]"
   if isSegment tgt then
     let mks : Array Ident := if stx[2].getNumArgs == 4 then stx[2][2].getSepArgs.map (⟨·⟩) else #[]
     trace[certify] "generator sym_seg"
-    withBudget "sym_seg" (evalTactic (← `(tactic| sym_seg [$extra,*] [$mks,*])))
+    withBudget "sym_seg" (evalTactic (← `(tactic| certify_segment [$extra,*] [$mks,*])))
     return
   let head := tgt.getAppFn.constName?
   let concl ← conclusionHead tgt

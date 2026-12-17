@@ -87,12 +87,14 @@ def SState.initial : SState := ⟨fun _ => .lit 0, [], []⟩
 def storeBytes (mem : Nat → OByte) (off : Nat) (e : WExpr) : Nat → OByte :=
   fun i => if off ≤ i ∧ i < off + 32 then .byteOf e (i - off) else mem i
 
-/-- The word the 32 bytes of memory at `off` are, when they are the bytes of one word in order. -/
+/-- Read 32 bytes of one word in order, or a completely zero-filled range. A single
+zero byte is not enough: a partial write elsewhere in the word must not be lost. -/
 def memWord (mem : Nat → OByte) (off : Nat) : Option WExpr :=
   match mem off with
   | .byteOf e _ =>
     if (List.range 32).all (fun i => mem (off + i) == .byteOf e i) then some e else none
-  | .lit _ => none
+  | .lit _ =>
+    if (List.range 32).all (fun i => mem (off + i) == .lit 0) then some (.lit 0) else none
 
 /-- The words of symbolic values that are all words. -/
 def svWords : List SV → Option (List WExpr)
@@ -127,7 +129,7 @@ def sltLit : WExpr → Nat → Option SV
   | .lit x, z => some (.w (.lit (Evm.slt (BitVec.ofNat 256 x) (BitVec.ofNat 256 z)).toNat))
   | _, _ => none
 
-def symPure (sel : Nat) : EVM.Op → List SV → Option SV
+def symRule (sel : Nat) : EVM.Op → List SV → Option SV
   | .shr, [.w (.lit 224), .cd0] => some (.w (.lit sel))
   | .iszero, [.w a] => some (.w (mkUn .iszero a))
   | .not, [.w a] => some (.w (mkUn .not a))
@@ -153,6 +155,27 @@ def symPure (sel : Nat) : EVM.Op → List SV → Option SV
   | .or, [.paid, .w _] => some .paid
   | .or, [.w _, .paid] => some .paid
   | _, _ => none
+
+/-- Carry precisely the operands for which no valuation is needed. Do not
+turn an unknown argument, calldata word or payment into a default value. -/
+def literalArgs : List SV → Option (List Word)
+  | [] => some []
+  | .w (.lit x) :: xs => (literalArgs xs).map (BitVec.ofNat 256 x :: ·)
+  | _ => none
+
+/-- A fallback for pure operations without a symbolic rule. Use the actual
+lowered semantics. In particular SDIV and SMOD truncate towards zero and
+handle zero divisors like the EVM, not like a host integer library. -/
+def foldPure (op : EVM.Op) (xs : List SV) : Option SV := do
+  let ws ← literalArgs xs
+  let v ← evalPure op ws
+  return .w (.lit v.toNat)
+
+/-- Fold a closed pure computation only if the symbolic rules have no answer. -/
+def symPure (sel : Nat) (op : EVM.Op) (xs : List SV) : Option SV :=
+  match symRule sel op xs with
+  | some v => some v
+  | none => foldPure op xs
 
 def outBytes (mem : Nat → OByte) (off size : Nat) : List OByte :=
   (List.range size).map fun i => mem (off + i)

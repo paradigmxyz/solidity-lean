@@ -12,6 +12,7 @@ import Certify.Loop.UnrollCli
 import Certify.Rec.Cuts.Cli
 import Certify.Rec.FinalCli
 import Certify.Rec.SourceCli
+import Certify.Translation.Cli
 
 /-! # Command registry of `lake exe certify`
 
@@ -75,7 +76,8 @@ def commands (self : List String := []) (rt : Certify.Audit.Runtime := .producti
   { name := "unroll", usage := Certify.Loop.UnrollCli.usageArgs, run := Certify.Loop.UnrollCli.run },
   { name := "rec-cuts", usage := Certify.Rec.Cuts.Cli.usage, run := Certify.Rec.Cuts.Cli.run },
   { name := "rec-final", usage := Certify.Rec.Final.usage, run := Certify.Rec.Final.runCli },
-  { name := "rec-source", usage := Certify.Rec.Source.usage, run := Certify.Rec.Source.runCli }]
+  { name := "rec-source", usage := Certify.Rec.Source.usage, run := Certify.Rec.Source.runCli },
+  { name := "translation", usage := Certify.Translation.Cli.usage, run := Certify.Translation.Cli.run }]
 
 /-- Prints a usage error as JSON and returns 2. -/
 def usageError (msg : String) : IO UInt32 := do

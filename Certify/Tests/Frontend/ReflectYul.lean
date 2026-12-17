@@ -17,8 +17,7 @@ they are), so `Reflect.constants` of it must give, constant by constant, the typ
 elaborator gave the text: `Expr` equality, as `certify source --module` checks a source module.
 A mutant that drops the block's first Yul statement differs in the contract's constant alone.
 
-The front end itself refuses this AST (`fixtures/yul_fragment.ast.json`, the same solc's): it does
-not translate inline assembly of the Yul fragment, which the reference translator does. -/
+The translation of solc's AST must also give the same five constants directly. -/
 
 namespace Certify.Tests.Frontend.ReflectYul
 
@@ -71,13 +70,12 @@ def compare (t : Certify.Frontend.Translation) : CommandElabM MessageData := do
 #guard_msgs in
 #eval show CommandElabM Unit from do logInfo (← compare mutant)
 
--- The front end refuses the same contract's AST at its inline assembly block.
-/-- info: true -/
+/-- info: constants: 5, differing: [], Stmt.yul: true -/
 #guard_msgs in
-#eval show IO Unit from do
+#eval show CommandElabM Unit from do
   let text ← IO.FS.readFile "Certify/Tests/Frontend/fixtures/yul_fragment.ast.json"
-  IO.println (match Certify.Frontend.translateText text "YulFragment" "N" with
-    | .error r => decide ((r.message.splitOn "nline assembly").length > 1)
-    | .ok _ => false)
+  match Certify.Frontend.translateText text "YulFragment" "N" with
+  | .error r => throwError "{r.toJson.compress}"
+  | .ok t => logInfo (← compare t)
 
 end Certify.Tests.Frontend.ReflectYul

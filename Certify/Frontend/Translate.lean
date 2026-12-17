@@ -1,5 +1,7 @@
 import Certify.Frontend.Guard
 import Certify.Frontend.Ast
+import Certify.Frontend.Bindings
+import Certify.Frontend.Yul
 import SolidCore.Solidity.Ast
 import Std.Data.HashMap
 
@@ -11,8 +13,8 @@ SolidCore's syntax of it (`SolidCore.Solidity.SourceUnit` and the contract decla
 or a `Refusal`. It is the port of solidity-lean's `scripts/solc_ast_to_lean_source.py`, function
 for function: the same supported nodes, the same mapping of each node to SolidCore syntax, the same
 checks in the same order and the same refusal messages, but for the inputs the reference reads
-wrongly, which it refuses (`README.md`): a builtin's name bound to a declaration of the source,
-and a malformed semantic field. It is a plain total function: no
+wrongly (`README.md`): it refuses a shadowed builtin or malformed semantic field, and
+retains the resolved identity of static internal overloads. It is a plain total function: no
 elaboration, no tactics, no text. The AST is decoded once into typed nodes (`Ast.lean`); the
 coverage guard (`Guard.lean`) classifies every field of the JSON before the translation reads
 those nodes, and a refusal of the decoding comes after the guard's. Each function is structurally
@@ -451,23 +453,11 @@ def overrideSpecifier (fuel : Nat) (node : Node) : M (Option OverrideSpecifier) 
     unless os.all (·.isObj) do fail "OverrideSpecifier.overrides entries must be nodes"
     return some { bases := ← os.mapM (pathFromNode fuel) }
 
-/-! ## The one inline assembly block the fragment covers
+/-! ## The create2 form of inline assembly
 
 `target := create2(value, add(code, 32), mload(code), salt)` with `target` an address local,
 `code` a `bytes memory` local, and `value`, `salt` each a Yul number literal or a `uint256`
 (`salt` also `bytes32`) local, every external reference one of those identifiers. -/
-
-/-- Python's `int(value, 0)` for a Yul number literal: decimal (no leading zeros) or `0x` hex. -/
-def pyIntBase0? (s : String) : Option Nat :=
-  if s.startsWith "0x" || s.startsWith "0X" then
-    let h := (s.drop 2).toString
-    if !h.isEmpty && h.all Char.isHexDigit then
-      some (h.foldl (fun n c => 16 * n + (if c.isDigit then c.toNat - '0'.toNat
-        else (c.toLower.toNat - 'a'.toNat + 10))) 0)
-    else none
-  else match digits? s with
-    | some n => if s.length > 1 && s.startsWith "0" && n != 0 then none else some n
-    | none => none
 
 /-- A Yul identifier's `src` (`null` for anything else). -/
 private def yulSrc : Node → Scalar
@@ -530,7 +520,7 @@ def yulCreate2 (ctx : Ctx) (node : Node) : Option (Expr × Expr × Expr × Expr)
   pure (.ident tgt, value, .ident code, salt)
 
 /-- The ids of the inline assembly blocks of the covered shape, in the lists that hold them: the
-guard leaves them to the translation and refuses every other block. -/
+guard classifies them separately from the general Yul fragment. -/
 def create2Blocks (ctx : Ctx) : Nat → Node → List Int
   | 0, _ => []
   | fuel + 1, n =>
@@ -621,7 +611,7 @@ def exprOf (ctx : Ctx) : Nat → Node → M Expr
       | .str "super" => return .ident "super"
       | .str n =>
         if isTypeExpressionNode node then return .typeName (.user (← pathFromSegments [n]))
-        return .ident n
+        return .ident (← Bindings.resolve ctx.staticOverloads node.referencedDeclaration n)
       | _ => fail "Identifier missing name"
     | some "Literal", .obj _ (.literal kind value hexValue subdenomination) =>
       match kind with
@@ -727,7 +717,8 @@ def exprOf (ctx : Ctx) : Nat → Node → M Expr
       match e, m with
       | .obj _ _, .str m =>
         if isTypeExpressionNode node then return .typeName (← typeFromExpressionNode fuel node)
-        return .member (← exprOf ctx fuel e) m
+        let name ← Bindings.resolve ctx.staticOverloads node.referencedDeclaration m
+        return .member (← exprOf ctx fuel e) name
       | _, _ => fail "MemberAccess missing expression or memberName"
     | some "IndexAccess", .obj _ (.indexAccess b i) =>
       if isTypeExpressionNode node then return .typeName (← typeFromExpressionNode fuel node)
@@ -933,7 +924,7 @@ def stmtOf (ctx : Ctx) : Nat → Node → M Stmt
     | some "InlineAssembly", _ =>
       match yulCreate2 ctx node with
       | some (t, v, c, s) => return .assemblyCreate2 t v c s
-      | none => fail "inline assembly other than one create2 assignment is out of scope"
+      | none => Inline.translate ctx fuel node
     | _, _ => fail s!"unsupported statement node {node.typeRepr}"
 
 def tryClauseBody (ctx : Ctx) : Nat → Node → M Stmt
@@ -985,7 +976,7 @@ def functionDecl (ctx : Ctx) (fuel : Nat) (node : Node) (forceVisibilityNone : B
   let (name, nameForErrors) ← if ["constructor", "receive", "fallback"].contains kindStr then
       pure (none, kindStr)
     else match h.name with
-      | .str n => pure (some n, n)
+      | .str n => pure (some (← Bindings.resolve ctx.staticOverloads h.id n), n)
       | _ => fail "FunctionDefinition missing name"
   unless params.isObj && returns.isObj do fail s!"function {nameForErrors} missing parameter lists"
   let mods ← listField mods s!"function {nameForErrors} modifiers must be a list"
@@ -1221,6 +1212,7 @@ def translate (fuel : Nat) (sourceName : String) (ast : Json) (contract ns : Str
     | .error _ => ({}, [])
   Guard.check fuel covered ast
   let nodes ← decoded
+  let ctx := { ctx with staticOverloads := ← Bindings.index fuel nodes }
   let contracts := (nodes.list?.getD []).filter (·.isNode "ContractDefinition")
   unless contracts.any (·.name == .str contract) do
     refuse "contract" s!"contract {J.pyReprStr contract} not found in solc AST"

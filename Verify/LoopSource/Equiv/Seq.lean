@@ -1,4 +1,4 @@
-import Verify.LoopSource.Equiv.Obl
+import Verify.LoopSource.Equiv.Results
 
 /-!
 # Loop obligations as sequents over words, closed in the kernel
@@ -38,7 +38,7 @@ both paths' facts, or a contradiction when the pair's ends are not comparable. -
 def endSeqs (S K : List F) (T' T : Tree) : List Seq :=
   (paths T').flatMap fun p' => (paths T).flatMap fun p =>
     let k := K ++ factsF p'.1 ++ factsF p.1
-    match haltGoals p'.2 p.2 with
+    match exitGoals p'.2 p.2 with
     | some gs => gs.map fun g => (hyp S k (some g), some g)
     | none => [(hyp S k none, none)]
 
@@ -94,10 +94,10 @@ theorem endSeqs_sound {S K : List F} {T' T : Tree} (h : ∀ s ∈ endSeqs S K T'
   have hv := fun s hs => h s (List.mem_flatMap.mpr ⟨p', hp', List.mem_flatMap.mpr ⟨p, hp, hs⟩⟩)
   simp only [] at hv
   rw [he', he]
-  cases hg : haltGoals p'.2 p.2 with
+  cases hg : exitGoals p'.2 p.2 with
   | none => exact (false_of_valid (hv _ (by rw [hg]; exact List.mem_singleton_self _)) hS hk).elim
   | some gs =>
-    exact halt_obs hρ hg fun g hgm =>
+    exact exitGoals_sound hρ hg fun g hgm =>
       goal_of_valid (hv _ (by rw [hg]; exact List.mem_map_of_mem hgm)) hS hk
 
 theorem seqs_mem {n : Nat} {cases : List Facts} {T : Tree} {le li : List (Facts × Out)} {I : List F}

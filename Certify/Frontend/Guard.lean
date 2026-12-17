@@ -7,11 +7,11 @@ import Std.Data.HashSet
 Before translating, the front end classifies every node type, every node-to-node field and every
 scalar field of the whole AST, and refuses any it has not classified, as the reference
 translator's `guard_no_unsupported_nodes` does: a node type outside the supported and metadata
-sets (an excluded one such as `ImportDirective` or Yul, or an unimplemented one), a child field or
+sets (an excluded one such as `ImportDirective` or a Yul function, or an unimplemented one), a child field or
 scalar field nobody classified, or a source scalar value outside its known domain. The tables are
 the reference translator's sets, verbatim, with two differences: a boolean domain takes only
-`true` and `false`, and the one inline assembly shape the translation covers is classified by its
-own tables (`Tables.create2`) rather than left out.
+`true` and `false`, and inline assembly is classified by its own tables
+(`Tables.create2` and `Tables.inlineYul`) rather than left out.
 
 A field is classified by its parent node type and its path through non-node objects
 (`typeDescriptions.typeString`); a list keeps its field's path.
@@ -521,6 +521,27 @@ def Tables.create2 : Tables :=
     containers := containersOf (create2ChildFields ++ create2ScalarFields),
     ownNodeTypes := setOf create2NodeTypes }
 
+/-- The rest of the typed Yul fragment. Keep the closed create2 vocabulary
+separate. A switch case value is either a literal node or the string "default".
+No Solidity metadata wildcard or general Solidity node is valid inside Yul. -/
+def Tables.inlineYul : Tables :=
+  let kinds := ["YulVariableDeclaration", "YulTypedName", "YulExpressionStatement",
+    "YulIf", "YulSwitch", "YulCase", "YulForLoop", "YulBreak", "YulContinue"]
+  let children := create2ChildFields ++ [
+    ("YulVariableDeclaration", "variables"), ("YulVariableDeclaration", "value"),
+    ("YulExpressionStatement", "expression"), ("YulIf", "condition"), ("YulIf", "body"),
+    ("YulSwitch", "expression"), ("YulSwitch", "cases"),
+    ("YulCase", "value"), ("YulCase", "body"),
+    ("YulForLoop", "pre"), ("YulForLoop", "condition"),
+    ("YulForLoop", "post"), ("YulForLoop", "body")]
+  let scalars := create2ScalarFields ++ [("YulTypedName", "name"), ("YulTypedName", "type"),
+    ("YulCase", "value")] ++ kinds.flatMap fun k => [(k, "src"), (k, "nativeSrc")]
+  { Tables.create2 with
+    sourceChild := pairSet children
+    sourceScalar := pairSet scalars
+    containers := containersOf (children ++ scalars)
+    ownNodeTypes := setOf (create2NodeTypes ++ kinds) }
+
 def scalarClassified (tb : Tables) (parent path : String) : Bool :=
   let key := parent ++ "." ++ path
   tb.sourceScalar.contains key || tb.analysisScalar.contains key || tb.metadataScalar.contains key ||
@@ -618,15 +639,16 @@ def isCovered (covered : List Int) (j : Json) : Bool :=
   J.nodeType? j == some "InlineAssembly" && (J.id? j).any covered.contains
 
 /-- Visit every node of `j`: record its type, its fields' presence, its child edges and its scalar
-fields. An inline
-assembly block `covered` names, and every node in it, is classified by `Tables.create2`, so any
-field or node solc's block of that shape does not have is refused before the translation reads it. -/
+fields. Within assembly use only the Yul tables, with the narrower vocabulary for each
+create2 block identified in `covered`. The decoder then checks the shape of each child. -/
 def visit (tb : Tables) (covered : List Int) : Nat → Coverage → Json → Coverage
   | 0, cov, _ => { cov with exhausted := true }
   | fuel + 1, cov, j =>
     match j with
     | .obj _ =>
-      let tb := if isCovered covered j then Tables.create2 else tb
+      let tb := if isCovered covered j then Tables.create2
+        else if J.nodeType? j == some "InlineAssembly" then Tables.inlineYul
+        else tb
       let fs := J.fields j
       let cov := match J.nodeType? j with
         | some t =>

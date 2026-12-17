@@ -76,9 +76,12 @@ def digest (s : String) : String := Certify.Sha256.hexDigest s.toUTF8
 
 /-- The statement digest of a statement constant: the digest of its value's canonical printing,
 or `none` when `stmt` is not a definition. -/
-def statementSha256? (env : Environment) (stmt : Name) : Option String :=
-  match env.find? stmt with
+def statementSha256With? (find : Name → Option ConstantInfo) (stmt : Name) : Option String :=
+  match find stmt with
   | some (.defnInfo d) => some (digest (canon false d.value))
   | _ => none
+
+def statementSha256? (env : Environment) (stmt : Name) : Option String :=
+  statementSha256With? (fun n => env.find? n) stmt
 
 end Certify.Audit

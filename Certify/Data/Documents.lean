@@ -67,6 +67,7 @@ structure Event where
 
 /-- An immutable of the `interface`. -/
 structure Immutable where
+  id : Nat
   name : String
   deriving FromJson, Inhabited, Repr
 

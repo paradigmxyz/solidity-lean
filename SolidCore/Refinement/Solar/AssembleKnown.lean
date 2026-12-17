@@ -163,7 +163,9 @@ def fallOkK (p : Program) (c : Cert) (mx : List Nat) (kn : List Known) (b h : Na
 
 /-- `blockStepL` with constants across blocks: SWAP and ADD keep what they know, a JUMPI that
 falls through keeps what it knows below its condition, and every jump checks its target's
-constants. -/
+constants. An effect consumes only its own operands. Keep the known suffix and give
+unpredictable results an unknown word, so e.g. a return length below KECCAK256 and
+SLOAD stays available for the final RETURN. -/
 def blockStepK (p : Program) (c : Cert) (mx : List Nat) (kn : List Known) (b : Nat)
     (ok : Nat → Known → List Ty → Nat → Bool) :
     Nat → Known → List Ty → Nat → Assemble.Instr → Bool
@@ -174,7 +176,7 @@ def blockStepK (p : Program) (c : Cert) (mx : List Nat) (kn : List Known) (b : N
       ok (h + 1) (kAt known i.val :: known) (tyAt ty i.val :: ty) (k - 1)
     | .swap i => decide (1 ≤ k) && decide (i.val < 16) && decide (i.val + 2 ≤ h) &&
       ok h (kSwap known i.val) (tySwap ty i.val) (k - 1)
-    | .pop => decide (1 ≤ k) && decide (1 ≤ h) && ok (h - 1) [] ty.tail (k - 1)
+    | .pop => decide (1 ≤ k) && decide (1 ≤ h) && ok (h - 1) known.tail ty.tail (k - 1)
     | op =>
       match stackNeed op with
       | some (need, d) => decide (1 ≤ k) && decide (need ≤ h) && isData ty need &&
@@ -190,43 +192,43 @@ def blockStepK (p : Program) (c : Cert) (mx : List Nat) (kn : List Known) (b : N
     | some o :: _ => decide (1 ≤ k) && decide (1 ≤ h) && decide (o.toNat + 32 ≤ c.top) && isData ty 1 &&
       ok h (none :: known.drop 1) (some false :: ty.drop 1) (k - 1)
     | _ => false
-  | h, _, ty, k, .effect .callvalue 0 => decide (1 ≤ k) && ok (h + 1) [] (some false :: ty) (k - 1)
-  | h, _, ty, k, .effect .calldatasize 0 => decide (1 ≤ k) && ok (h + 1) [] (some false :: ty) (k - 1)
+  | h, known, ty, k, .effect .callvalue 0 => decide (1 ≤ k) && ok (h + 1) (none :: known) (some false :: ty) (k - 1)
+  | h, known, ty, k, .effect .calldatasize 0 => decide (1 ≤ k) && ok (h + 1) (none :: known) (some false :: ty) (k - 1)
   | h, known, ty, k, .effect .caller 0 =>
     c.env && decide (1 ≤ k) && ok (h + 1) (none :: known) (some false :: ty) (k - 1)
-  | h, _, ty, k, .effect .address 0 => decide (1 ≤ k) && ok (h + 1) [] (some false :: ty) (k - 1)
-  | h, _, ty, k, .effect (.env name) 0 =>
-    c.reads && (envRead name).isSome && decide (1 ≤ k) && ok (h + 1) [] (some false :: ty) (k - 1)
+  | h, known, ty, k, .effect .address 0 => decide (1 ≤ k) && ok (h + 1) (none :: known) (some false :: ty) (k - 1)
+  | h, known, ty, k, .effect (.env name) 0 =>
+    c.reads && (envRead name).isSome && decide (1 ≤ k) && ok (h + 1) (none :: known) (some false :: ty) (k - 1)
   | h, known, ty, k, .effect .calldataload 1 => decide (1 ≤ k) && decide (1 ≤ h) && isData ty 1 &&
     ok h (none :: known.drop 1) (some false :: ty.drop 1) (k - 1)
-  | h, _, ty, k, .effect .sload 1 => decide (1 ≤ k) && decide (1 ≤ h) && isData ty 1 &&
-    ok h [] (some false :: ty.drop 1) (k - 1)
-  | h, _, ty, k, .effect .sstore 2 => decide (1 ≤ k) && decide (2 ≤ h) && isData ty 2 &&
-    ok (h - 2) [] (ty.drop 2) (k - 1)
+  | h, known, ty, k, .effect .sload 1 => decide (1 ≤ k) && decide (1 ≤ h) && isData ty 1 &&
+    ok h (none :: known.drop 1) (some false :: ty.drop 1) (k - 1)
+  | h, known, ty, k, .effect .sstore 2 => decide (1 ≤ k) && decide (2 ≤ h) && isData ty 2 &&
+    ok (h - 2) (known.drop 2) (ty.drop 2) (k - 1)
   | h, known, ty, k, .effect .keccak256 2 =>
     match known with
     | some o :: some s :: _ => c.env && decide (1 ≤ k) && decide (2 ≤ h) && isData ty 2 && rangeOk c o s &&
-      decide (keccak256Cost s ≤ 22100) && ok (h - 1) [] (some false :: ty.drop 2) (k - 1)
+      decide (keccak256Cost s ≤ 22100) && ok (h - 1) (none :: known.drop 2) (some false :: ty.drop 2) (k - 1)
     | _ => false
   | h, known, ty, k, .effect (.log n) a =>
     match known with
     | some o :: some s :: _ => decide (n ≤ 4) && decide (a = n + 2) && decide (1 ≤ k) && decide (n + 2 ≤ h) &&
       isData ty (n + 2) && rangeOk c o s && decide (logCost n s ≤ 22100) &&
-      ok (h - (n + 2)) [] (ty.drop (n + 2)) (k - 1)
+      ok (h - (n + 2)) (known.drop (n + 2)) (ty.drop (n + 2)) (k - 1)
     | _ => false
   | h, known, ty, k, .jump t => decide (2 ≤ k) && jumpOkK p c mx kn b t h ty known
   | h, known, ty, k, .jumpi t =>
     decide (2 ≤ k) && decide (1 ≤ h) && isData ty 1 && jumpOkK p c mx kn b t (h - 1) ty.tail (known.drop 1) &&
       ok (h - 1) (known.drop 1) ty.tail (k - 2)
-  | h, _, ty, k, .pushLabel t =>
-    decide (1 ≤ k) && c.rets.contains t && decide (t < 2 ^ 32) && ok (h + 1) [] (some true :: ty) (k - 1)
+  | h, known, ty, k, .pushLabel t =>
+    decide (1 ≤ k) && c.rets.contains t && decide (t < 2 ^ 32) && ok (h + 1) (none :: known) (some true :: ty) (k - 1)
   | h, known, ty, k, .jumpDyn =>
     decide (1 ≤ k) && decide (1 ≤ h) && tyAt ty 0 == some true &&
       c.rets.all fun t => jumpOkK p c mx kn b t (h - 1) ty.tail (known.drop 1)
   | h, known, ty, k, .jumpiDyn =>
     decide (1 ≤ k) && decide (2 ≤ h) && tyAt ty 0 == some true && isData ty.tail 1 &&
       (c.rets.all fun t => jumpOkK p c mx kn b t (h - 2) ty.tail.tail (known.drop 2)) &&
-      ok (h - 2) [] ty.tail.tail (k - 1)
+      ok (h - 2) (known.drop 2) ty.tail.tail (k - 1)
   | _, _, _, _, .stop => true
   | _, known, ty, _, .ret | _, known, ty, _, .revert =>
     match known with
@@ -422,7 +424,7 @@ theorem stack_simK {p : Program} {c : Cert} {mx : List Nat} {kn : List Known} {b
     rcases T with _ | ⟨b, T⟩
     · simp at hL
     refine ⟨hk1, _, rfl, h - 1, _, _, _, rfl, rfl, (SR.uncons.1 hR).2, by simp at hh; omega,
-      by simp only [List.length_cons]; omega, by simp at hh ⊢; omega, [], KR.nil _, hok⟩
+      by simp only [List.length_cons]; omega, by simp at hh ⊢; omega, known.tail, hk.tail', hok⟩
   have hd' : ∀ i, op ≠ .dup i := fun i e => hd ⟨i, e⟩
   have hs' : ∀ i, op ≠ .swap i := fun i e => hs ⟨i, e⟩
   rw [blockStepK_stack hne hd' hs' hp] at hok
@@ -720,7 +722,7 @@ theorem exec_simK {p : Assemble.Program} {c : Cert} {mx : List Nat} {kn : List K
           refine SimOutK.pre hrule ?_
           have hreads := fun k : Word => State.TransactionState.recordStorageRead_reads st
             msg.currentTarget msg.currentTarget (U256.toBeBytes x) (U256.toBeBytes k) default
-          refine IH h [] _ _ _ (k - 1) s (pc + 1) M _ _ _ hok (by simp; omega) (by hu_tac) (KR.nil _)
+          refine IH h _ _ _ _ (k - 1) s (pc + 1) M _ _ _ hok (by simp; omega) (by hu_tac) ((hk.drop 1).cons_none _)
             (SR.cons (τ := some false) rfl (by simpa using hR')) (I'.next hk1 hseg (by simp) (by split <;> omega))
             ⟨fun k => ?_, ?_, R.logs⟩
           · rw [(hreads k).2.1]
@@ -746,7 +748,7 @@ theorem exec_simK {p : Assemble.Program} {c : Cert} {mx : List Nat} {kn : List K
             (key := x) (new := v) (rest := T') (gas := g) (by decide) (by decide) hlt hcode hstatic
             rfl (by simp only [CALL_STIPEND]; omega) (by omega) R.account
           refine SimOutK.pre hrule ?_
-          refine IH (h - 2) [] _ S' T' (k - 1) _ (pc + 1) M _ _ _ hok (by omega) (by hu_tac) (KR.nil _)
+          refine IH (h - 2) _ _ S' T' (k - 1) _ (pc + 1) M _ _ _ hok (by omega) (by hu_tac) (hk.drop 2)
             hR' ?_ ⟨fun k => ?_, by rw [hacc]; exact R.account, R.logs⟩
           · exact ⟨hseg, by omega, by omega, I'.le_top, I'.mem⟩
           by_cases hk : k = x
@@ -774,12 +776,12 @@ theorem exec_simK {p : Assemble.Program} {c : Cert} {mx : List Nat} {kn : List K
         · -- CALLDATASIZE.
           rcases ar with _ | ar <;> try (simp [blockStepK] at hok'; done)
           simp only [blockStepK, Bool.and_eq_true, decide_eq_true_eq] at hok'
-          exact push2 (w := BitVec.ofNat 256 call.calldata.size) rfl (KR.nil _) I' hok'.1 hok'.2
+          exact push2 (w := BitVec.ofNat 256 call.calldata.size) rfl (hk.cons_none _) I' hok'.1 hok'.2
             fun hlt hcode hg hs => by rw [← hdata]; exact Logic.calldatasizeG hlt hcode hg hs
         · -- CALLVALUE.
           rcases ar with _ | ar <;> try (simp [blockStepK] at hok'; done)
           simp only [blockStepK, Bool.and_eq_true, decide_eq_true_eq] at hok'
-          exact push2 (w := BitVec.ofNat 256 call.callvalue) rfl (KR.nil _) I' hok'.1 hok'.2
+          exact push2 (w := BitVec.ofNat 256 call.callvalue) rfl (hk.cons_none _) I' hok'.1 hok'.2
             fun hlt hcode hg hs => by rw [← hvalue]; exact Logic.callvalueG hlt hcode hg hs
         · -- CALLER.
           rcases ar with _ | ar <;> try (simp [blockStepK] at hok'; done)
@@ -791,7 +793,7 @@ theorem exec_simK {p : Assemble.Program} {c : Cert} {mx : List Nat} {kn : List K
         · -- ADDRESS.
           rcases ar with _ | ar <;> try (simp [blockStepK] at hok'; done)
           simp only [blockStepK, Bool.and_eq_true, decide_eq_true_eq] at hok'
-          exact push2 (w := BitVec.ofNat 256 SolarTV.environment.callee) rfl (KR.nil _) I' hok'.1
+          exact push2 (w := BitVec.ofNat 256 SolarTV.environment.callee) rfl (hk.cons_none _) I' hok'.1
             hok'.2 fun hlt hcode hg hs => by
               rw [← address_word, ← hself]; exact Logic.addressG hlt hcode hg hs
         · -- LOGn.
@@ -836,8 +838,8 @@ theorem exec_simK {p : Assemble.Program} {c : Cert} {mx : List Nat} {kn : List K
           rw [exec_log (by omega)]
           have hM' := size_memoryExtend M (extendMemory M.size [(ow, sw)]).expandBy
           obtain ⟨L, hL1, hL2⟩ := R.logs
-          refine SimOutK.pre hrule (IH (h - (tops.length + 2)) [] _ S2 T2 (k - 1) _ (pc + 1) _ _ st _
-            hok (by omega) (by hu_tac) (KR.nil _) hR' ⟨hseg, by omega, ?_, by rw [hM']; omega,
+          refine SimOutK.pre hrule (IH (h - (tops.length + 2)) _ _ S2 T2 (k - 1) _ (pc + 1) _ _ st _
+            hok (by omega) (by hu_tac) (by simpa using hk.drop (tops.length + 2)) hR' ⟨hseg, by omega, ?_, by rw [hM']; omega,
             memRel_expand I'.mem hbound⟩ ⟨R.storage, R.account, ?_⟩)
           · rw [hM']; omega
           · refine ⟨L ++ [⟨msg.currentTarget, tops.map U256.toBeBytes,
@@ -870,8 +872,8 @@ theorem exec_simK {p : Assemble.Program} {c : Cert} {mx : List Nat} {kn : List K
           rw [byteArray_eq_of_map (read_eq I'.mem), ← hkec] at hrule
           rw [exec_keccak (by omega)]
           have hM' := size_memoryExtend M (extendMemory M.size [(ow, sw)]).expandBy
-          refine SimOutK.pre hrule (IH (h - 1) [] _ _ _ (k - 1) _ (pc + 1) _ _ st ss hok
-            (by simp; omega) (by hu_tac) (KR.nil _) (SR.cons (τ := some false) rfl hR') ⟨hseg, by simp; omega, ?_,
+          refine SimOutK.pre hrule (IH (h - 1) _ _ _ _ (k - 1) _ (pc + 1) _ _ st ss hok
+            (by simp; omega) (by hu_tac) ((hk.drop 2).cons_none _) (SR.cons (τ := some false) rfl hR') ⟨hseg, by simp; omega, ?_,
             by rw [hM']; omega, memRel_expand I'.mem hbound⟩ ⟨R.storage, R.account, R.logs⟩)
           rw [hM']; omega
         · -- An environment read of the block or the transaction.
@@ -882,7 +884,7 @@ theorem exec_simK {p : Assemble.Program} {c : Cert} {mx : List Nat} {kn : List K
           simp only [lowerInstr, hread, Option.map_some, Option.getD_some,
             List.singleton_append] at I'
           exact push2 (w := BitVec.ofNat 256 w)
-            (by simp [SolarTV.Machine.Effect.apply, he hreads name byte w hread]) (KR.nil _) I' hk1 hok
+            (by simp [SolarTV.Machine.Effect.apply, he hreads name byte w hread]) (hk.cons_none _) I' hk1 hok
             fun hlt hcode hg hs => env_readG hread hlt hcode hbenv (htx hreads) hg hs
       · -- JUMP.
         simp only [blockStepK, jumpOkK, jumpOkL, Bool.and_eq_true, decide_eq_true_eq] at hok'
@@ -949,8 +951,8 @@ theorem exec_simK {p : Assemble.Program} {c : Cert} {mx : List Nat} {kn : List K
         have htn : (BitVec.ofNat 256 t).toNat = t := by
           rw [BitVec.toNat_ofNat]; exact Nat.mod_eq_of_lt (by omega)
         simp only [exec, show ¬ S.length + 1 > 1024 by omega, ite_false]
-        exact SimOutK.pre hpush (IH (h + 1) [] _ _ _ (k - 1) s next M g1 st ss hok (by simp; omega) (by hu_tac)
-          (KR.nil _) (SR.cons ⟨by rw [htn]; exact hmem', by rw [htn]⟩ hR)
+        exact SimOutK.pre hpush (IH (h + 1) _ _ _ _ (k - 1) s next M g1 st ss hok (by simp; omega) (by hu_tac)
+          (hk.cons_none _) (SR.cons ⟨by rw [htn]; exact hmem', by rw [htn]⟩ hR)
           (I'.next hk1 hseg (by simp) (by omega)) R)
       · -- A dynamic jump to a return label: a JUMP to the label's offset.
         simp only [blockStepK, Bool.and_eq_true, decide_eq_true_eq, beq_iff_eq,
@@ -1003,8 +1005,8 @@ theorem exec_simK {p : Assemble.Program} {c : Cert} {mx : List Nat} {kn : List K
             (destination := BitVec.ofNat 256 (c.offset x.toNat)) (rest := T') hlt hcode
             (show 10 ≤ g by omega) rfl
           simp only [exec, ↓reduceIte]
-          exact SimOutK.pre hj (IH (h - 2) [] _ S' T' (k - 1) s (pc + 1) M (g - 10) st ss hok
-            (by omega) (by hu_tac) (KR.nil _) hR' (I'.next hk1 hseg (by simp; omega) (by omega)) R)
+          exact SimOutK.pre hj (IH (h - 2) _ _ S' T' (k - 1) s (pc + 1) M (g - 10) st ss hok
+            (by omega) (by hu_tac) (hk.drop 2) hR' (I'.next hk1 hseg (by simp; omega) (by omega)) R)
         · have hj' := hall _ hmem
           simp only [jumpOkK, jumpOkL, Bool.and_eq_true, decide_eq_true_eq] at hj'
           obtain ⟨⟨⟨⟨⟨htn, htgt⟩, hneed⟩, hty⟩, hcost⟩, hkj⟩ := hj'
@@ -1053,13 +1055,13 @@ open SolarTV.EVM.Program in
 /-- EthLib runs the code from a block's offset as SolarTV runs the program from that block, over
 steps monotone in gas, with gas for `fuel` blocks of the run: to SolarTV's result when it ends within
 them, and with the measure lowered by `fuel` when it does not. -/
-theorem run_simK {p : Assemble.Program} {c : Cert} {mx : List Nat} {kn : List Known} {code : ByteArray}
+theorem run_simKAt {p : Assemble.Program} {c : Cert} {mx : List Nat} {kn : List Known} {code : ByteArray}
     (G : GlobK p c mx kn code)
     {o : SolarTV.Machine.Oracle} {call : SolarTV.Call} {msg : Message .fusaka} {ss0 : Substate}
     (hdata : msg.data = call.calldata) (hvalue : msg.value = BitVec.ofNat 256 call.callvalue)
     (hstatic : msg.isStatic = false) (hself : msg.currentTarget = Target.address selfAddress)
-    (hcaller : msg.caller = Target.address callerAddress) (ho : c.env = true → OracleOk o)
-    (hbenv : msg.blockEnv = Target.blockEnv) (htx : msg.txEnv = Target.txEnv)
+    {a : Nat} (hcaller : msg.caller = Target.address a) (ho : c.env = true → OracleOkAt a o)
+    (hbenv : msg.blockEnv = Target.blockEnv) (htx : c.reads = true → msg.txEnv = Target.txEnv)
     (he : c.reads = true → EnvOk o) :
     ∀ (fuel b : Nat) (S T : List Word) (s : SolarTV.Machine.State) (pc : Nat) (M : ByteArray)
       (g : Nat) (st : State.TransactionState) (ss : Substate),
@@ -1108,7 +1110,7 @@ theorem run_simK {p : Assemble.Program} {c : Cert} {mx : List Nat} {kn : List Kn
           simp only [ht, Bool.false_eq_true, ite_false, List.nil_append] at E'
           exact ⟨pc, g, Triple.of_imp fun _ h => h, by simp only [ht, Bool.false_eq_true, ite_false]; omega,
             ⟨E'.seg, by omega, by omega, E'.le_top, E'.mem⟩⟩
-      have hsim := exec_simK (o := o) (kn := kn) G.toT hdata hvalue hstatic hself hcaller ho hbenv (fun _ => htx) he b hb (fuel * bmax c)
+      have hsim := exec_simK (o := o) (kn := kn) G.toT hdata hvalue hstatic hself hcaller ho hbenv htx he b hb (fuel * bmax c)
         p.blocks[b] (c.need b) (entryK kn b) (c.entry b) S T _ s pc1 M g1 st ss hblock hn (by omega)
         hkr hR I1 R
       simp only [SolarTV.Machine.iterate, block, hblk]
@@ -1119,7 +1121,7 @@ theorem run_simK {p : Assemble.Program} {c : Cert} {mx : List Nat} {kn : List Kn
         subst hr
         exact SpecG.seq hlabel hsim
       · obtain ⟨⟨htle, hneedt, hj⟩, pc', T', M', g', st', ss', hh, hR', hkr', E', R'⟩ := hsim
-        have IH := run_simK G hdata hvalue hstatic hself hcaller ho hbenv htx he fuel t S' T' s' pc' M' g' st' ss'
+        have IH := run_simKAt G hdata hvalue hstatic hself hcaller ho hbenv htx he fuel t S' T' s' pc' M' g' st' ss'
           htle hneedt hR' hkr' E' R'
         refine ⟨fun r hr => SpecG.seq (Triple.seq hlabel hh) (IH.1 r hr), fun hr evm hp => ?_⟩
         obtain ⟨e1, r1, he1⟩ := hlabel evm hp
@@ -1142,6 +1144,29 @@ theorem run_simK {p : Assemble.Program} {c : Cert} {mx : List Nat} {kn : List Kn
       exact SpecG.consequence (stop_of_size_leG (by omega))
         (fun _ h => h) fun evm h => postL_stop R hself evm h
 
+
+open SolarTV.EVM.Program in
+/-- Specialization to the default caller and transaction. -/
+theorem run_simK {p : Assemble.Program} {c : Cert} {mx : List Nat} {kn : List Known} {code : ByteArray}
+    (G : GlobK p c mx kn code)
+    {o : SolarTV.Machine.Oracle} {call : SolarTV.Call} {msg : Message .fusaka} {ss0 : Substate}
+    (hdata : msg.data = call.calldata) (hvalue : msg.value = BitVec.ofNat 256 call.callvalue)
+    (hstatic : msg.isStatic = false) (hself : msg.currentTarget = Target.address selfAddress)
+    (hcaller : msg.caller = Target.address callerAddress) (ho : c.env = true → OracleOk o)
+    (hbenv : msg.blockEnv = Target.blockEnv) (htx : msg.txEnv = Target.txEnv)
+    (he : c.reads = true → EnvOk o) :
+    ∀ (fuel b : Nat) (S T : List Word) (s : SolarTV.Machine.State) (pc : Nat) (M : ByteArray)
+      (g : Nat) (st : State.TransactionState) (ss : Substate),
+      b ≤ p.blocks.length → (b < p.blocks.length → c.need b ≤ S.length ∧ S.length ≤ maxH mx b) →
+      SR c (c.entry b) S T → KR (entryK kn b) S →
+      EntryL c code call (lowerFrom p c b (p.blocks.drop b)) (fuel * bmax c) pc s M g →
+      Rel msg ss0 st ss s →
+      (∀ r, SolarTV.Machine.iterate (block o call p) fuel (b, S, s) = some r →
+        SpecG .fusaka (At code msg pc T M g st ss .empty) (PostL call msg.currentTarget ss0 r.2 r.1)) ∧
+      (SolarTV.Machine.iterate (block o call p) fuel (b, S, s) = none →
+        Triple (StepG .fusaka) (At code msg pc T M g st ss .empty)
+          (fun z => 2 * ((p.blocks.length + 2) * z.gas) + fuel ≤ meas p c g b)) :=
+  run_simKAt G hdata hvalue hstatic hself hcaller ho hbenv (fun _ => htx) he
 
 /-- **The forward assembly theorem for code with loops and constants known across blocks.** -/
 theorem forward_of_checkK {p : Assemble.Program} {code : ByteArray} {c : Cert} {mx : List Nat} {kn : List Known}

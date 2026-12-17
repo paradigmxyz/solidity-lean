@@ -4911,6 +4911,12 @@ def TypeContext.resolveLibraryFunctionChecked (types : TypeContext)
         (ContractDecl.directFunctionSigsQualifiedLocalTypes libraryDecl)))
     member args
 
+/-- A qualified base call is internal dispatch. Neither a private
+declaration nor an external-only entry is an available target. -/
+def ContractDecl.explicitBaseFunctions (decl : Solidity.ContractDecl) : List FunctionSig :=
+  (ContractDecl.directFunctionSigsQualifiedLocalTypes decl).filter
+    (fun sig => sig.nonPrivate && sig.internallyCallable)
+
 def CheckEnv.resolveExplicitBaseMemberFunctionChecked
     (env : CheckEnv) (baseName member : Name)
     (args : List CheckedArgInfo) : Except TypeError FunctionSig := do
@@ -4923,8 +4929,7 @@ def CheckEnv.resolveExplicitBaseMemberFunctionChecked
     | some decl => Except.ok decl
     | none => Except.error (TypeError.unknownType path)
   FunctionSigs.resolveChecked env.types
-    (FunctionSigs.nonPrivate
-      (ContractDecl.directFunctionSigsQualifiedLocalTypes baseDecl))
+    (ContractDecl.explicitBaseFunctions baseDecl)
     member args
 
 def literalTy? : Solidity.Literal -> Option Ty
@@ -9406,8 +9411,7 @@ def checkExplicitBaseMemberCallArgsContextual
     | none => Except.error (TypeError.unknownType path)
   let sig ←
     FunctionSigs.resolveContextual env
-      (FunctionSigs.nonPrivate
-        (ContractDecl.directFunctionSigsQualifiedLocalTypes baseDecl))
+      (ContractDecl.explicitBaseFunctions baseDecl)
       member args
   let checkedArgs ←
     if Args.anyNamed args then
@@ -15403,8 +15407,18 @@ def ContractDecl.check (sourceFunctions : List FunctionSig)
       currentContract := some currentPath
       returnTys := []
       returnNames := [] }
+  -- Base arguments are checked before any inherited members are
+  -- introduced unqualified. They may still use an explicitly named
+  -- ancestor, as in D is B(B.value()). Compute the very same C3 order
+  -- used for the body. Preserve the header diagnostics on invalid orders.
+  let allContracts := sourceTypes.contractDecls.map Prod.snd
+  let order? :=
+    Solidity.Executable.ContractDecl.dispatchOrder? allContracts contract
+  let ancestorPaths := ((order?.getD []).drop 1).map
+    (fun base => TypeContext.pathOfName base.name)
   let baseSpecifierEnv :=
     { baseEnv with
+      ancestorPaths := ancestorPaths
       vars := sourceConstantVars
       stateNames := []
       constantBindings := sourceConstantBindings
@@ -15414,18 +15428,13 @@ def ContractDecl.check (sourceFunctions : List FunctionSig)
   ContractDecl.checkKindShape baseSpecifierEnv sourceTypes contract stateVars
     functions modifiers usingDecls
   ContractDecl.checkStorageLayoutBase baseEnv contract
-  let allContracts := sourceTypes.contractDecls.map Prod.snd
   let dispatchOrder ←
-    match Solidity.Executable.ContractDecl.dispatchOrder?
-        allContracts contract with
+    match order? with
     | some order => Except.ok order
     | none =>
         Except.error
           (TypeError.invalidContractHeader
             "inconsistent inheritance linearization")
-  let ancestorPaths :=
-    (List.drop 1 dispatchOrder).map
-      (fun base => TypeContext.pathOfName base.name)
   let inheritedContracts := List.drop 1 dispatchOrder
   let contractTypes :=
     ContractDecls.addNestedTypesToContext contractTypes inheritedContracts

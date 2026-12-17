@@ -327,6 +327,8 @@ inductive W where
   | storage (c : Nat)
   /-- The memory word at a constant offset (`s.memory.load c`). -/
   | mload (c : Nat)
+  /-- A word reloaded by the schedule from calldata at a fixed offset. -/
+  | calldata (c : Nat)
   deriving BEq, Inhabited, Repr
 
 /-- The type of a relation's variable. -/
@@ -950,6 +952,20 @@ def callRecord (pass : String) (names : Nat → String) (sched : Evm) (fmap : Na
   unless sched.ids.contains r do unsupported none_
   return (sched.ids.idxOf r, c.below)
 
+/-- A live MIR value can be missing from the stack because the schedule
+recomputes it from immutable calldata. Propose its defining equation only
+when it is not already represented in the layout. Every entry and back
+edge must prove the equation; no dominance or SSA fact is trusted. -/
+def rematerialized (fn : Fn) (header : Nat) (layout : List Slot) : List (W × W) :=
+  let live := (liveness fn)[header]?.getD []
+  fn.blocks.flatMap fun block => block.insts.filterMap fun ins =>
+    match ins with
+    | .effect (some d) .calldataload [.const offset] =>
+      if live.contains d && !layout.contains (.v d) then
+        some (.env "env" d, .calldata offset.toNat)
+      else none
+    | _ => none
+
 /-- Relations between the last MIR module and the scheduled EVM IR at its loop headers
 (cutpoints.py's `mir_evm_rels`). -/
 def mirEvmRels (pass : String) (names : Nat → String) (m : Mir) (sched : Evm) (schedule : Schedule)
@@ -970,6 +986,7 @@ def mirEvmRels (pass : String) (names : Nat → String) (m : Mir) (sched : Evm) 
     if startAt != 0 || !sched.ids.contains startBlock then unsupported notStart
     let e := sched.ids.idxOf startBlock
     let layout := bm.layout
+    let conds := rematerialized m.functions[f]! h layout
     let fctx := ctxs.getD f [[]]
     let plain := fctx == [[]]
     let height : Option Nat := if plain then heights[e]? else some layout.length
@@ -1047,7 +1064,7 @@ def mirEvmRels (pass : String) (names : Nat → String) (m : Mir) (sched : Evm) 
             srcVars := [("env", .env)] ++ fvars ++ [("s", .state)]
             tgtVars := junk.toList.map (·, Ty.word)
             src := .mir frames f pa h "env"
-            tgt := .evm e words.toList }
+            tgt := .evm e words.toList, conds }
   -- Every scheduled loop passes a header's block.
   let testsB := tB.toList.map (·.2)
   if !testsB.isEmpty then

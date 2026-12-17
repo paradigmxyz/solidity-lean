@@ -204,6 +204,13 @@ inductive Fields where
   /-- An entry of an inline assembly block's `externalReferences` (an object of no node type). -/
   | externalReference (declaration isOffset isSlot src valueSize suffix : Scalar)
   | yulBlock (statements : Node)
+  | yulLet (variables init : Node)
+  | yulTypedName (ty : Scalar)
+  | yulExpr (expression : Node)
+  | yulIf (condition body : Node)
+  | yulSwitch (expression cases : Node)
+  | yulCase (value body : Node)
+  | yulFor (pre condition post body : Node)
   | yulAssignment (variableNames value : Node)
   | yulFunctionCall (functionName arguments : Node)
   | yulIdentifier (src : Scalar)
@@ -330,6 +337,13 @@ def Fields.children : Fields → List Node
   | .inlineAssembly _ a r => [a, r]
   | .externalReference .. => []
   | .yulBlock s => [s]
+  | .yulLet v i => [v, i]
+  | .yulTypedName .. => []
+  | .yulExpr e => [e]
+  | .yulIf c b => [c, b]
+  | .yulSwitch e cs => [e, cs]
+  | .yulCase v b => [v, b]
+  | .yulFor p c s b => [p, c, s, b]
   | .yulAssignment v x => [v, x]
   | .yulFunctionCall f a => [f, a]
   | .yulIdentifier _ => []
@@ -627,6 +641,30 @@ structure ExternalReferenceJ extends HeadJ where
   suffix : Option String
   deriving FromJson
 
+structure YulVariableDeclarationJ extends HeadJ where
+  variables : Json
+  value : Option Json
+  deriving FromJson
+
+structure YulTypedNameJ extends HeadJ where
+  type : String
+  deriving FromJson
+
+structure YulSwitchJ extends HeadJ where
+  expression : Json
+  cases : Json
+  deriving FromJson
+
+structure YulCaseJ extends HeadJ where
+  value : Json
+  body : Json
+  deriving FromJson
+
+structure YulForLoopJ extends LoopJ where
+  pre : Json
+  post : Json
+  deriving FromJson
+
 structure YulAssignmentJ extends HeadJ where
   variableNames : Json
   value : Json
@@ -862,6 +900,27 @@ def decode : Nat → Json → M Node
         | some "YulBlock" => do
           let r ← record StatementsJ t j
           pure (r.toHeadJ, .yulBlock (← sub r.statements))
+        | some "YulVariableDeclaration" => do
+          let r ← record YulVariableDeclarationJ t j
+          pure (r.toHeadJ, .yulLet (← sub r.variables) (← sub (r.value.getD .null)))
+        | some "YulTypedName" => do
+          let r ← record YulTypedNameJ t j
+          pure (r.toHeadJ, .yulTypedName (.str r.type))
+        | some "YulExpressionStatement" => do
+          let r ← record ExpressionJ t j
+          pure (r.toHeadJ, .yulExpr (← sub r.expression))
+        | some "YulIf" => do
+          let r ← record LoopJ t j
+          pure (r.toHeadJ, .yulIf (← sub r.condition) (← sub r.body))
+        | some "YulSwitch" => do
+          let r ← record YulSwitchJ t j
+          pure (r.toHeadJ, .yulSwitch (← sub r.expression) (← sub r.cases))
+        | some "YulCase" => do
+          let r ← record YulCaseJ t j
+          pure (r.toHeadJ, .yulCase (← sub r.value) (← sub r.body))
+        | some "YulForLoop" => do
+          let r ← record YulForLoopJ t j
+          pure (r.toHeadJ, .yulFor (← sub r.pre) (← sub r.condition) (← sub r.post) (← sub r.body))
         | some "YulAssignment" => do
           let r ← record YulAssignmentJ t j
           pure (r.toHeadJ, .yulAssignment (← sub r.variableNames) (← sub r.value))
@@ -908,6 +967,9 @@ structure Ctx where
   paramCount : Std.HashMap Int Nat := {}
   fnName : Std.HashMap Int String := {}
   decls : Std.HashMap Int VarRef := {}
+  /-- Static internal overloads that receive distinct keys before erasure.
+  Indexed independently of the public ABI and of the compiler under test. -/
+  staticOverloads : Std.HashMap Int String := {}
 
 /-- Index every function and variable declaration of the AST (at any depth) by its id. -/
 def collect : Nat → Ctx → Node → Ctx

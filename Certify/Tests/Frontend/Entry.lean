@@ -2,8 +2,8 @@ import Certify.Frontend
 
 /-! Tests of the source front end: `certify_source` over solc's AST of the Entry
 contract and `#certify source` over a request naming the same AST as a digest-checked
-`solc_ast` document give the same source unit, which SolidCore's type checker accepts; a source
-with inline assembly is refused with the reference translator's message; the part's report
+`solc_ast` document give the same source unit, which SolidCore's type checker accepts; a full-word
+assembly assignment also reaches the type checker; the part's report
 records the translation. -/
 
 certify_source Certify.Tests.Frontend.Direct from "fixtures/entry.ast.json" contract "Entry"
@@ -19,9 +19,9 @@ example : Certified.entry_f4f02513.Src.importedSourceName =
 -- The type checker accepts it (evaluated; its well-founded recursion does not reduce in the kernel).
 #guard Certify.Tests.Frontend.Direct.importedContractAccepted
 
-/-- error: {"class":"excluded-node","message":"excluded Solidity AST nodes present: InlineAssembly (inline assembly/Yul is intentionally out of scope); YulAssignment (Yul AST nodes are intentionally out of scope); YulBlock (Yul AST nodes are intentionally out of scope); YulIdentifier (Yul AST nodes are intentionally out of scope); YulLiteral (Yul AST nodes are intentionally out of scope)","stage":"frontend"} -/
-#guard_msgs in
 certify_source Certify.Tests.Frontend.Asm from "fixtures/asm.ast.json" contract "A"
+
+#guard Certify.Tests.Frontend.Asm.importedContractAccepted
 
 namespace Certify.Tests.Frontend.EntryPart
 

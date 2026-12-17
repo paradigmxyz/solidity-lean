@@ -551,7 +551,7 @@ theorem exec_simM {D : List Nat} {p : Assemble.Program} {c : Cert} {mx : List Na
           refine SimOutM.pre hrule ?_
           have hreads := fun k : Word => State.TransactionState.recordStorageRead_reads st
             msg.currentTarget msg.currentTarget (U256.toBeBytes x) (U256.toBeBytes k) default
-          refine IH h [] _ _ _ (k - 1) s (pc + 1) M _ _ _ hok (by simp; omega) (by hu_tac) (KR.nil _)
+          refine IH h _ _ _ _ (k - 1) s (pc + 1) M _ _ _ hok (by simp; omega) (by hu_tac) ((hk.drop 1).cons_none _)
             (SR.cons (τ := some false) rfl (by simpa using hR')) (le_of_max_le_right hre)
             (I'.next hk1 hseg (by simp) (by split <;> omega))
             ⟨fun k => ?_, ?_, R.logs⟩
@@ -580,7 +580,7 @@ theorem exec_simM {D : List Nat} {p : Assemble.Program} {c : Cert} {mx : List Na
             (key := x) (new := v) (rest := T') (gas := g) (by decide) (by decide) hlt hcode hstatic
             rfl (by simp only [CALL_STIPEND]; omega) (by omega) R.account
           refine SimOutM.pre hrule ?_
-          refine IH (h - 2) [] _ S' T' (k - 1) _ (pc + 1) M _ _ _ hok (by omega) (by hu_tac) (KR.nil _)
+          refine IH (h - 2) _ _ S' T' (k - 1) _ (pc + 1) M _ _ _ hok (by omega) (by hu_tac) (hk.drop 2)
             hR' (le_of_max_le_right hre) ?_ ⟨fun k => ?_, by rw [hacc]; exact R.account, R.logs⟩
           · exact ⟨hseg, by omega, by omega, I'.le_top, I'.mem⟩
           by_cases hk : k = x
@@ -610,12 +610,12 @@ theorem exec_simM {D : List Nat} {p : Assemble.Program} {c : Cert} {mx : List Na
         · -- CALLDATASIZE.
           rcases ar with _ | ar <;> try (simp [blockStepK] at hok'; done)
           simp only [blockStepK, Bool.and_eq_true, decide_eq_true_eq] at hok'
-          exact push2 (w := BitVec.ofNat 256 call.calldata.size) hre rfl (KR.nil _) I' hok'.1 hok'.2
+          exact push2 (w := BitVec.ofNat 256 call.calldata.size) hre rfl (hk.cons_none _) I' hok'.1 hok'.2
             fun hlt hcode hg hs => by rw [← hdata]; exact Logic.calldatasizeG hlt hcode hg hs
         · -- CALLVALUE.
           rcases ar with _ | ar <;> try (simp [blockStepK] at hok'; done)
           simp only [blockStepK, Bool.and_eq_true, decide_eq_true_eq] at hok'
-          exact push2 (w := BitVec.ofNat 256 call.callvalue) hre rfl (KR.nil _) I' hok'.1 hok'.2
+          exact push2 (w := BitVec.ofNat 256 call.callvalue) hre rfl (hk.cons_none _) I' hok'.1 hok'.2
             fun hlt hcode hg hs => by rw [← hvalue]; exact Logic.callvalueG hlt hcode hg hs
         · -- CALLER.
           rcases ar with _ | ar <;> try (simp [blockStepK] at hok'; done)
@@ -627,7 +627,7 @@ theorem exec_simM {D : List Nat} {p : Assemble.Program} {c : Cert} {mx : List Na
         · -- ADDRESS.
           rcases ar with _ | ar <;> try (simp [blockStepK] at hok'; done)
           simp only [blockStepK, Bool.and_eq_true, decide_eq_true_eq] at hok'
-          exact push2 (w := BitVec.ofNat 256 SolarTV.environment.callee) hre rfl (KR.nil _) I' hok'.1
+          exact push2 (w := BitVec.ofNat 256 SolarTV.environment.callee) hre rfl (hk.cons_none _) I' hok'.1
             hok'.2 fun hlt hcode hg hs => by
               rw [← address_word, ← hself]; exact Logic.addressG hlt hcode hg hs
         · -- LOGn.
@@ -672,8 +672,8 @@ theorem exec_simM {D : List Nat} {p : Assemble.Program} {c : Cert} {mx : List Na
           rw [exec_log (by omega)]
           have hM' := size_memoryExtend M (extendMemory M.size [(ow, sw)]).expandBy
           obtain ⟨L, hL1, hL2⟩ := R.logs
-          refine SimOutM.pre hrule (IH (h - (tops.length + 2)) [] _ S2 T2 (k - 1) _ (pc + 1) _ _ st _
-            hok (by omega) (by hu_tac) (KR.nil _) hR' (le_of_max_le_right hre) ⟨hseg, by omega, ?_,
+          refine SimOutM.pre hrule (IH (h - (tops.length + 2)) _ _ S2 T2 (k - 1) _ (pc + 1) _ _ st _
+            hok (by omega) (by hu_tac) (by simpa using hk.drop (tops.length + 2)) hR' (le_of_max_le_right hre) ⟨hseg, by omega, ?_,
             by rw [hM']; omega, memRel_expand I'.mem hbound⟩ ⟨R.storage, R.account, ?_⟩)
           · rw [hM']; omega
           · refine ⟨L ++ [⟨msg.currentTarget, tops.map U256.toBeBytes,
@@ -706,8 +706,8 @@ theorem exec_simM {D : List Nat} {p : Assemble.Program} {c : Cert} {mx : List Na
           rw [byteArray_eq_of_map (read_eq I'.mem), ← hkec] at hrule
           rw [exec_keccak (by omega)]
           have hM' := size_memoryExtend M (extendMemory M.size [(ow, sw)]).expandBy
-          refine SimOutM.pre hrule (IH (h - 1) [] _ _ _ (k - 1) _ (pc + 1) _ _ st ss hok
-            (by simp; omega) (by hu_tac) (KR.nil _) (SR.cons (τ := some false) rfl hR') (le_of_max_le_right hre)
+          refine SimOutM.pre hrule (IH (h - 1) _ _ _ _ (k - 1) _ (pc + 1) _ _ st ss hok
+            (by simp; omega) (by hu_tac) ((hk.drop 2).cons_none _) (SR.cons (τ := some false) rfl hR') (le_of_max_le_right hre)
             ⟨hseg, by simp; omega, ?_,
             by rw [hM']; omega, memRel_expand I'.mem hbound⟩ ⟨R.storage, R.account, R.logs⟩)
           rw [hM']; omega
@@ -719,7 +719,7 @@ theorem exec_simM {D : List Nat} {p : Assemble.Program} {c : Cert} {mx : List Na
           simp only [lowerInstr, hread, Option.map_some, Option.getD_some,
             List.singleton_append] at I'
           exact push2 (w := BitVec.ofNat 256 w) hre
-            (by simp [SolarTV.Machine.Effect.apply, he hreads name byte w hread]) (KR.nil _) I' hk1 hok
+            (by simp [SolarTV.Machine.Effect.apply, he hreads name byte w hread]) (hk.cons_none _) I' hk1 hok
             fun hlt hcode hg hs => env_readG hread hlt hcode hbenv (htx hreads) hg hs
       · -- JUMP.
         simp only [blockStepK, jumpOkK, jumpOkL, Bool.and_eq_true, decide_eq_true_eq] at hok'
@@ -788,8 +788,8 @@ theorem exec_simM {D : List Nat} {p : Assemble.Program} {c : Cert} {mx : List Na
           rw [BitVec.toNat_ofNat]; exact Nat.mod_eq_of_lt (by omega)
         simp only [exec, show ¬ S.length + 1 > 1024 by omega, ite_false]
         rw [reach_pushLabel (by omega)] at hre
-        exact SimOutM.pre hpush (IH (h + 1) [] _ _ _ (k - 1) s next M g1 st ss hok (by simp; omega) (by hu_tac)
-          (KR.nil _) (SR.cons ⟨by rw [htn]; exact hmem', by rw [htn]⟩ hR) hre
+        exact SimOutM.pre hpush (IH (h + 1) _ _ _ _ (k - 1) s next M g1 st ss hok (by simp; omega) (by hu_tac)
+          (hk.cons_none _) (SR.cons ⟨by rw [htn]; exact hmem', by rw [htn]⟩ hR) hre
           (I'.next hk1 hseg (by simp) (by omega)) R)
       · -- A dynamic jump to a return label: a JUMP to the label's offset.
         simp only [blockStepK, Bool.and_eq_true, decide_eq_true_eq, beq_iff_eq,
@@ -843,8 +843,8 @@ theorem exec_simM {D : List Nat} {p : Assemble.Program} {c : Cert} {mx : List Na
             (show 10 ≤ g by omega) rfl
           simp only [exec, ↓reduceIte]
           rw [reach_jumpiDyn0] at hre
-          exact SimOutM.pre hj (IH (h - 2) [] _ S' T' (k - 1) s (pc + 1) M (g - 10) st ss hok
-            (by omega) (by hu_tac) (KR.nil _) hR' hre (I'.next hk1 hseg (by simp; omega) (by omega)) R)
+          exact SimOutM.pre hj (IH (h - 2) _ _ S' T' (k - 1) s (pc + 1) M (g - 10) st ss hok
+            (by omega) (by hu_tac) (hk.drop 2) hR' hre (I'.next hk1 hseg (by simp; omega) (by omega)) R)
         · have hj' := hall _ hmem
           simp only [jumpOkK, jumpOkL, Bool.and_eq_true, decide_eq_true_eq] at hj'
           obtain ⟨⟨⟨⟨⟨htn, htgt⟩, hneed⟩, hty⟩, hcost⟩, hkj⟩ := hj'

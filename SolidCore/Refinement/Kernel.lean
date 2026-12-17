@@ -241,7 +241,7 @@ partial def cloneInst (x : Expr) : CloneM (Option Expr) := do
           as := as.push t
           bs := bs.push b
     unless uses.isEmpty do casts := casts.push y
-  build x name type value target as bs casts
+  build x name type value target as bs casts #[]
   modify fun s => { s with done := s.done.insert name (some name), added := s.added + 1 }
   return some (mkConst name)
 
@@ -250,15 +250,19 @@ partial def cloneInst (x : Expr) : CloneM (Option Expr) := do
 (`eᵢ : aᵢ = zᵢ`) is the value (for a fixpoint, its unfolding) with each affected
 constant `aᵢ` replaced by `zᵢ`, and each constant of `casts` cast along the `eᵢ` its
 type mentions; `hᵢ : aᵢ = bᵢ` is the equation of `aᵢ`'s copy `bᵢ`. The large value is
-copied once, and the equation follows by `Eq.rec` on each `hᵢ`. -/
+copied once, and the equation follows by `Eq.rec` on each `hᵢ`.
+
+When a copy depends on a table of checked replacements, `params` binds
+that table in both declarations. The large generic body is unchanged.
+An applied copy `bᵢ p` has the corresponding equation `bᵢ.eq p`. -/
 partial def build (x : Expr) (name : Name) (type value : Expr) (target : Bool)
-    (as bs casts : Array Expr) : CloneM Unit := do
+    (as bs casts params : Array Expr) : CloneM Unit := do
   if debugClone then
     let st ← IO.FS.readFile "/proc/self/status"
     let rss := (st.splitOn "
 ").filter (·.startsWith "VmRSS") |>.headD ""
     IO.eprintln s!"build {name} ({as.size} copies used, {casts.size} casts) {rss}"
-  let hs := bs.map fun b => mkConst (eqName b.constName!)
+  let hs := bs.map fun b => mkAppN (mkConst (eqName b.getAppFn.constName!)) b.getAppArgs
   let types ← as.mapM fun a => (inferType a : MetaM Expr)
   let lvls ← types.mapM fun t => (getLevel t : MetaM Level)
   let zs ← as.mapM fun _ => do return mkFVar (← mkFreshFVarId)
@@ -310,9 +314,11 @@ partial def build (x : Expr) (name : Name) (type value : Expr) (target : Bool)
         hints := .regular (getMaxHeight env gen + 1), safety := .safe }
     addDecl (.defnDecl genDefn)
     let cloneArgs := (bs.zip hs).foldl (init := #[]) fun acc (b, h) => acc.push b |>.push h
+    let cloneType ← mkForallFVars params type
+    let cloneValue ← mkLambdaFVars params (genApp cloneArgs)
     let cloneDefn : DefinitionVal :=
-      { name := name, levelParams := [], type := type, value := genApp cloneArgs,
-        hints := .regular (getMaxHeight env gen + 2), safety := .safe }
+      { name, levelParams := [], type := cloneType, value := cloneValue,
+        hints := .regular (getMaxHeight (← getEnv) cloneValue + 1), safety := .safe }
     addDecl (.defnDecl cloneDefn)
     -- `x = gen a₁ rfl … aₙ rfl`, by unfolding (and, for a fixpoint, `fix_eq_unroll`).
     let w ← getLevel type
@@ -327,8 +333,10 @@ partial def build (x : Expr) (name : Name) (type value : Expr) (target : Bool)
       let motive := Expr.lam `y types[j]! (.lam `h (eqT j (.bvar 0))
         (mkApp3 (mkConst ``Eq [w]) type x (genApp (pre ++ #[.bvar 1, .bvar 0] ++ post))) .default) .default
       pf := mkAppN (mkConst ``Eq.rec [Level.zero, lvls[j]!]) #[types[j]!, as[j]!, motive, pf, bs[j]!, hs[j]!]
-    let eqType := mkApp3 (mkConst ``Eq [w]) type x (mkConst name)
-    let thm : TheoremVal := { name := eqName name, levelParams := [], type := eqType, value := pf }
+    let eqType := mkApp3 (mkConst ``Eq [w]) type x (mkAppN (mkConst name) params)
+    let thm : TheoremVal :=
+      { name := eqName name, levelParams := [],
+        type := ← mkForallFVars params eqType, value := ← mkLambdaFVars params pf }
     addDecl (.thmDecl thm)
   catch e =>
     throwError "kernel_clone: copying {x} failed: {e.toMessageData}"

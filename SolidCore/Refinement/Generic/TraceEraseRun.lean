@@ -231,7 +231,7 @@ theorem LeafOK.of_not_normal {Q : Val → Runtime → SymState → Prop} {ρ : V
   cases l with
   | normal S => exact absurd rfl (h S)
   | returned _ _ _ => cases res <;> trivial
-  | reverted _ => cases res <;> trivial
+  | reverted _ | raised _ => cases res <;> trivial
 
 theorem LeafOK.of_all {Q : Val → Runtime → SymState → Prop} (hQ : ∀ ρ rt S, Q ρ rt S) {ρ : Val}
     {res : Result} {l : Leaf} : LeafOK Q ρ res l := by
@@ -276,7 +276,7 @@ theorem brBindT_spec {E : EraseEnv} {ctx : Context} {Q : Val → Runtime → Sym
     simp only [brBindT, Option.some.injEq] at h
     subst h
     exact ⟨_, fun S hS => by simp [Br.eval] at hS, fun _ => rfl, fun _ => Iff.rfl⟩
-  | .leaf (.reverted fl), T', h => by
+  | .leaf (.reverted _), T', h | .leaf (.raised _), T', h => by
     simp only [brBindT, Option.some.injEq] at h
     subst h
     exact ⟨_, fun S hS => by simp [Br.eval] at hS, fun _ => rfl, fun _ => Iff.rfl⟩
@@ -862,25 +862,42 @@ theorem tw_eval_assignStorage_state {ρ : Val} {E : EraseEnv} {ctx : Context} {n
     {rt : Runtime} (hrel : StmtRel ρ E ctx rt S) {rt' : Runtime}
     (hev : Stmt.eval (n + 1) E.tbl ctx rt (.assign (.storage x) e) = .done (.ok (.normal rt'))) :
     ∃ k w, rt'.state = rt.state.storeSlot k w := by
-  simp only [eraseStmt, Option.bind_eq_bind, Option.bind_eq_some_iff, Option.some.injEq] at h
-  obtain ⟨⟨k, off, bytes⟩, hk, ⟨gs, v⟩, he, rfl⟩ := h
-  obtain ⟨f, hfx, rfl, rfl, rfl⟩ := fieldOf?_spec hrel.fields hk
-  have heval := eval_eq ρ E.fields ctx rt S hrel.expr he
   have hres : LValue.resolveWithRuntime (.storage x) ctx rt =
       .done (.ok (.storageField x, rt)) := by
     simp [LValue.resolveWithRuntime, Expr.resolveLValue, LValue.toExpr, Expr.orderFuel,
       Expr.resolveLValueFuel]
     rfl
-  rw [Stmt.eval] at hev
-  simp only [LValue.wantsMemoryRefRhs, Bool.false_eq_true, ↓reduceIte, heval, caught_exprResult] at hev
-  by_cases hg : gs.any (fun g => g.eval ρ != 0) = true
-  · simp only [hg, ↓reduceIte, bind_done_ok] at hev
-    cases hev
-  · simp only [hg, Bool.false_eq_true, ↓reduceIte, bind_done_ok, hres, caught_done_ok,
-      ResolvedLValue.write, (hrel.field_rw hfx).2 v, ite_self] at hev
-    simp only [pure, EvmCompiler.Simulation.Interaction.pure, EvmCompiler.Simulation.Interaction.done.injEq,
-      Except.ok.injEq, Result.normal.injEq] at hev
-    exact ⟨_, _, by rw [← hev]⟩
+  have byWrite : ∀ {gs v}, eraseExpr E.fields S e = some (gs, v) →
+      ∀ {k w}, (∀ sx, rt.storeStorageFieldWithDeepClear ctx x (.word (v.eval ρ)) sx =
+        .ok { rt with state := rt.state.storeSlot k w }) →
+      ∃ k w, rt'.state = rt.state.storeSlot k w := by
+    intro gs v he k w write
+    have heval := eval_eq ρ E.fields ctx rt S hrel.expr he
+    rw [Stmt.eval] at hev
+    simp only [LValue.wantsMemoryRefRhs, Bool.false_eq_true, ↓reduceIte, heval, caught_exprResult] at hev
+    by_cases hg : gs.any (fun g => g.eval ρ != 0) = true
+    · simp only [hg, ↓reduceIte, bind_done_ok] at hev
+      cases hev
+    · simp only [hg, Bool.false_eq_true, ↓reduceIte, bind_done_ok, hres, caught_done_ok,
+        ResolvedLValue.write, write, ite_self] at hev
+      simp only [pure, EvmCompiler.Simulation.Interaction.pure, EvmCompiler.Simulation.Interaction.done.injEq,
+        Except.ok.injEq, Result.normal.injEq] at hev
+      exact ⟨_, _, by rw [← hev]⟩
+  cases hk : storeFieldOf? E.fields x with
+  | some p =>
+    obtain ⟨k, off, bytes⟩ := p
+    simp only [eraseStmt, hk, Option.bind_eq_bind, Option.bind_eq_some_iff] at h
+    obtain ⟨⟨gs, v⟩, he, _⟩ := h
+    obtain ⟨f, hfx, rfl, rfl, rfl⟩ := storeFieldOf?_spec hrel.fields hk
+    exact byWrite he (hrel.storeField_w hfx v)
+  | none =>
+    simp only [eraseStmt, hk, Option.bind_eq_bind, Option.bind_eq_some_iff] at h
+    obtain ⟨⟨k, off⟩, hkb, ⟨gs, v⟩, he, h⟩ := h
+    split at h
+    case isFalse => simp at h
+    rename_i hb
+    obtain ⟨f, hfx, rfl, rfl⟩ := boolFieldOf?_spec hrel.fields hkb
+    exact byWrite he (hrel.bool_w hfx v (Nat.le_trans (bound_sound hrel.facts v) hb))
 
 /-- A word local declared with an initializer changes no state. -/
 theorem tw_eval_varDecl_state {ρ : Val} {E : EraseEnv} {ctx : Context} {n : Nat} {ty : Ty} {x : String}
@@ -989,7 +1006,7 @@ theorem eval_stmtT {E : EraseEnv} {ctx : Context} (hctxs : ctx.self = selfAddres
             simp only [frNode, hl, Bool.true_or, ↓reduceIte] at hf
             exact fresh_local hrel hleaf hst (hsent hf)
           | returned _ _ _ => trivial
-          | reverted _ => trivial
+          | reverted _ | raised _ => trivial
         · by_cases hk : keepStmt s = true
           · have hfp : frNode (frAfter f) p s = p := by simp [frNode, hk]
             obtain ⟨res, hres, hleaf⟩ := eval_stmt ρ E ctx (f + 1) s S b hb2 rt hrel
@@ -1005,7 +1022,7 @@ theorem eval_stmtT {E : EraseEnv} {ctx : Context} (hctxs : ctx.self = selfAddres
                 exact fresh_keep hk hb2 hrel hleaf hres (hsent hf) hctxs
               | _ => simp only [LeafRel] at hleaf
             | returned _ _ _ => exact LeafOK.of_not_normal (fun _ h => by cases h)
-            | reverted _ => exact LeafOK.of_not_normal (fun _ h => by cases h)
+            | reverted _ | raised _ => exact LeafOK.of_not_normal (fun _ h => by cases h)
           · have hfa : (frNode (frAfter f) p s).fr = false := by simp [frNode, hl, hk, hc]
             exact tcallRun_plain hb2 hrel (fun _ _ _ hf => by rw [hfa] at hf; cases hf)
 
@@ -1089,6 +1106,7 @@ theorem finish_leafT {c : SolidCore.Solidity.TypeCheck.CheckedContract} {fn : Fu
         hst'.logs, Option.some.injEq, Observable.mk.injEq, true_and]
       funext slot
       exact loadSlot_eq _ S.writes ρ hρok hst'.store slot
+  | raised _ => simp [leafTree] at hT'
   | reverted p =>
     cases r <;> simp only [LeafRel] at hleaf
     subst hleaf
@@ -1252,13 +1270,22 @@ theorem paramGuardsT_eval (ρ : Val) (A : TCallee) (th : List (CReqV × TAns)) (
             fun h' => h ((eval_sextGuard ρ hb _).mp h')
           simp [h, h0, Tree.eval]
       · rename_i hb
-        have hok : argOk w ((WExpr.arg i).eval ρ) = true := by
-          have := WExpr.eval_lt ρ (.arg i)
-          rw [argOk_eq]
-          split
-          · simp; omega
-          · simp [hb]
-        simp [ih, hok]
+        split
+        · rename_i hn
+          simp only [TTree.eval, ih, argOk_eq, show ¬ w < wordSize by omega, ↓reduceIte, hb, hn, and_self]
+          by_cases h : (WExpr.arg i).eval ρ % 2 ^ (8 * (32 - (w - 2 * wordSize))) = 0
+          · simp [h, (eval_bnGuard ρ hn (.arg i)).mpr h]
+          · have h0 : ¬ (bnGuard (w - 2 * wordSize) (.arg i)).eval ρ = 0 :=
+              fun h' => h ((eval_bnGuard ρ hn _).mp h')
+            simp [h, h0, Tree.eval]
+        · rename_i hn
+          have hok : argOk w ((WExpr.arg i).eval ρ) = true := by
+            have := WExpr.eval_lt ρ (.arg i)
+            rw [argOk_eq]
+            split
+            · simp; omega
+            · simp [hb, hn]
+          simp [ih, hok]
 
 /-! ## Step 4e: the source side of a call -/
 

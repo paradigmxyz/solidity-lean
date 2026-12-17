@@ -91,16 +91,9 @@ theorem runtime_run_cleanA {c : TypeCheck.CheckedContract} {σ : List (Nat × Na
     revert hbe hl
     cases hb0 : bpre.eval ρ with
     | normal S => exact absurd hb0 (hne S)
-    | returned S vs ts =>
-      intro hl hbe
-
-      rw [hbe]
-      exact hl
-    | reverted p =>
-      intro hl hbe
-
-      rw [hbe]
-      exact hl
+    | returned _ _ _ => intro hl hbe; rw [hbe]; exact hl
+    | reverted _ => intro hl hbe; rw [hbe]; exact hl
+    | raised _ => intro hl hbe; rw [hbe]; exact hl
   · refine ⟨wd.at_ E ρ g, rfl, (hold_extV ρ (wd.base E) wd.len g hKb).mpr hK0,
       Or.inr ⟨⟨S, hS⟩, g, hg, rfl, hI, hc⟩, r, hr, ?_⟩
     have hpreτ : bpre.eval (wd.at_ E ρ g) = .normal S := by

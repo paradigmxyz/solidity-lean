@@ -53,33 +53,53 @@ def cfgOf (stage0 : SolarTV.MIR.Lowered.Module) (cut : Cut) (c? : GenObl.Checked
   { stage0, stage0Name := "", cut, cutName := "", contract? := c?, contractName := "", sel, nargs,
     imports := [], pre := "", ns := "", root := "", files := 1, fuel }
 
-/-- **The plan**: `GenObl.run`'s checks and inference on the erasure route. -/
-def plan (stage0 : SolarTV.MIR.Lowered.Module) (cut : Cut) (c? : GenObl.Checked) (sel nargs fuel : Nat) :
-    Except String Plan := do
-  let cfg := cfgOf stage0 cut c? sel nargs fuel
-  let some (le, li) := cut.check .off stage0 sel nargs
-    | throw "cut.check is none: the certificate does not match the MIR"
-  let src ← srcOfErasure cfg
-  let some (_, b, Te) := erasedOf c? sel fuel
-    | throw "erasedOf disagrees with the erasure computed here"
-  let T := src.T
-  let vals := traceVals nargs le li (callsOf nargs slots) 20
-  let I := inferT nargs cut.nhw le li vals
-  let ms := measures nargs li
+/-- Infer MIR obligations for a source tree computed by any of the erasures.
+New candidates can change search but not the sequents the kernel checks.
+The calls are only a filter for proposals, never the domain of the proof. -/
+def planFor (nargs : Nat) (cut : Cut) (le li : List (Facts × Out)) (b : Br) (Te T : Tree)
+    (calls : List Val) (extras : List F := []) (ranks : List WExpr := []) : Except String Plan := do
+  let vals := traceVals nargs le li calls 20
+  let I := (inferT nargs cut.nhw le li vals ++ extras.filter fun f => vals.all (holdsB · f)).eraseDups
+  let ms := measures nargs li ++ ranks
   let accepted? := ms.findSome? fun μ =>
-    if (measureT nargs li vals).isSome && vals.all (fun σ => match leafAt σ li with
+    if vals.all (fun σ => match leafAt σ li with
         | some (.back hs) => decide ((Inv.sub nargs hs μ).eval σ < μ.eval σ)
         | _ => true) then
       (allSeqs nargs cut.cases T le li I μ).map (μ, ·)
     else none
   let some (μ, ss) := accepted?
     | throw s!"no accepted measure among {ms.length} candidates"
-  let probe := callsOf nargs slots ++ vals
+  let probe := calls ++ vals
   if let some (_, i) := (ss.zipIdx.filter fun (q, _) => probe.any fun σ =>
       q.1.all (holdsB σ) && match q.2 with | some goal => !holdsB σ goal | none => true).head? then
     throw s!"the source tree disagrees with the MIR: sequent {i} has a counterexample"
   let uniq := ss.eraseDups
   return { le, li, T, I, μ, uniq, idx := ss.map uniq.idxOf, nargs, b, Te }
+
+/-- One measured loop before choosing an invariant. In particular no
+candidate can set the target of the comparison or choose the leaves. -/
+structure Goal where
+  le : List (Facts × Out)
+  li : List (Facts × Out)
+  b : Br
+  Te : Tree
+  T : Tree
+
+def erasedGoal (stage0 : SolarTV.MIR.Lowered.Module) (cut : Cut) (c? : GenObl.Checked)
+    (sel nargs fuel : Nat) : Except String Goal := do
+  let cfg := cfgOf stage0 cut c? sel nargs fuel
+  let some (le, li) := cut.check .off stage0 sel nargs
+    | throw "cut.check is none: the certificate does not match the MIR"
+  let src ← srcOfErasure cfg
+  let some (_, b, Te) := erasedOf c? sel fuel
+    | throw "erasedOf disagrees with the erasure computed here"
+  return ⟨le, li, b, Te, src.T⟩
+
+/-- **The plan**: `GenObl.run`'s checks and inference on the erasure route. -/
+def plan (stage0 : SolarTV.MIR.Lowered.Module) (cut : Cut) (c? : GenObl.Checked) (sel nargs fuel : Nat) :
+    Except String Plan := do
+  let g ← erasedGoal stage0 cut c? sel nargs fuel
+  planFor nargs cut g.le g.li g.b g.Te g.T (callsOf nargs slots)
 
 @[implemented_by Certify.Loop.evalUnsafe]
 opaque evalPlan' (α : Type) [Inhabited α] (ty e : Expr) : MetaM α
@@ -167,6 +187,15 @@ def runPlan (inp : Inputs) (step : String) : CommandElabM Plan := do
 def qName (i : Nat) : Ident := mkIdent (Name.mkSimple s!"q{i}")
 def vName (i : Nat) : Ident := mkIdent (Name.mkSimple s!"v{i}")
 
+/-- Deduplicated sequents and the ordered list the kernel must rederive. -/
+def seqTerms (uniq : List Seq) (idx : List Nat) : TermElabM (Array (TSyntax `command)) := do
+  let mut cs : Array (TSyntax `command) := #[]
+  for (s, i) in uniq.zipIdx do
+    cs := cs.push (← `(command| def $(qName i) : Verify.LoopSource.Equiv.Inv.Seq := $(← valTerm s)))
+  let refs : Array Term := (idx.map fun i => (qName i : Term)).toArray
+  cs := cs.push (← `(command| def $(mkIdent `ss) : List Verify.LoopSource.Equiv.Inv.Seq := [$refs,*]))
+  return cs
+
 /-- The data module's declarations. -/
 def dataCmds (p : Plan) : CommandElabM (Array (TSyntax `command)) := liftTermElabM do
   let mut cs : Array (TSyntax `command) := #[]
@@ -175,11 +204,7 @@ def dataCmds (p : Plan) : CommandElabM (Array (TSyntax `command)) := liftTermEla
   cs := cs.push (← `(command| def $(mkIdent `T) : SolidCore.Refinement.Generic.Tree := $(← valTerm p.T)))
   cs := cs.push (← `(command| def $(mkIdent `I) : List Verify.LoopSource.Equiv.Inv.F := $(← valTerm p.I)))
   cs := cs.push (← `(command| def $(mkIdent `μ) : SolidCore.Refinement.Generic.WExpr := $(← valTerm p.μ)))
-  for (s, i) in p.uniq.zipIdx do
-    cs := cs.push (← `(command| def $(qName i) : Verify.LoopSource.Equiv.Inv.Seq := $(← valTerm s)))
-  let refs : Array Term := (p.idx.map fun i => (qName i : Term)).toArray
-  cs := cs.push (← `(command| def $(mkIdent `ss) : List Verify.LoopSource.Equiv.Inv.Seq := [$refs,*]))
-  return cs
+  return cs ++ (← seqTerms p.uniq p.idx)
 
 /-- The proof of a unique sequent: `certify_vc`, whose sequent generator (`Certify/Rules/Seq.lean`)
 unfolds the sequent and runs the word normalizer (the cascade `first | wordnormW | wordnorm | simp
@@ -214,15 +239,28 @@ def leavesCmd (inp : Inputs) : CommandElabM (TSyntax `command) := do
   `(command| theorem $(mkIdent `leaves) : $chk .off $(inp.stage0) $(numTerm inp.sel) $(numTerm inp.nargs) = some ($(mkIdent `le), $(mkIdent `li)) :=
       Verify.LoopSource.Equiv.Inv.resBeq_eq (by decide +kernel))
 
+/-- Close the loop invariant from the checked sequents. The translation
+checker shares this step, but connects the tree to its own all-caller erasure. -/
+def invariantCmds (ns cut : Name) (arity : Nat) : CommandElabM (Array (TSyntax `command)) := do
+  let n := numTerm arity
+  let cases := mkIdent (cut ++ `cases)
+  let (T, le, li, I, μ, ss) := (mkIdent `T, mkIdent `le, mkIdent `li, mkIdent `I, mkIdent `μ, mkIdent `ss)
+  let mut cs : Array (TSyntax `command) := #[]
+  cs := cs.push (← `(command| theorem $(mkIdent `seqs) : Verify.LoopSource.Equiv.Inv.allSeqs $n $cases $T $le $li $I $μ = some $ss := by decide +kernel))
+  cs := cs.push (← validOf ns "v")
+  cs := cs.push (← `(command|
+    /-- **The loop's obligations hold.** -/
+    theorem $(mkIdent `obl) : Verify.LoopSource.Equiv.Obl (fun _ => Verify.LoopSource.Equiv.Inv.recOf $I $μ) id (fun _ => True) (fun _ => True) $n $cases $T $le $li :=
+      Verify.LoopSource.Equiv.Inv.obl_of_seqs $(mkIdent `seqs) $(mkIdent `valid)))
+  return cs
+
 /-- The obligation module's declarations. -/
 def oblCmds (inp : Inputs) (p : Plan) (ns : Name) : CommandElabM (Array (TSyntax `command)) := do
   let c := inp.contract
   let sel := numTerm inp.sel
   let fuel := numTerm inp.fuel
   let n := numTerm p.nargs
-  let cases := mkIdent (inp.cut.getId ++ `cases)
-  let (br, Te, T, le, li, I, μ, ss) := (mkIdent `br, mkIdent `Te, mkIdent `T, mkIdent `le, mkIdent `li,
-    mkIdent `I, mkIdent `μ, mkIdent `ss)
+  let (br, Te, T) := (mkIdent `br, mkIdent `Te, mkIdent `T)
   let ρ := mkIdent `ρ
   let brT ← liftTermElabM <| valTerm p.b
   let TeT ← liftTermElabM <| valTerm p.Te
@@ -256,13 +294,7 @@ def oblCmds (inp : Inputs) (p : Plan) (ns : Name) : CommandElabM (Array (TSyntax
     theorem $(mkIdent `tree) : (Verify.LoopSource.Equiv.GenObl.treeOf ($c) $sel $br).map Verify.LoopSource.Equiv.GenObl.loopTree = some $T := by
       rw [Verify.LoopSource.Equiv.GenObl.treeOf_of_erasedOf $(mkIdent `erasedOf_eq)]
       exact congrArg some $(mkIdent `loop_tree)))
-  cs := cs.push (← `(command| theorem $(mkIdent `seqs) : Verify.LoopSource.Equiv.Inv.allSeqs $n $cases $T $le $li $I $μ = some $ss := by decide +kernel))
-  cs := cs.push (← validOf ns "v")
-  cs := cs.push (← `(command|
-    /-- **The loop's obligations hold.** -/
-    theorem $(mkIdent `obl) : Verify.LoopSource.Equiv.Obl (fun _ => Verify.LoopSource.Equiv.Inv.recOf $I $μ) id (fun _ => True) (fun _ => True) $n $cases $T $le $li :=
-      Verify.LoopSource.Equiv.Inv.obl_of_seqs $(mkIdent `seqs) $(mkIdent `valid)))
-  return cs
+  return cs ++ (← invariantCmds ns inp.cut.getId p.nargs)
 
 @[command_elab loopObl]
 def elabLoopObl : CommandElab := fun stx => do

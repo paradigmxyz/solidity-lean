@@ -1531,7 +1531,7 @@ theorem eraseFn_widths {E : EraseEnv} {fuel : Nat} {fn : FunctionDef} {T : Tree}
 `st0` whose slots hold `slotValue σ` and which has no logs, a function of the fragment starts its
 body from a runtime related to its first symbolic state with the caller `cw`, the sender's word,
 and the call is the body's run turned into the call's result. -/
-theorem call_entry {c : TypeCheck.CheckedContract} {fn : FunctionDef} {ws : List Nat}
+theorem call_entry_immutables {c : TypeCheck.CheckedContract} {fn : FunctionDef} {ws : List Nat}
     (hw : widthsOfT fn.params fn.paramAbiCleanups = some ws)
     (hret : fn.returns.all retBinding = true) (htags : tagsOk fn = true) (fuel : Nat)
     (base : Source.Context) (a : Nat)
@@ -1542,7 +1542,8 @@ theorem call_entry {c : TypeCheck.CheckedContract} {fn : FunctionDef} {ws : List
     (hclean : argsClean ws args = true)
     (hK : K.Hold ⟨args, slotValue σ, solHash, rc⟩)
     (hcw : SolidCore.Solidity.Shared.norm a = cw.eval ⟨args, slotValue σ, solHash, rc⟩) :
-    ∃ rt, StmtRel ⟨args, slotValue σ, solHash, rc⟩ { envOf c.core with facts := K }
+    ∃ rt : Runtime, rt.state.immutables = st0.immutables ∧
+      StmtRel ⟨args, slotValue σ, solHash, rc⟩ { envOf c.core with facts := K }
         (ABI.Contract.callContextAtWithBase c.core base selfAddress a 0 bytes) rt
         { initState fn with caller := cw } ∧
       fn.call fuel c.core.table (ABI.Contract.callContextAtWithBase c.core base selfAddress a 0 bytes)
@@ -1576,6 +1577,7 @@ theorem call_entry {c : TypeCheck.CheckedContract} {fn : FunctionDef} {ws : List
               worldMutatedSinceAdoption := true }
             locals := [frameOfT ρ (fnTags fn)
               (paramLocals fn.params 0 ++ fn.returns.map fun r => (r.name, .lit 0))] },
+    rfl,
     { fields := rfl, events := rfl, checked := rfl, sender := hcw, hash := rfl,
       ok := slotValue_store σ, frames := rfl, facts := hK
       store := fun k _ => by
@@ -1589,6 +1591,29 @@ theorem call_entry {c : TypeCheck.CheckedContract} {fn : FunctionDef} {ws : List
         subst hk
         rfl }, ?_⟩
   simp only [FunctionDef.call, FunctionDef.evalBodyEntry, hacc, hframe, if_true, Option.map_some]
+
+/-- A runtime erasure that does not inspect immutable bindings needs only the entry relation. -/
+theorem call_entry {c : TypeCheck.CheckedContract} {fn : FunctionDef} {ws : List Nat}
+    (hw : widthsOfT fn.params fn.paramAbiCleanups = some ws)
+    (hret : fn.returns.all retBinding = true) (htags : tagsOk fn = true) (fuel : Nat)
+    (base : Source.Context) (a : Nat)
+    (bytes : List Nat) {st0 : Source.State} {σ : List (Nat × Nat)}
+    (hstore : ∀ k, (st0.storage[k % 2 ^ 256]?).getD 0 = slotValue σ k) (hev : st0.events = [])
+    {K : Facts} {args : List Nat} {rc : Nat} (cw : WExpr)
+    (hlen : args.length = fn.params.length) (hargs : ∀ a ∈ args, a < 2 ^ 256)
+    (hclean : argsClean ws args = true)
+    (hK : K.Hold ⟨args, slotValue σ, solHash, rc⟩)
+    (hcw : SolidCore.Solidity.Shared.norm a = cw.eval ⟨args, slotValue σ, solHash, rc⟩) :
+    ∃ rt, StmtRel ⟨args, slotValue σ, solHash, rc⟩ { envOf c.core with facts := K }
+        (ABI.Contract.callContextAtWithBase c.core base selfAddress a 0 bytes) rt
+        { initState fn with caller := cw } ∧
+      fn.call fuel c.core.table (ABI.Contract.callContextAtWithBase c.core base selfAddress a 0 bytes)
+        st0 (argVals (fn.params.map BindingDecl.ty) args) =
+        some (fn.callBodyResult st0 <$> Stmt.eval fuel c.core.table
+          (ABI.Contract.callContextAtWithBase c.core base selfAddress a 0 bytes) rt fn.body) := by
+  obtain ⟨rt, _, rel, ran⟩ := call_entry_immutables (c := c) hw hret htags fuel base a
+    bytes hstore hev cw hlen hargs hclean hK hcw
+  exact ⟨rt, rel, ran⟩
 
 /-- **A call on clean argument words shows its body's tree**: from any base context, sender and
 state as in `call_entry`, a body that runs from every related runtime to the leaf of `b` the
@@ -1754,9 +1779,11 @@ theorem brTreeR_eval (fn : FunctionDef) (K : Facts) (ρ : Val) :
     · exact brTreeR_eval fn K ρ e e' he
     · exact brTreeR_eval fn K ρ t t' ht
 
-/-- `abi_clean` for `brTreeR`'s tree, whose raised reverts need the context's custom errors to be
-the contract's. -/
-theorem abi_cleanR {c : TypeCheck.CheckedContract} {sel : Nat} (hsel : sel < 2 ^ 32)
+/-- The body may finish with fresh symbolic words, for instance the
+values carried by a loop. They need not be functions of the arguments
+expressible in the word language. The call context, storage, hash and
+caller are unchanged, and the return tree's facts must hold at the exit. -/
+theorem abi_cleanR_exit_immutables {c : TypeCheck.CheckedContract} {sel : Nat} (hsel : sel < 2 ^ 32)
     {fn : FunctionDef} (hfind : c.core.findFunctionBySelector? sel = some fn) {ws : List Nat}
     (hw : widthsOfT fn.params fn.paramAbiCleanups = some ws)
     (hret : fn.returns.all retBinding = true) (fuel : Nat) (base : Source.Context)
@@ -1765,31 +1792,33 @@ theorem abi_cleanR {c : TypeCheck.CheckedContract} {sel : Nat} (hsel : sel < 2 ^
     (hstore : ∀ k, (st0.storage[k % 2 ^ 256]?).getD 0 = slotValue σ k) (hev : st0.events = [])
     {K : Facts} {args : List Nat} {rc : Nat} (cw : WExpr)
     (hlen : args.length = fn.params.length) (hargs : ∀ a ∈ args, a < 2 ^ 256)
-    (hK : K.Hold ⟨args, slotValue σ, solHash, rc⟩)
+    (hK₀ : K.Hold ⟨args, slotValue σ, solHash, rc⟩)
+    (after : List Nat) (hK : K.Hold ⟨after, slotValue σ, solHash, rc⟩)
     (hcw : SolidCore.Solidity.Shared.norm a = cw.eval ⟨args, slotValue σ, solHash, rc⟩)
     (htags : tagsOk fn = true)
     (hdec : ABI.decodeFunctionArgs? fn (Dirty.argBytes args) =
       .ok (tyVals (fn.params.map BindingDecl.ty) args))
     {b : Br} {T : Tree} (hT : brTreeR fn K b = some T)
-    (hb : ∀ rt, StmtRel ⟨args, slotValue σ, solHash, rc⟩ { envOf c.core with facts := K }
+    (hb : ∀ rt : Runtime, rt.state.immutables = st0.immutables →
+      StmtRel ⟨args, slotValue σ, solHash, rc⟩ { envOf c.core with facts := K }
         (ABI.Contract.callContextAtWithBase c.core base selfAddress a 0
           ((EthLib.Base.natToBytes 4 sel).map (·.toNat) ++ Dirty.argBytes args)) rt
         { initState fn with caller := cw } →
       ∃ r, Stmt.eval fuel c.core.table (ABI.Contract.callContextAtWithBase c.core base selfAddress a 0
           ((EthLib.Base.natToBytes 4 sel).map (·.toNat) ++ Dirty.argBytes args)) rt fn.body =
           .done (.ok r) ∧
-        LeafRel ⟨args, slotValue σ, solHash, rc⟩ { envOf c.core with facts := K }
+        LeafRel ⟨after, slotValue σ, solHash, rc⟩ { envOf c.core with facts := K }
           (ABI.Contract.callContextAtWithBase c.core base selfAddress a 0
             ((EthLib.Base.natToBytes 4 sel).map (·.toNat) ++ Dirty.argBytes args)) r
-          (b.eval ⟨args, slotValue σ, solHash, rc⟩))
+          (b.eval ⟨after, slotValue σ, solHash, rc⟩))
     (call : Call) (hcs : call.storage = σ) :
     (∃ R, fn.call fuel c.core.table (ABI.Contract.callContextAtWithBase c.core base selfAddress a 0
         ((EthLib.Base.natToBytes 4 sel).map (·.toNat) ++ Dirty.argBytes args)) st0 (argVals (fn.params.map BindingDecl.ty) args) =
         some (.done (.ok R))) ∧
       Option.map (Source.observe call) (ABI.Contract.callCalldataAtFromWithContext? fuel c.core base
         st0 selfAddress a 0 ((EthLib.Base.natToBytes 4 sel).map (·.toNat) ++ Dirty.argBytes args)) =
-        some (T.eval ⟨args, slotValue σ, solHash, rc⟩).obs := by
-  set ρ : Val := ⟨args, slotValue σ, solHash, rc⟩ with hρ
+        some (T.eval ⟨after, slotValue σ, solHash, rc⟩).obs := by
+  set ρ : Val := ⟨after, slotValue σ, solHash, rc⟩ with hρ
   have hρok : ρ.Ok := slotValue_store σ
   have hclean : argsClean ws args = true := by
     have hd := decode_argsT hw args hlen hargs
@@ -1797,13 +1826,13 @@ theorem abi_cleanR {c : TypeCheck.CheckedContract} {sel : Nat} (hsel : sel < 2 ^
     by_contra hn
     rw [if_neg hn] at hd
     exact absurd hd (by simp)
-  obtain ⟨rt, hrel, hcall⟩ := call_entry (c := c) hw hret htags fuel base a
+  obtain ⟨rt, himm, hrel, hcall⟩ := call_entry_immutables (c := c) hw hret htags fuel base a
     ((EthLib.Base.natToBytes 4 sel).map (·.toNat) ++ Dirty.argBytes args) hstore hev cw hlen hargs
-    hclean hK hcw
+    hclean hK₀ hcw
   have hbind : BindingDecl.bindArgs? fn.params (tyVals (fn.params.map BindingDecl.ty) args) =
       BindingDecl.bindArgs? fn.params (argVals (fn.params.map BindingDecl.ty) args) :=
     bindArgs_tyVals fn.params args (widthsOf_spec hw).2.2.1 hargs hlen
-  obtain ⟨r, hrun, hleaf⟩ := hb rt hrel
+  obtain ⟨r, hrun, hleaf⟩ := hb rt himm hrel
   rw [hrun] at hcall
   refine ⟨⟨_, hcall⟩, ?_⟩
   have hdrop : ((EthLib.Base.natToBytes 4 sel).map (·.toNat) ++ Dirty.argBytes args).drop
@@ -1914,6 +1943,82 @@ theorem abi_cleanR {c : TypeCheck.CheckedContract} {sel : Nat} (hsel : sel < 2 ^
     have he := encode_raised ρ hKρ c.core hd hok hsel
     rw [hρ] at he
     simp [FunctionDef.callBodyResult, he, Source.observe, Tree.eval, Res.obs, hρ, hcs]
+
+/-- As above, for bodies that work independently of the immutable map. -/
+theorem abi_cleanR_exit {c : TypeCheck.CheckedContract} {sel : Nat} (hsel : sel < 2 ^ 32)
+    {fn : FunctionDef} (hfind : c.core.findFunctionBySelector? sel = some fn) {ws : List Nat}
+    (hw : widthsOfT fn.params fn.paramAbiCleanups = some ws)
+    (hret : fn.returns.all retBinding = true) (fuel : Nat) (base : Source.Context)
+    (hbase : base.errorDecls = c.core.errorDecls) (a : Nat)
+    {st0 : Source.State} {σ : List (Nat × Nat)}
+    (hstore : ∀ k, (st0.storage[k % 2 ^ 256]?).getD 0 = slotValue σ k) (hev : st0.events = [])
+    {K : Facts} {args : List Nat} {rc : Nat} (cw : WExpr)
+    (hlen : args.length = fn.params.length) (hargs : ∀ a ∈ args, a < 2 ^ 256)
+    (hK₀ : K.Hold ⟨args, slotValue σ, solHash, rc⟩)
+    (after : List Nat) (hK : K.Hold ⟨after, slotValue σ, solHash, rc⟩)
+    (hcw : SolidCore.Solidity.Shared.norm a = cw.eval ⟨args, slotValue σ, solHash, rc⟩)
+    (htags : tagsOk fn = true)
+    (hdec : ABI.decodeFunctionArgs? fn (Dirty.argBytes args) =
+      .ok (tyVals (fn.params.map BindingDecl.ty) args))
+    {b : Br} {T : Tree} (hT : brTreeR fn K b = some T)
+    (hb : ∀ rt, StmtRel ⟨args, slotValue σ, solHash, rc⟩ { envOf c.core with facts := K }
+        (ABI.Contract.callContextAtWithBase c.core base selfAddress a 0
+          ((EthLib.Base.natToBytes 4 sel).map (·.toNat) ++ Dirty.argBytes args)) rt
+        { initState fn with caller := cw } →
+      ∃ r, Stmt.eval fuel c.core.table (ABI.Contract.callContextAtWithBase c.core base selfAddress a 0
+          ((EthLib.Base.natToBytes 4 sel).map (·.toNat) ++ Dirty.argBytes args)) rt fn.body =
+          .done (.ok r) ∧
+        LeafRel ⟨after, slotValue σ, solHash, rc⟩ { envOf c.core with facts := K }
+          (ABI.Contract.callContextAtWithBase c.core base selfAddress a 0
+            ((EthLib.Base.natToBytes 4 sel).map (·.toNat) ++ Dirty.argBytes args)) r
+          (b.eval ⟨after, slotValue σ, solHash, rc⟩))
+    (call : Call) (hcs : call.storage = σ) :
+    (∃ R, fn.call fuel c.core.table (ABI.Contract.callContextAtWithBase c.core base selfAddress a 0
+        ((EthLib.Base.natToBytes 4 sel).map (·.toNat) ++ Dirty.argBytes args)) st0 (argVals (fn.params.map BindingDecl.ty) args) =
+        some (.done (.ok R))) ∧
+      Option.map (Source.observe call) (ABI.Contract.callCalldataAtFromWithContext? fuel c.core base
+        st0 selfAddress a 0 ((EthLib.Base.natToBytes 4 sel).map (·.toNat) ++ Dirty.argBytes args)) =
+        some (T.eval ⟨after, slotValue σ, solHash, rc⟩).obs :=
+  abi_cleanR_exit_immutables hsel hfind hw hret fuel base hbase a hstore hev cw hlen hargs
+    hK₀ after hK hcw htags hdec hT (fun rt _ => hb rt) call hcs
+
+/-- `abi_clean` for `brTreeR`'s tree, whose raised reverts need the context's custom errors to be
+the contract's. -/
+theorem abi_cleanR {c : TypeCheck.CheckedContract} {sel : Nat} (hsel : sel < 2 ^ 32)
+    {fn : FunctionDef} (hfind : c.core.findFunctionBySelector? sel = some fn) {ws : List Nat}
+    (hw : widthsOfT fn.params fn.paramAbiCleanups = some ws)
+    (hret : fn.returns.all retBinding = true) (fuel : Nat) (base : Source.Context)
+    (hbase : base.errorDecls = c.core.errorDecls) (a : Nat)
+    {st0 : Source.State} {σ : List (Nat × Nat)}
+    (hstore : ∀ k, (st0.storage[k % 2 ^ 256]?).getD 0 = slotValue σ k) (hev : st0.events = [])
+    {K : Facts} {args : List Nat} {rc : Nat} (cw : WExpr)
+    (hlen : args.length = fn.params.length) (hargs : ∀ a ∈ args, a < 2 ^ 256)
+    (hK : K.Hold ⟨args, slotValue σ, solHash, rc⟩)
+    (hcw : SolidCore.Solidity.Shared.norm a = cw.eval ⟨args, slotValue σ, solHash, rc⟩)
+    (htags : tagsOk fn = true)
+    (hdec : ABI.decodeFunctionArgs? fn (Dirty.argBytes args) =
+      .ok (tyVals (fn.params.map BindingDecl.ty) args))
+    {b : Br} {T : Tree} (hT : brTreeR fn K b = some T)
+    (hb : ∀ rt, StmtRel ⟨args, slotValue σ, solHash, rc⟩ { envOf c.core with facts := K }
+        (ABI.Contract.callContextAtWithBase c.core base selfAddress a 0
+          ((EthLib.Base.natToBytes 4 sel).map (·.toNat) ++ Dirty.argBytes args)) rt
+        { initState fn with caller := cw } →
+      ∃ r, Stmt.eval fuel c.core.table (ABI.Contract.callContextAtWithBase c.core base selfAddress a 0
+          ((EthLib.Base.natToBytes 4 sel).map (·.toNat) ++ Dirty.argBytes args)) rt fn.body =
+          .done (.ok r) ∧
+        LeafRel ⟨args, slotValue σ, solHash, rc⟩ { envOf c.core with facts := K }
+          (ABI.Contract.callContextAtWithBase c.core base selfAddress a 0
+            ((EthLib.Base.natToBytes 4 sel).map (·.toNat) ++ Dirty.argBytes args)) r
+          (b.eval ⟨args, slotValue σ, solHash, rc⟩))
+    (call : Call) (hcs : call.storage = σ) :
+    (∃ R, fn.call fuel c.core.table (ABI.Contract.callContextAtWithBase c.core base selfAddress a 0
+        ((EthLib.Base.natToBytes 4 sel).map (·.toNat) ++ Dirty.argBytes args)) st0 (argVals (fn.params.map BindingDecl.ty) args) =
+        some (.done (.ok R))) ∧
+      Option.map (Source.observe call) (ABI.Contract.callCalldataAtFromWithContext? fuel c.core base
+        st0 selfAddress a 0 ((EthLib.Base.natToBytes 4 sel).map (·.toNat) ++ Dirty.argBytes args)) =
+        some (T.eval ⟨args, slotValue σ, solHash, rc⟩).obs :=
+  abi_cleanR_exit hsel hfind hw hret fuel base hbase a hstore hev cw hlen hargs hK args hK
+    hcw htags hdec hT hb call hcs
 
 /-- **SolidCore runs a call of a function of the fragment as its erased tree**, from any storage
 `σ` that writes every slot the constructor's entries `s` write, on any argument words below

@@ -375,20 +375,24 @@ def contractDecl (d : ContractDecl) : E :=
         mkApp2 (c ``BaseSpecifier.mk) (path b.base) (argsLit b.args)),
       listLit (c ``ContractItem) (d.items.map contractItem)]
 
+/-- A literal source item, including the whole declaration when it is a contract. -/
+def itemExpr : SourceItem → E
+  | .pragma n v => mkApp2 (c ``SourceItem.pragma) (str n) (str v)
+  | .importPath p a => mkApp2 (c ``SourceItem.importPath) (str p) (opt tName str a)
+  | .contract d => mkApp (c ``SourceItem.contract) (contractDecl d)
+  | .freeFunction f => mkApp (c ``SourceItem.freeFunction) (functionDecl f)
+  | .freeConstant v => mkApp (c ``SourceItem.freeConstant) (stateVarDecl v)
+  | .freeEvent e => mkApp (c ``SourceItem.freeEvent) (eventDecl e)
+  | .freeError e => mkApp (c ``SourceItem.freeError) (errorDecl e)
+  | .freeStruct s => mkApp (c ``SourceItem.freeStruct) (structDecl s)
+  | .freeEnum e => mkApp (c ``SourceItem.freeEnum) (enumDecl e)
+  | .freeUserValueType u => mkApp (c ``SourceItem.freeUserValueType) (userValueTypeDecl u)
+  | .usingDecl u => mkApp (c ``SourceItem.usingDecl) (usingDecl u)
+
 /-- A source item; a contract is the constant that defines it. -/
 def sourceItem (contractConst : Nat → E) : Item → E
   | .contract i => mkApp (c ``SourceItem.contract) (contractConst i)
-  | .item (.pragma n v) => mkApp2 (c ``SourceItem.pragma) (str n) (str v)
-  | .item (.importPath p a) => mkApp2 (c ``SourceItem.importPath) (str p) (opt tName str a)
-  | .item (.contract d) => mkApp (c ``SourceItem.contract) (contractDecl d)
-  | .item (.freeFunction f) => mkApp (c ``SourceItem.freeFunction) (functionDecl f)
-  | .item (.freeConstant v) => mkApp (c ``SourceItem.freeConstant) (stateVarDecl v)
-  | .item (.freeEvent e) => mkApp (c ``SourceItem.freeEvent) (eventDecl e)
-  | .item (.freeError e) => mkApp (c ``SourceItem.freeError) (errorDecl e)
-  | .item (.freeStruct s) => mkApp (c ``SourceItem.freeStruct) (structDecl s)
-  | .item (.freeEnum e) => mkApp (c ``SourceItem.freeEnum) (enumDecl e)
-  | .item (.freeUserValueType u) => mkApp (c ``SourceItem.freeUserValueType) (userValueTypeDecl u)
-  | .item (.usingDecl u) => mkApp (c ``SourceItem.usingDecl) (usingDecl u)
+  | .item x => itemExpr x
 
 /-- A frozen import closure's identity, after `importedSourceName` (none for a single source):
 `importedClosureSha256 : String` and `importedClosureSources : List (String × String)`, as the

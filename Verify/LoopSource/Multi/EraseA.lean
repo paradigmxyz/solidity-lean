@@ -84,6 +84,12 @@ theorem runs_prefix {E : EraseEnv} {n : Nat} {ctx : Context} {f : Stmt → SymSt
       rename_i rt1
       obtain ⟨r, hr, hq⟩ := ih S1' c rt1 hc (fun S hS => hend S (hce.trans hS)) hl1
       exact ⟨r, hr, by rw [hce]; exact hq⟩
+    | raised _ =>
+      intro hl1 hbe
+      cases r1 <;> simp only [LeafRel] at hl1
+      refine ⟨_, rfl, Or.inl ⟨fun S hS => ?_, by rw [hbe]; exact hl1⟩⟩
+      rw [hbe] at hS
+      exact Leaf.noConfusion hS
     | returned S1' vs =>
       intro hl1 hbe
       cases r1 <;> simp only [LeafRel] at hl1

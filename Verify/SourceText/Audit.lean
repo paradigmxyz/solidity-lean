@@ -1,5 +1,6 @@
 import Lean
 import Verify.SourceText.TestRuns
+import Verify.SourceText.Members
 
 /-!
 # The production closure's axioms

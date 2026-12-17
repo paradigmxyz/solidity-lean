@@ -26,6 +26,7 @@ theorem bind_eval_stop {b c d : Br} (h : b.bind (fun _ => some c) = some d) {ρ 
   | normal S => exact absurd hb (hne S)
   | returned S vs ts => exact id
   | reverted p => exact id
+  | raised _ => exact id
 
 /-- A joined branch at a valuation where the first part ends normally: the second part's end. -/
 theorem bind_eval_go {b c d : Br} (h : b.bind (fun _ => some c) = some d) {ρ : Val} {S : SymState}

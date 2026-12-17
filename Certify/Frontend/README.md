@@ -27,8 +27,9 @@ with the reference's messages, except where the reference reads an AST wrongly; 
   non-payable; the caller names the site (`Translate.TypeSite`). Everywhere else (state variables,
   parameters, returns, struct members, a local's own type, a mapping's value type, a `new`
   expression's type) it must be there. Its value is `payable` or `nonpayable` at every site.
-- The one covered inline assembly shape is classified field by field (below), not left out of the
-  guard.
+- Inline assembly is classified field by field (below), not skipped. A Solidity reference
+  must match a unique occurrence and declaration; an offset, an unconsumed reference or
+  a narrow local whose stack word can have dirty upper bits is refused.
 - A field's presence is classified on its own: a field nobody classified is refused even when it
   holds no leaf for the reference's walk to see (`[]`, `{}`, or only non-node objects).
 
@@ -38,7 +39,8 @@ with the reference's messages, except where the reference reads an AST wrongly; 
 | --- | --- |
 | `Json.lean` | The `Refusal` record, the fuel's refusal, Python's `repr` of a string for messages, and what the guard reads of a node by name (`NodeTypeOf`, `IdOf`, derived records). |
 | `Ast.lean` | solc's AST, typed: one record per node type deriving `FromJson` (`FunctionDefinitionJ`, `FunctionCallJ`, …) with the fields the translation reads; every record extends `HeadJ`, so `decode` reads every object once, through its record, into `Node`s (`Fields` per node type) and takes its head from that record. Also `collect` (functions and variables by id, over the decoded nodes), `omitFunctions`, and what `readAst` reads of solc's output. |
-| `Guard.lean` | The coverage guard: every node type, child field and scalar field of the whole AST must be classified (the reference translator's tables), every field's presence too, whatever it holds (a classified field or the container of one), source scalars must be in their domains, and a covered inline assembly block is classified by its own tables (`Tables.create2`). |
+| `Guard.lean` | The coverage guard: every node type, child field and scalar field of the whole AST must be classified (the reference translator's tables), every field's presence too, whatever it holds (a classified field or the container of one), source scalars must be in their domains, and each inline assembly block has a separate closed vocabulary (`Tables.create2` or `Tables.inlineYul`). |
+| `Yul.lean` | Turns solc's block into `Stmt.yul`, preserving control flow, reference indices, slots and builtin arities. SolidCore checks scratch initialization and the types. Not all blocks that typecheck can be proved by the symbolic evaluator. |
 | `Translate.lean` | `translate : Nat → String → Json → String → String → List String → Except Refusal Translation`: the translation of the decoded nodes, one function per reference function, and `readAst` (a `SourceUnit`, `--standard-json` output or `--ast-compact-json` text). |
 | `Reflect.lean` | The translation as `Expr`s, in exactly the form the elaborator gives the reference text (declared field types as type arguments, `OfNat` numerals at the field's type, `%[…]`'s `let` tree for lists of more than 32 elements). |
 | `Command.lean` | `certify_source NS from "ast.json" contract "C" [omit ["C.f"]]`: a source module's whole body. |
@@ -61,11 +63,11 @@ The order of the passes:
    turn. A field of the wrong type is a
    refusal (`translate`, `malformed AST: …`), held until the guard has run.
 3. From the decoded nodes, `collect` indexes functions and variables by id, and
-   `create2Blocks` finds the ids of the inline assembly blocks of the covered shape
+   `create2Blocks` finds the ids of the inline assembly blocks of the create2 shape
    (`yulCreate2`) in the lists that hold them.
 4. `Guard.check` walks the whole JSON. Every node outside a covered block is classified by the
-   reference's tables. A covered block, and every node in it, is classified by `Tables.create2`:
-   its six node types and the fields solc gives them, with no metadata wildcards. An extra field or
+   reference's tables. A create2 block uses `Tables.create2`; other inline assembly uses
+   `Tables.inlineYul`. Neither allows metadata wildcards. An extra field or
    an unknown node anywhere in the block is refused like any other.
 5. The decoding's refusal, if any; then the selected contract, the namespace, and each contract
    and source item in order, from the nodes decoded in step 2.

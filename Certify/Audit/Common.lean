@@ -129,23 +129,23 @@ def kernelSeeds : List Name :=
   [``Nat, ``String, ``String.ofList, ``Char, ``Char.ofNat, ``List.cons, ``List.nil, ``Eq]
 
 /-- The constants a constant needs present to be checked, or generated with it by the kernel. -/
-def neighbours (env : Environment) (ci : ConstantInfo) : Array Name := Id.run do
+def neighbours (find : Name → Option ConstantInfo) (ci : ConstantInfo) : Array Name := Id.run do
   let mut out := ci.getUsedConstantsAsSet.toArray
   match ci with
   | .inductInfo v =>
     for n in v.all do
       out := out.push n
       out := out.push (Name.str n "rec")
-      if let some (.inductInfo w) := env.find? n then out := out ++ w.ctors.toArray
+      if let some (.inductInfo w) := find n then out := out ++ w.ctors.toArray
   | .ctorInfo v => out := out.push v.induct
   | .recInfo v => out := out ++ v.all.toArray
   | _ => pure ()
   return out
 
 /-- An inductive block's constants share the group of the block's first inductive. -/
-def groupOf (env : Environment) (ci : ConstantInfo) : Name :=
+def groupOf (find : Name → Option ConstantInfo) (ci : ConstantInfo) : Name :=
   let first (n : Name) : Name :=
-    match env.find? n with
+    match find n with
     | some (.inductInfo v) => v.all.headD n
     | _ => n
   match ci with
@@ -158,7 +158,7 @@ def groupOf (env : Environment) (ci : ConstantInfo) : Name :=
 with each inductive's whole mutual block, constructors and recursors, and the kernel's seeds.
 Fails on a constant missing from the environment and on an unsafe or partial one (the kernel
 replay would skip it). -/
-def closureOf (env : Environment) (root : Name) : Except String (Std.HashMap Name ConstantInfo) := do
+def closureOf (find : Name → Option ConstantInfo) (root : Name) : Except String (Std.HashMap Name ConstantInfo) := do
   let mut seen : NameSet := {}
   let mut todo : Array Name := #[root] ++ kernelSeeds.toArray
   let mut closure : Std.HashMap Name ConstantInfo := {}
@@ -167,12 +167,12 @@ def closureOf (env : Environment) (root : Name) : Except String (Std.HashMap Nam
     todo := todo.pop
     if seen.contains n then continue
     seen := seen.insert n
-    let some ci := env.find? n
+    let some ci := find n
       | throw s!"{n}, needed by the closure of {root}, is not in the environment"
     if ci.isUnsafe || ci.isPartial then
       throw s!"{n} in the closure of {root} is unsafe or partial: the kernel replay would skip it"
     closure := closure.insert n ci
-    for m in neighbours env ci do
+    for m in neighbours find ci do
       unless seen.contains m do todo := todo.push m
   return closure
 

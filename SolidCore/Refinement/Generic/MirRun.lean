@@ -344,12 +344,47 @@ theorem or_paid {ρ : Val} {call : Call} {w : Word} {a b : Nat} (ha : a ≠ 0)
   simp only [BinOp.eval, Nat.mod_eq_of_lt hlt] at this
   exact ha (Nat.or_eq_zero_iff.mp this).1
 
-theorem symPure_sound {cv : SV} {sel n : Nat} {ρ : Val} {call : Call}
-    (hc : CallFactsAt cv sel n ρ call)
+theorem literalArgs_sound {ρ : Val} {call : Call} {args words : List Word} {xs : List SV}
+    (ok : literalArgs xs = some words) (rel : ArgsRel ρ call args xs) : args = words := by
+  induction xs generalizing args words with
+  | nil =>
+    simp only [literalArgs, Option.some.injEq] at ok
+    cases args
+    · exact ok
+    · contradiction
+  | cons x xs ih =>
+    match x, ok with
+    | .w (.lit n), ok =>
+      simp only [literalArgs, Option.map_eq_some_iff] at ok
+      obtain ⟨tail, hit, rfl⟩ := ok
+      match args, rel with
+      | a :: rest, ⟨ha, hr⟩ => rw [eq_ofNat_of_rel ha, ih hit hr]
+
+theorem foldPure_sound {ρ : Val} {call : Call}
+    {op : EVM.Op} {args : List Word} {sargs : List SV} {sv : SV}
+    (h : foldPure op sargs = some sv) (hr : ArgsRel ρ call args sargs) :
+    ∃ v, evalPure op args = some v ∧ SV.Rel ρ call v sv := by
+  simp only [foldPure, Option.bind_eq_bind, Option.bind_eq_some_iff, pure, Option.some.injEq] at h
+  obtain ⟨ws, lits, v, hit, rfl⟩ := h
+  refine ⟨v, (literalArgs_sound lits hr).symm ▸ hit, ?_⟩
+  simp [SV.Rel, WExpr.eval, Nat.mod_eq_of_lt v.isLt]
+
+/-- Both ordinary and trace execution need only the selector fact here.
+The rest of their environments may differ. -/
+theorem symPure_at {sel : Nat} {ρ : Val} {call : Call}
+    (selector : Evm.shr 224 (calldataWord call 0) = BitVec.ofNat 256 sel)
     {op : EVM.Op} {args : List Word} {sargs : List SV} {sv : SV}
     (h : symPure sel op sargs = some sv) (hr : ArgsRel ρ call args sargs) :
     ∃ v, evalPure op args = some v ∧ SV.Rel ρ call v sv := by
-  unfold symPure at h
+  have decision : symRule sel op sargs = some sv ∨ foldPure op sargs = some sv := by
+    unfold symPure at h
+    split at h
+    · exact .inl (by rename_i hit; exact hit.trans h)
+    · exact .inr h
+  clear h
+  rcases decision with h | folded
+  case inr => exact foldPure_sound folded hr
+  unfold symRule at h
   split at h
   · simp only [Option.some.injEq] at h
     subst h
@@ -359,7 +394,7 @@ theorem symPure_sound {cv : SV} {sel n : Nat} {ρ : Val} {call : Call}
       simp only [SV.Rel] at hc0
       subst hc0
       refine ⟨Evm.shr 224 (calldataWord call 0), rfl, ?_⟩
-      simp only [SV.Rel, hc.selector, WExpr.eval, BitVec.toNat_ofNat]
+      simp only [SV.Rel, selector, WExpr.eval, BitVec.toNat_ofNat]
   · simp only [Option.some.injEq] at h
     subst h
     match args, hr with
@@ -493,6 +528,12 @@ theorem symPure_sound {cv : SV} {sel n : Nat} {ρ : Val} {call : Call}
       exact or_paid (rel_paid hy) hor (y.isLt) (x.isLt)
   · simp at h
 
+theorem symPure_sound {cv : SV} {sel n : Nat} {ρ : Val} {call : Call}
+    (hc : CallFactsAt cv sel n ρ call)
+    {op : EVM.Op} {args : List Word} {sargs : List SV} {sv : SV}
+    (h : symPure sel op sargs = some sv) (hr : ArgsRel ρ call args sargs) :
+    ∃ v, evalPure op args = some v ∧ SV.Rel ρ call v sv :=
+  symPure_at hc.selector h hr
 
 /-! ## Effects -/
 
@@ -540,19 +581,17 @@ theorem memWord_bytes {ρ : Val} {bytes : Nat → BitVec 8} {mem : Nat → OByte
     ∀ i, i < 32 → bytes (off + i) = BitVec.ofNat 8 (e.eval ρ / 256 ^ (31 - i)) := by
   intro i hi
   unfold memWord at h
-  split at h
-  · rename_i e' j _
-    split at h
-    · rename_i hall
-      simp only [Option.some.injEq] at h
-      subst h
-      have hi' := List.all_eq_true.mp hall i (List.mem_range.mpr hi)
-      simp only [beq_iff_eq] at hi'
-      apply BitVec.eq_of_toNat_eq
-      rw [hm, hi', BitVec.toNat_ofNat]
-      rfl
-    · simp at h
-  · simp at h
+  split at h <;> split at h <;> try contradiction
+  all_goals
+    rename_i hall
+    simp only [Option.some.injEq] at h
+    subst h
+    have hi' := List.all_eq_true.mp hall i (List.mem_range.mpr hi)
+    simp only [beq_iff_eq] at hi'
+    apply BitVec.eq_of_toNat_eq
+    rw [hm, hi', BitVec.toNat_ofNat]
+  · rfl
+  · simp [OByte.eval, WExpr.eval]
 
 /-- 64 bytes that hold two words are the bytes the oracle hashes for them. -/
 theorem read_two_words {bytes : Nat → BitVec 8} {off a b : Nat}

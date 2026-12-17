@@ -2403,11 +2403,11 @@ def ContractDecl.constructorBodyForDeployment?
     (baseArgs : List Expr) (decl : ContractDecl) :
     Option (List CoreBindingDecl × List CoreStmt × List CoreStmt × List CoreStmt) := do
   -- Returns the per-contract pieces the deployment constructor is assembled
-  -- from, kept SEPARATE so the caller can reproduce solc's legacy ordering:
+  -- from. Keep them separate to represent both initialization orders:
   --   (constructorParams, initStmts, ownArgCore, bodyStmts)
   -- * `initStmts`   — this contract's inline state-variable initializers; the
-  --   caller hoists ALL of them (base->derived) ahead of every constructor
-  --   body (legacy `ContractCompiler::appendInitAndConstructorCode`).
+  --   caller either hoists them (legacy) or runs them just before this
+  --   contract's body (IR).
   -- * `ownArgCore`  — statements binding THIS contract's constructor params to
   --   the arguments its immediate-derived contract supplied; the caller emits
   --   them inside the deriving contract's frame during the derived->base
@@ -2579,6 +2579,30 @@ structure FromOrdersCtx where
   eventIndexedEnv : EventIndexedEnv
   errorArgEnv : NamedArgParamEnv
 
+/-- A bare type name in a contract sees that declaration's inheritance
+order, not every contract in the source unit. Qualified paths are already
+in the file environment. In particular, a sibling's enum must not turn
+a file-level value type or a contract address into an enum. Resolve in
+the declaring scope even for members inherited into a different scope. -/
+private def resolveInHierarchy? (contracts : List ContractDecl)
+    (resolve : List ContractDecl → ContractDecl → ContractDecl)
+    (decl : ContractDecl) : Option ContractDecl := do
+  return resolve (← ContractDecl.dispatchOrder? contracts decl) decl
+
+private def scopedEnums? (global : EnumEnv) (contracts : List ContractDecl) :=
+  resolveInHierarchy? contracts fun order =>
+    ContractDecl.resolveEnums (ContractDecl.enumEnvFromContractsInScope global order)
+
+private def scopedUserTypes? (global : UserTypeEnv) (contracts : List ContractDecl) :=
+  resolveInHierarchy? contracts fun order =>
+    ContractDecl.resolveUserTypes (ContractDecl.userTypeEnvFromContractsInScope global order)
+
+private def scopedStructs? (global : StructEnv) (contracts : List ContractDecl) :=
+  resolveInHierarchy? contracts fun order =>
+    ContractDecl.resolveStructsWithInheritedVars
+      (ContractDecl.structEnvFromContractsInScope global order)
+      (ContractDecl.inheritedStateVarsOfOrder order)
+
 /-- The context of `ContractDecl.toCoreFromOrders?`: its code up to the function groups. -/
 def ContractDecl.fromOrdersCtx? (allContracts : List ContractDecl)
     (sourceUsingDecls : List UsingDecl)
@@ -2594,16 +2618,12 @@ def ContractDecl.fromOrdersCtx? (allContracts : List ContractDecl)
       (appendUniqueContracts storageOrder dispatchOrder)
   let userEnv :=
     let freeEnv := UserTypeEnv.extendDecls [] sourceUserValueTypes
-    ContractDecl.userTypeEnvFromContractsInScope
-      (ContractDecl.userTypeEnvWithQualifiedContracts freeEnv allContracts)
-      allContracts
+    ContractDecl.userTypeEnvWithQualifiedContracts freeEnv allContracts
   let enumEnv :=
     let freeEnv := EnumEnv.extendDecls [] sourceEnums
-    ContractDecl.enumEnvFromContractsInScope
-      (ContractDecl.enumEnvWithQualifiedContracts freeEnv allContracts)
-      allContracts
-  let allContracts :=
-    allContracts.map (ContractDecl.resolveEnums enumEnv)
+    ContractDecl.enumEnvWithQualifiedContracts freeEnv allContracts
+  let resolveEnums := scopedEnums? enumEnv allContracts
+  let allContracts ← mapOption resolveEnums allContracts
   let sourceUsingDecls :=
     sourceUsingDecls.map (UsingDecl.resolveEnums enumEnv)
   let sourceFunctions :=
@@ -2620,15 +2640,11 @@ def ContractDecl.fromOrdersCtx? (allContracts : List ContractDecl)
   -- type, where storage layout later mistakes each enum for an address word.
   let sourceStructs :=
     sourceStructs.map (StructDecl.resolveEnums enumEnv)
-  let storageOrder :=
-    storageOrder.map (ContractDecl.resolveEnums enumEnv)
-  let dispatchOrder :=
-    dispatchOrder.map (ContractDecl.resolveEnums enumEnv)
+  let storageOrder ← mapOption resolveEnums storageOrder
+  let dispatchOrder ← mapOption resolveEnums dispatchOrder
   let structEnv :=
     let freeEnv := StructEnv.extendDecls [] sourceStructs
-    ContractDecl.structEnvFromContractsInScope
-      (ContractDecl.structEnvWithQualifiedContracts freeEnv allContracts)
-      allContracts
+    ContractDecl.structEnvWithQualifiedContracts freeEnv allContracts
   let usingContracts := allContracts
   let usingFreeFunctions :=
     sourceFunctions ++
@@ -2651,22 +2667,16 @@ def ContractDecl.fromOrdersCtx? (allContracts : List ContractDecl)
       (ContractDecl.expandUsingSurface
         usingContracts usingFreeFunctions usingSourceDecls)
   let sourceUsingDecls := []
-  let structHierarchy := allContracts
-  let allContracts :=
-    allContracts.map
-      (ContractDecl.resolveStructsInHierarchy structEnv structHierarchy)
+  let resolveStructs := scopedStructs? structEnv allContracts
+  let allContracts ← mapOption resolveStructs allContracts
   let sourceUsingDecls := sourceUsingDecls.map (UsingDecl.resolveStructs structEnv)
   let sourceFunctions := sourceFunctions.map (FunctionDecl.resolveStructs structEnv)
   let sourceEvents := sourceEvents.map (EventDecl.resolveStructs structEnv)
   let sourceErrors := sourceErrors.map (ErrorDecl.resolveStructs structEnv)
   let sourceConstants :=
     sourceConstants.map (StateVarDecl.resolveStructs structEnv)
-  let storageOrder :=
-    storageOrder.map
-      (ContractDecl.resolveStructsInHierarchy structEnv structHierarchy)
-  let dispatchOrder :=
-    dispatchOrder.map
-      (ContractDecl.resolveStructsInHierarchy structEnv structHierarchy)
+  let storageOrder ← mapOption resolveStructs storageOrder
+  let dispatchOrder ← mapOption resolveStructs dispatchOrder
   let postStructUsingContracts := allContracts
   let postStructUsingSourceDecls :=
     usingSourceDecls.map (UsingDecl.resolveStructs structEnv)
@@ -2688,15 +2698,16 @@ def ContractDecl.fromOrdersCtx? (allContracts : List ContractDecl)
       (ContractDecl.expandUsingSurface
         postStructUsingContracts postStructUsingFreeFunctions
         postStructUsingSourceDecls)
-  let allContracts := allContracts.map (ContractDecl.resolveUserTypes userEnv)
+  let resolveUserTypes := scopedUserTypes? userEnv allContracts
+  let allContracts ← mapOption resolveUserTypes allContracts
   let sourceUsingDecls := sourceUsingDecls.map (UsingDecl.resolveUserTypes userEnv)
   let sourceFunctions := sourceFunctions.map (FunctionDecl.resolveUserTypes userEnv)
   let sourceEvents := sourceEvents.map (EventDecl.resolveUserTypes userEnv)
   let sourceErrors := sourceErrors.map (ErrorDecl.resolveUserTypes userEnv)
   let sourceConstants :=
     sourceConstants.map (StateVarDecl.resolveUserTypes userEnv)
-  let storageOrder := storageOrder.map (ContractDecl.resolveUserTypes userEnv)
-  let dispatchOrder := dispatchOrder.map (ContractDecl.resolveUserTypes userEnv)
+  let storageOrder ← mapOption resolveUserTypes storageOrder
+  let dispatchOrder ← mapOption resolveUserTypes dispatchOrder
   let interfaceIdEnv ← ContractDecls.interfaceIdEnv allContracts
   let allContracts := allContracts.map (ContractDecl.resolveInterfaceIds interfaceIdEnv)
   let sourceFunctions := sourceFunctions.map (FunctionDecl.resolveInterfaceIds interfaceIdEnv)
@@ -3155,7 +3166,24 @@ def FromOrdersCtx.assemble? (c : FromOrdersCtx) (functionGroups : List (List Cor
       let fnDecl ←
         availableFunctions.find? (fun fn => fn.name == some pair.fst)
       FunctionDecl.internalTableKey? fnDecl
-  let seedKeys := bodySeedKeys ++ valueSeedKeys
+  -- An explicit call B.f() in a base argument is not in an ordinary
+  -- function body either. Seed the selector-less table for that call even
+  -- if no runtime function calls B.f. Include every matching overload;
+  -- the typed call site still selects the precise internal table key.
+  let baseNames := dispatchOrder.map ContractDecl.name
+  let baseArgNames := concatMapList (fun supplier =>
+    let args := concatMapList (fun b => b.args) supplier.bases ++
+      concatMapList (fun ctor => concatMapList (fun m => m.args) ctor.modifiers)
+        (ContractDecl.directConstructors supplier)
+    if args.isEmpty then [] else
+      let stateNames := ContractDecl.scopedStateVarShadowNames dispatchOrder supplier
+      Args.mentionedNames (args.map (Arg.rewriteBaseCalls baseNames stateNames)))
+    dispatchOrder
+  let baseArgKeys := helperCandidates.filterMap fun fn => do
+    let name ← fn.name
+    guard (baseArgNames.contains name || baseArgNames.contains mentionWildcard)
+    FunctionDecl.internalTableKey? fn
+  let seedKeys := bodySeedKeys ++ valueSeedKeys ++ baseArgKeys
   let demandedEntries ←
     FunctionDecls.demandedHelperEntries elabHelper
       (helperCandidates.length + 1) helperCandidates seedKeys []
@@ -3304,6 +3332,16 @@ def buildNestedConstructorBody
         [SolidCore.Solidity.Source.Stmt.block (buildNestedConstructorBody rest)] ++
         bodyStmts
 
+/-- Inline state variable initialization has two observable orderings.
+Solc's legacy backend initializes the whole hierarchy before its first
+constructor. Its IR pipeline initializes each contract immediately before
+that contract's constructor body. Keep the existing source entry points
+on legacy order; the creation validator fixes the IR order in its theorem. -/
+inductive InitializationOrder where
+  | legacy
+  | perContract
+  deriving DecidableEq, Repr
+
 def ContractDecl.constructorFunctionFromOrders?
     (allContracts : List ContractDecl)
     (sourceUsingDecls : List UsingDecl)
@@ -3314,26 +3352,20 @@ def ContractDecl.constructorFunctionFromOrders?
     (sourceUserValueTypes : List UserValueTypeDecl)
     (sourceEnums : List EnumDecl) (sourceStructs : List StructDecl)
     (storageOrder dispatchOrder : List ContractDecl)
-    (targetName : Name) : Option CoreFunctionDef := do
+    (targetName : Name) (order : InitializationOrder := .legacy) : Option CoreFunctionDef := do
   let allContracts :=
     appendUniqueContracts allContracts
       (appendUniqueContracts storageOrder dispatchOrder)
   let userEnv :=
     let freeEnv := UserTypeEnv.extendDecls [] sourceUserValueTypes
-    ContractDecl.userTypeEnvFromContractsInScope
-      (ContractDecl.userTypeEnvWithQualifiedContracts freeEnv allContracts)
-      allContracts
+    ContractDecl.userTypeEnvWithQualifiedContracts freeEnv allContracts
   let enumEnv :=
     let freeEnv := EnumEnv.extendDecls [] sourceEnums
-    ContractDecl.enumEnvFromContractsInScope
-      (ContractDecl.enumEnvWithQualifiedContracts freeEnv allContracts)
-      allContracts
-  let allContracts :=
-    allContracts.map (ContractDecl.resolveEnums enumEnv)
-  let storageOrder :=
-    storageOrder.map (ContractDecl.resolveEnums enumEnv)
-  let dispatchOrder :=
-    dispatchOrder.map (ContractDecl.resolveEnums enumEnv)
+    ContractDecl.enumEnvWithQualifiedContracts freeEnv allContracts
+  let resolveEnums := scopedEnums? enumEnv allContracts
+  let allContracts ← mapOption resolveEnums allContracts
+  let storageOrder ← mapOption resolveEnums storageOrder
+  let dispatchOrder ← mapOption resolveEnums dispatchOrder
   let sourceUsingDecls :=
     sourceUsingDecls.map (UsingDecl.resolveEnums enumEnv)
   let sourceFunctions :=
@@ -3348,9 +3380,7 @@ def ContractDecl.constructorFunctionFromOrders?
     sourceStructs.map (StructDecl.resolveEnums enumEnv)
   let structEnv :=
     let freeEnv := StructEnv.extendDecls [] sourceStructs
-    ContractDecl.structEnvFromContractsInScope
-      (ContractDecl.structEnvWithQualifiedContracts freeEnv allContracts)
-      allContracts
+    ContractDecl.structEnvWithQualifiedContracts freeEnv allContracts
   let usingContracts := allContracts
   let usingFreeFunctions :=
     sourceFunctions ++
@@ -3374,10 +3404,8 @@ def ContractDecl.constructorFunctionFromOrders?
         usingContracts usingFreeFunctions usingSourceDecls)
   let constructorUsingDecls := sourceUsingDecls
   let sourceUsingDecls := []
-  let structHierarchy := allContracts
-  let allContracts :=
-    allContracts.map
-      (ContractDecl.resolveStructsInHierarchy structEnv structHierarchy)
+  let resolveStructs := scopedStructs? structEnv allContracts
+  let allContracts ← mapOption resolveStructs allContracts
   let constructorUsingDecls :=
     constructorUsingDecls.map (UsingDecl.resolveStructs structEnv)
   let sourceUsingDecls := sourceUsingDecls.map (UsingDecl.resolveStructs structEnv)
@@ -3386,12 +3414,8 @@ def ContractDecl.constructorFunctionFromOrders?
   let sourceErrors := sourceErrors.map (ErrorDecl.resolveStructs structEnv)
   let sourceConstants :=
     sourceConstants.map (StateVarDecl.resolveStructs structEnv)
-  let storageOrder :=
-    storageOrder.map
-      (ContractDecl.resolveStructsInHierarchy structEnv structHierarchy)
-  let dispatchOrder :=
-    dispatchOrder.map
-      (ContractDecl.resolveStructsInHierarchy structEnv structHierarchy)
+  let storageOrder ← mapOption resolveStructs storageOrder
+  let dispatchOrder ← mapOption resolveStructs dispatchOrder
   let postStructUsingContracts := allContracts
   let postStructUsingSourceDecls :=
     usingSourceDecls.map (UsingDecl.resolveStructs structEnv)
@@ -3413,7 +3437,8 @@ def ContractDecl.constructorFunctionFromOrders?
       (ContractDecl.expandUsingSurface
         postStructUsingContracts postStructUsingFreeFunctions
         postStructUsingSourceDecls)
-  let allContracts := allContracts.map (ContractDecl.resolveUserTypes userEnv)
+  let resolveUserTypes := scopedUserTypes? userEnv allContracts
+  let allContracts ← mapOption resolveUserTypes allContracts
   let constructorUsingDecls :=
     constructorUsingDecls.map (UsingDecl.resolveUserTypes userEnv)
   let sourceUsingDecls := sourceUsingDecls.map (UsingDecl.resolveUserTypes userEnv)
@@ -3422,8 +3447,8 @@ def ContractDecl.constructorFunctionFromOrders?
   let sourceErrors := sourceErrors.map (ErrorDecl.resolveUserTypes userEnv)
   let sourceConstants :=
     sourceConstants.map (StateVarDecl.resolveUserTypes userEnv)
-  let storageOrder := storageOrder.map (ContractDecl.resolveUserTypes userEnv)
-  let dispatchOrder := dispatchOrder.map (ContractDecl.resolveUserTypes userEnv)
+  let storageOrder ← mapOption resolveUserTypes storageOrder
+  let dispatchOrder ← mapOption resolveUserTypes dispatchOrder
   let interfaceIdEnv ← ContractDecls.interfaceIdEnv allContracts
   let allContracts := allContracts.map (ContractDecl.resolveInterfaceIds interfaceIdEnv)
   let sourceFunctions := sourceFunctions.map (FunctionDecl.resolveInterfaceIds interfaceIdEnv)
@@ -3737,6 +3762,11 @@ def ContractDecl.constructorFunctionFromOrders?
             let (baseArgs, supplier) ←
               ContractDecl.baseConstructorArgsAndSupplier?
                 storageOrder decl
+            -- An explicitly qualified call in a base argument, B.f(),
+            -- must call B's implementation, not a same-name override.
+            -- The argument is evaluated in the supplying frame.
+            let baseArgs := baseArgs.map (Expr.rewriteBaseCalls baseNames
+              (ContractDecl.scopedStateVarShadowNames dispatchOrder supplier))
             let baseArgUsingDecls :=
               ContractDecl.directUsingDecls supplier ++ constructorUsingDecls
             -- Args flow in the supplying contract's frame (the contract that
@@ -3757,17 +3787,17 @@ def ContractDecl.constructorFunctionFromOrders?
           (contractEvents ++ visibleSourceEvents)
           targetName supplyingParams baseArgs decl)
       storageOrder
-  -- `pieces` are in storage order (base->derived). Reproduce solc's LEGACY
-  -- constructor lowering (`ContractCompiler::appendInitAndConstructorCode`):
-  --   (1) run ALL state-variable initializers, whole hierarchy, base->derived,
-  --       BEFORE any constructor body;
-  --   (2) then the constructor bodies, base->derived, with each base's
-  --       arguments evaluated in the supplying (more-derived) contract's frame
-  --       during the derived->base descent (see `buildNestedConstructorBody`).
+  -- Pieces are in storage order (base to derived). Arguments are
+  -- evaluated during descent. In IR order, each contract executes its
+  -- initializers only after its base constructors have returned.
   let params := concatLists (pieces.map (fun p => p.1))
-  let allInits := concatLists (pieces.map (fun p => p.2.1))
-  let bodyStmts := buildNestedConstructorBody pieces.reverse
-  let stmts := allInits ++ bodyStmts
+  let stmts := match order with
+    | .legacy =>
+      let allInits := concatLists (pieces.map (fun p => p.2.1))
+      allInits ++ buildNestedConstructorBody pieces.reverse
+    | .perContract =>
+      buildNestedConstructorBody (pieces.reverse.map fun (ps, init, args, body) =>
+        (ps, [], args, init ++ body))
   some
     { name := "__constructor"
       selector? := none
@@ -3812,14 +3842,15 @@ def ContractDecl.constructorFunctionWithBasesAndSource?
     (sourceConstants : List StateVarDecl)
     (sourceUserValueTypes : List UserValueTypeDecl)
     (sourceEnums : List EnumDecl) (sourceStructs : List StructDecl)
-    (contracts : List ContractDecl) (decl : ContractDecl) :
+    (contracts : List ContractDecl) (decl : ContractDecl)
+    (order : InitializationOrder := .legacy) :
     Option CoreFunctionDef := do
   let storageOrder ← ContractDecl.storageOrder? contracts decl
   let dispatchOrder ← ContractDecl.dispatchOrder? contracts decl
   ContractDecl.constructorFunctionFromOrders?
     contracts sourceUsingDecls sourceFunctions sourceEvents sourceErrors
     sourceConstants sourceUserValueTypes sourceEnums sourceStructs
-    storageOrder dispatchOrder decl.name
+    storageOrder dispatchOrder decl.name order
 
 def ContractDecl.constructorFunctionWithBases?
     (contracts : List ContractDecl) (decl : ContractDecl) :

@@ -480,47 +480,39 @@ def receiptCmds (cfg : Config) (manifest srcDef : Name) (cname : String) (mod : 
             ($man).source = $src ∧ ($man).sourceSha256 = sourceSha256 :=
           ⟨spec_is_fresh, source_is_fresh, spec_source.1, spec_source.2⟩)]
 
-/-- `--any-caller`: `F_erase_from?`, its kernel check, and unless `tree_only` the spec from every
-caller at every value (spec_connect.py's `from_block`); `F_tree_from` is added before, as data. -/
-def fromCmds (cfg : Config) (mod : Name) (bundleRef : Name) (f : Fn) (payable : Bool)
-    (ws : Option (List Nat)) (treeOnly : Bool) : CommandElabM (Array (String × Syntax)) := do
-  let ns := cfg.namespace
-  let contract := id' (ns ++ `contract?)
-  let fuel := id' (ns ++ `fuel)
-  let us := usingIds cfg
-  let fnId := loc s!"fn_{f.fid}"
+/-- Every proof method must rule out successes promised for calls that
+the function rejects because of their value. -/
+def refusalCmd (mod bundleRef : Name) (f : Fn) : CommandElabM Syntax := do
   let specId := loc s!"{f.fid}_spec"
-  let treeFrom := loc s!"{f.fid}_tree_from"
-  let eraseQ := loc s!"{f.fid}_erase_from?"
-  let eraseEq := loc s!"{f.fid}_erase_from_eq"
-  let meets0 := loc s!"{f.fid}_meets0_from"
-  let succ := loc s!"{f.fid}_succeeds_from"
-  let meetsF := loc s!"{f.fid}_meets_from"
   let vr := loc s!"{f.fid}_value_refuses"
-  let holdsF := loc s!"{f.fid}_holds_from"
   let modSpec := id' (mod ++ `spec)
   let b := id' bundleRef
-  let pay : Term ← if payable then `(true) else `(false)
-  let wsl : Term ← match ws with
-    | none => `(none)
-    | some l => do `(some $(← numList l))
-  let n := num f.arity
-  -- `certify_vc` introduces the caller of a goal from every caller (with `a % 2 ^ 256 = a`) itself.
-  let ds ← lemmas #[treeFrom, specId, modSpec, b, ← `(SolidCore.Spec.ctxAt)]
-  let ds0 ← lemmas #[treeFrom, specId, ← `(SolidCore.Spec.FnSpec.noSucc), modSpec, b, ← `(SolidCore.Spec.ctxAt)]
   -- The value refusal's simp set (spec_connect.py's `value_refuses`).
   let dsV ← lemmas #[specId, modSpec, b, ← `(Bundle.satAll), ← `(Bundle.sat), ← `(List.getElem_cons_zero),
     ← `(List.getElem_cons_succ), ← `(List.mem_cons), ← `(List.not_mem_nil), ← `(or_false), ← `(forall_eq_or_imp),
     ← `(forall_eq), ← `(SolidCore.Spec.eval), ← `(mkEnv), ← `(Env.cur), ← `(SolidCore.Spec.ctxAt),
     ← `(SolidCore.Spec.BinOp.apply), ← `(ofProp_ne_zero), ← `(decide_eq_true_eq)]
-  let mut out : Array (String × Syntax) := #[
-    ("erase_from", ← `(def $eraseQ : Option (Nat × Option Tree × Bool × Option (List Nat)) :=
-        match $contract:ident with
-        | .ok c => (c.core.findFunctionBySelector? ($fnId).sel).map fun f =>
-            (f.params.length, eraseFnSym (envOf c.core) $fuel f, f.payable, widthsOf f.params f.paramAbiCleanups)
-        | .error _ => none)),
-    ("erase_from_eq", ← `(kernel_rfl $eraseEq $eraseQ (some ($n, some $treeFrom, $pay, $wsl)) using $us*))]
-  if treeOnly then return out
+  `(theorem $vr : ValueRefuses spec $specId := by
+      intro a v iargs pre hv0 hv hne hsat
+      certify_vc [$dsV,*])
+
+/-- Check the given tree against the function specification for every caller.
+The caller must separately prove that the tree models this function. Source
+erasure and translation validation share these obligations unchanged. -/
+def fromTreeCmds (mod bundleRef : Name) (f : Fn) :
+    CommandElabM (Array (String × Syntax)) := do
+  let specId := loc s!"{f.fid}_spec"
+  let treeFrom := loc s!"{f.fid}_tree_from"
+  let meets0 := loc s!"{f.fid}_meets0_from"
+  let succ := loc s!"{f.fid}_succeeds_from"
+  let meetsF := loc s!"{f.fid}_meets_from"
+  let modSpec := id' (mod ++ `spec)
+  let b := id' bundleRef
+  let n := num f.arity
+  -- `certify_vc` introduces the caller of a goal from every caller (with `a % 2 ^ 256 = a`) itself.
+  let ds ← lemmas #[treeFrom, specId, modSpec, b, ← `(SolidCore.Spec.ctxAt)]
+  let ds0 ← lemmas #[treeFrom, specId, ← `(SolidCore.Spec.FnSpec.noSucc), modSpec, b, ← `(SolidCore.Spec.ctxAt)]
+  let mut out : Array (String × Syntax) := #[]
   if f.nsi > 0 then
     out := out.push ("meets0_from", ← `(theorem $meets0 : TreeMeetsFrom spec ($specId).noSucc $n $treeFrom := by
         certify_meets [$ds0,*]))
@@ -535,9 +527,38 @@ def fromCmds (cfg : Config) (mod : Name) (bundleRef : Name) (f : Fn) (payable : 
   else
     out := out.push ("meets_from", ← `(theorem $meetsF : TreeMeetsFrom spec $specId $n $treeFrom := by
         certify_meets [$ds,*]))
-  out := out.push ("value_refuses", ← `(theorem $vr : ValueRefuses spec $specId := by
-      intro a v iargs pre hv0 hv hne hsat
-      certify_vc [$dsV,*]))
+  return out.push ("value_refuses", ← refusalCmd mod bundleRef f)
+
+/-- `--any-caller`: `F_erase_from?`, its kernel check, and unless `tree_only` the spec from every
+caller at every value (spec_connect.py's `from_block`); `F_tree_from` is added before, as data. -/
+def fromCmds (cfg : Config) (mod : Name) (bundleRef : Name) (f : Fn) (payable : Bool)
+    (ws : Option (List Nat)) (treeOnly : Bool) : CommandElabM (Array (String × Syntax)) := do
+  let ns := cfg.namespace
+  let contract := id' (ns ++ `contract?)
+  let fuel := id' (ns ++ `fuel)
+  let us := usingIds cfg
+  let fnId := loc s!"fn_{f.fid}"
+  let specId := loc s!"{f.fid}_spec"
+  let treeFrom := loc s!"{f.fid}_tree_from"
+  let eraseQ := loc s!"{f.fid}_erase_from?"
+  let eraseEq := loc s!"{f.fid}_erase_from_eq"
+  let meetsF := loc s!"{f.fid}_meets_from"
+  let vr := loc s!"{f.fid}_value_refuses"
+  let holdsF := loc s!"{f.fid}_holds_from"
+  let pay : Term ← if payable then `(true) else `(false)
+  let wsl : Term ← match ws with
+    | none => `(none)
+    | some l => do `(some $(← numList l))
+  let n := num f.arity
+  let mut out : Array (String × Syntax) := #[
+    ("erase_from", ← `(def $eraseQ : Option (Nat × Option Tree × Bool × Option (List Nat)) :=
+        match $contract:ident with
+        | .ok c => (c.core.findFunctionBySelector? ($fnId).sel).map fun f =>
+            (f.params.length, eraseFnSym (envOf c.core) $fuel f, f.payable, widthsOf f.params f.paramAbiCleanups)
+        | .error _ => none)),
+    ("erase_from_eq", ← `(kernel_rfl $eraseEq $eraseQ (some ($n, some $treeFrom, $pay, $wsl)) using $us*))]
+  if treeOnly then return out
+  out := out ++ (← fromTreeCmds mod bundleRef f)
   out := out.push ("holds_from", ← `(theorem $holdsF {c : SolidCore.Solidity.TypeCheck.CheckedContract} (hc : $contract = .ok c)
         (step : GhostStep) (hstep : ∀ call, valueScope $fnId deployed call → ∀ g, step call g = g) :
         ∀ a, a < 2 ^ 160 → a ≠ selfAddress →

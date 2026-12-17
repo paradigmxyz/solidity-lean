@@ -166,6 +166,7 @@ theorem abi_cleanA {A : Val → Prop} {c : TypeCheck.CheckedContract} {sel : Nat
       obtain ⟨bs, hbs, rfl⟩ := hT'
       simp [FunctionDef.callBodyResult, RevertData.untagFixedBytes, Fail.data, encode_error τ _ hbs,
         Source.observe, Tree.eval, Res.obs, hτs, hcs]
+  | raised _ => simp [leafTree] at hT'
 
 /-- info: 'Verify.LoopSource.Multi.abi_cleanA' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in

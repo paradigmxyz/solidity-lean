@@ -123,8 +123,12 @@ structure Plan where
 def Plan.text (p : Plan) : String :=
   String.join <| (p.names.zip p.groups).toList.map fun (n, g) => s!"{n} {g} {kindOf p.closure[n]!}\n"
 
-/-- One shard's kernel replay: its exit status and its report. -/
-def runShard (p : Plan) (k n : Nat) : IO (UInt32 × String × Array Name) := do
+/-- Inspect the declarations actually replayed before reporting success. The check
+can only reject, never change what the kernel sees. -/
+private def runFrom (p : Plan) (k n : Nat) (initial : Kernel.Environment)
+    (inherited : Std.HashMap Name ConstantInfo)
+    (inspect : (Name → Option ConstantInfo) → Except String Unit) :
+    IO (UInt32 × String × Array Name) := do
   let mut out := p.header
   unless p.bad.isEmpty do
     out := out ++ s!"replay: the closure of {p.thm} holds axioms beyond propext, Classical.choice and Quot.sound: {p.bad}\n"
@@ -134,6 +138,24 @@ def runShard (p : Plan) (k n : Nat) : IO (UInt32 × String × Array Name) := do
   let mut proofs : Array Name := #[]
   for nm in p.names, g in p.groups do
     let ci := p.closure[nm]!
+    if let some checked := inherited[nm]? then
+      -- These exact declarations were replayed by this command. A
+      -- proof belonging to a different shard is never in this set.
+      unless k == 0 && n == 1 && ci == checked do
+        return (1, out ++ s!"replay: inconsistent common declaration {nm}\n", #[])
+      if ci matches .thmInfo _ then proofs := proofs.push nm
+      continue
+    if !inherited.isEmpty then
+      if let some generated := initial.find? nm then
+        -- Replaying a shared nested inductive generates auxiliary
+        -- recursors even if only one job mentions them. Compare the
+        -- entire recursor, then submit it to the kernel replay below
+        -- as well. Never inherit a theorem or any other extra name.
+        match generated, ci with
+        | .recInfo a, .recInfo b =>
+          unless a == b do
+            return (1, out ++ s!"replay: inconsistent generated recursor {nm}\n", #[])
+        | _, _ => return (1, out ++ s!"replay: unexpected common declaration {nm}\n", #[])
     match ci with
     | .thmInfo t =>
       if mine g then
@@ -143,8 +165,7 @@ def runShard (p : Plan) (k n : Nat) : IO (UInt32 × String × Array Name) := do
         check := check.insert nm (.axiomInfo { toConstantVal := t.toConstantVal, isUnsafe := false })
     | _ => check := check.insert nm ci
   out := out ++ s!"SHARD {k} {n} {proofs.size} theorem proofs to check\n"
-  let kenv := (← mkEmptyEnvironment).toKernelEnv
-  let replayed ← try kenv.replay check catch e =>
+  let replayed ← try initial.replay check catch e =>
     return ((1 : UInt32), out ++ s!"replay: the kernel rejects the closure of {p.thm}: {e}\n", proofs)
   for nm in p.names do
     unless (replayed.find? nm).isSome do
@@ -160,29 +181,104 @@ def runShard (p : Plan) (k n : Nat) : IO (UInt32 × String × Array Name) := do
         | return ((1 : UInt32), out ++ s!"replay: the companion {c} is not a theorem of the replayed environment\n", proofs)
       unless t.type == .const cs [] do
         return ((1 : UInt32), out ++ s!"replay: the replayed type of the companion {c} is not exactly {cs}\n", proofs)
+  if let .error e := inspect (fun name => replayed.find? name) then
+    return ((1 : UInt32), out ++ s!"replay: {e}\n", proofs)
   out := out ++ s!"REPLAYED {p.names.size} constants, {proofs.size} theorem proofs, of the closure of {p.thm} (shard {k} of {n})\n"
   return ((0 : UInt32), out, proofs)
 
+/-- Start the ordinary replay with no declarations. The alternative below
+also starts empty and never accepts a serialized environment. -/
+def runShardChecking (p : Plan) (k n : Nat)
+    (inspect : (Name → Option ConstantInfo) → Except String Unit) :
+    IO (UInt32 × String × Array Name) := do
+  runFrom p k n (← mkEmptyEnvironment).toKernelEnv {} inspect
+
+structure ReplayJob where
+  plan : Plan
+  inspect : (Name → Option ConstantInfo) → Except String Unit
+
+structure ReplayResult where
+  log : String
+  proofs : Array Name
+  milliseconds : Nat
+
+structure Together where
+  sharedConstants : Nat
+  sharedProofs : Nat
+  sharedMs : Nat
+  results : Array ReplayResult
+
+/-- Intersect *library* declarations only. Never share a received proof,
+even if two submitters chose the same names. The intersection must itself
+be a closed dependency graph, including every mutual inductive block. -/
+private def intersection (library : Environment) (jobs : Array ReplayJob) :
+    Except String (Std.HashMap Name ConstantInfo) := do
+  let some first := jobs[0]? | throw "empty replay group"
+  for job in jobs do
+    unless job.plan.bad.isEmpty do throw "forbidden axioms in replay group"
+  let mut common := {}
+  for name in first.plan.names do
+    let some ci := library.find? name | continue
+    unless jobs.all (fun j => j.plan.closure[name]? == some ci) do continue
+    if ci.isUnsafe || ci.isPartial || ci.name != name then
+      throw s!"invalid common declaration {name}"
+    if ci matches .axiomInfo _ then
+      unless allowedAxioms.contains name do throw s!"forbidden common axiom {name}"
+    common := common.insert name ci
+  for (name, ci) in common do
+    for dep in neighbours (fun n => common[n]?) ci do
+      unless common.contains dep do throw s!"common dependency missing: {name} needs {dep}"
+  return common
+
+/-- Recheck several independent closed proofs. The only work shared is
+the common subgraph, replayed once from an empty kernel *now*. Each
+remainder starts with that exact same immutable prefix, never the result
+of another job. No shard assumptions, persistent cache or imported proof
+environment are used. Only report success after every inspection. -/
+def runTogether (library : Environment) (jobs : Array ReplayJob) : IO Together := do
+  let t ← IO.monoMsNow
+  let common ← IO.ofExcept (intersection library jobs)
+  let base ← (← mkEmptyEnvironment).toKernelEnv.replay common
+  let mut count := 0
+  for (name, ci) in common do
+    unless (base.find? name).isSome do throw (IO.userError s!"unreplayed declaration {name}")
+    if ci matches .thmInfo _ then
+      let some (.thmInfo _) := base.find? name | throw (IO.userError s!"unreplayed proof {name}")
+      count := count + 1
+  let sharedMs := (← IO.monoMsNow) - t
+  let mut results := #[]
+  for j in jobs do
+    let start ← IO.monoMsNow
+    let (exit, log, proofs) ← runFrom j.plan 0 1 base common j.inspect
+    unless exit == 0 do throw (IO.userError log)
+    results := results.push { log, proofs, milliseconds := (← IO.monoMsNow) - start }
+  return ⟨common.size, count, sharedMs, results⟩
+
+/-- One shard's kernel replay: its exit status and its report. -/
+def runShard (p : Plan) (k n : Nat) : IO (UInt32 × String × Array Name) :=
+  runShardChecking p k n fun _ => .ok ()
+
 /-- The plan of a replay, or why there is none. -/
-def plan (env : Environment) (thm stmt : Name) (tamper : Option (Name × Name)) (omitted : Option Name) :
+def planWith (find : Name → Option ConstantInfo) (thm stmt : Name)
+    (tamper : Option (Name × Name)) (omitted : Option Name) :
     Except String Plan := do
-  let some root := env.find? thm | throw s!"the environment has no constant {thm}"
+  let some root := find thm | throw s!"the environment has no constant {thm}"
   let .thmInfo rootThm := root | throw s!"{thm} is not a theorem"
   unless rootThm.type == .const stmt [] do
     throw s!"the type of {thm} is not exactly {stmt}: {rootThm.type}"
-  let mut closure ← closureOf env thm
-  let some stmtSha := Certify.Audit.statementSha256? env stmt
+  let mut closure ← closureOf find thm
+  let some stmtSha := Certify.Audit.statementSha256With? find stmt
     | throw s!"{stmt} is not a definition with a value"
   let mut header := s!"STATEMENT_SHA256 {stmtSha}\n"
   -- The non-vacuity companion, NS.satisfiable : NS.Satisfiable beside NS.final, is replayed with
   -- it: the closure is the union of both, accounted as one. A replay without it is refused.
   let compThm := thm.getPrefix ++ `satisfiable
   let compStmt := thm.getPrefix ++ `Satisfiable
-  let companion? ← match env.find? compThm with
+  let companion? ← match find compThm with
     | some (.thmInfo ct) =>
       unless ct.type == .const compStmt [] do
         throw s!"the type of the companion {compThm} is not exactly {compStmt}: {ct.type}"
-      for (n, ci) in ← closureOf env compThm do
+      for (n, ci) in ← closureOf find compThm do
         closure := closure.insert n ci
       header := header ++ s!"COMPANION {compThm} : {compStmt}\n"
       pure (some (compThm, compStmt))
@@ -191,7 +287,7 @@ def plan (env : Environment) (thm stmt : Name) (tamper : Option (Name × Name)) 
     | none => throw s!"the non-vacuity companion {compThm} : {compStmt} is missing: a published theorem is replayed with it"
   if let some (n, d) := tamper then
     let some (.thmInfo t) := closure[n]? | throw s!"--tamper: {n} is not a theorem of the closure"
-    let some (.thmInfo dt) := env.find? d | throw s!"--tamper: {d} is not a theorem"
+    let some (.thmInfo dt) := find d | throw s!"--tamper: {d} is not a theorem"
     closure := closure.insert n (.thmInfo { t with value := dt.value })
     header := header ++ s!"TEST tampered {n} with the proof of {d}\n"
   if let some n := omitted then
@@ -200,7 +296,7 @@ def plan (env : Environment) (thm stmt : Name) (tamper : Option (Name × Name)) 
     header := header ++ s!"TEST omitted {n}\n"
   -- Sorted by printed name, the order the accounting checks.
   let names := closure.toArray.map (·.1) |>.qsort fun a b => a.toString < b.toString
-  let groups := names.map fun n => groupOf env closure[n]!
+  let groups := names.map fun n => groupOf find closure[n]!
   let mut idx : Std.HashMap Name Nat := {}
   for g in groups do
     unless idx.contains g do idx := idx.insert g idx.size
@@ -208,8 +304,13 @@ def plan (env : Environment) (thm stmt : Name) (tamper : Option (Name × Name)) 
   let axs := names.filter fun n => closure[n]! matches .axiomInfo _
   header := header ++ s!"AXIOMS {axs.toList}\n"
   let bad := axs.toList.filter fun a => !allowedAxioms.contains a
-  let companion := companion?.map fun (c, cs) => (c, cs, groupOf env closure[c]!)
-  return { thm, stmt, rootGroup := groupOf env root, closure, names, groups, idx, header, bad, companion }
+  let companion := companion?.map fun (c, cs) => (c, cs, groupOf find closure[c]!)
+  return { thm, stmt, rootGroup := groupOf find root, closure, names, groups, idx, header, bad, companion }
+
+/-- Resolve all dependencies in the imported environment. -/
+def plan (env : Environment) (thm stmt : Name) (tamper : Option (Name × Name)) (omitted : Option Name) :
+    Except String Plan :=
+  planWith (fun n => env.find? n) thm stmt tamper omitted
 
 /-! ## The accounting -/
 

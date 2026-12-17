@@ -137,6 +137,7 @@ def wT : W → CommandElabM Term
   | .lit n => `(($(nlit n) : EvmRules.Word))
   | .storage c => `(s.storage ($(hexLit c) : EvmRules.Word))
   | .mload c => `(s.memory.load $(nlit c))
+  | .calldata c => `(calldataWord call $(nlit c))
 
 def tyT : Ty → CommandElabM Term
   | .word => `(EvmRules.Word)

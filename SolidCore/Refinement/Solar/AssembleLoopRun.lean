@@ -56,13 +56,13 @@ open SolarTV.EVM.Program in
 /-- EthLib runs the code from a block's offset as SolarTV runs the program from that block, over
 steps monotone in gas, with gas for `fuel` blocks of the run: to SolarTV's result when it ends within
 them, and with the measure lowered by `fuel` when it does not. -/
-theorem run_simL {p : Assemble.Program} {c : Cert} {mx : List Nat} {code : ByteArray}
+theorem run_simLAt {p : Assemble.Program} {c : Cert} {mx : List Nat} {code : ByteArray}
     (G : GlobL p c mx code)
     {o : SolarTV.Machine.Oracle} {call : SolarTV.Call} {msg : Message .fusaka} {ss0 : Substate}
     (hdata : msg.data = call.calldata) (hvalue : msg.value = BitVec.ofNat 256 call.callvalue)
     (hstatic : msg.isStatic = false) (hself : msg.currentTarget = Target.address selfAddress)
-    (hcaller : msg.caller = Target.address callerAddress) (ho : c.env = true → OracleOk o)
-    (hbenv : msg.blockEnv = Target.blockEnv) (htx : msg.txEnv = Target.txEnv)
+    {a : Nat} (hcaller : msg.caller = Target.address a) (ho : c.env = true → OracleOkAt a o)
+    (hbenv : msg.blockEnv = Target.blockEnv) (htx : c.reads = true → msg.txEnv = Target.txEnv)
     (he : c.reads = true → EnvOk o) :
     ∀ (fuel b : Nat) (S T : List Word) (s : SolarTV.Machine.State) (pc : Nat) (M : ByteArray)
       (g : Nat) (st : State.TransactionState) (ss : Substate),
@@ -111,7 +111,7 @@ theorem run_simL {p : Assemble.Program} {c : Cert} {mx : List Nat} {code : ByteA
           simp only [ht, Bool.false_eq_true, ite_false, List.nil_append] at E'
           exact ⟨pc, g, Triple.of_imp fun _ h => h, by simp only [ht, Bool.false_eq_true, ite_false]; omega,
             ⟨E'.seg, by omega, by omega, E'.le_top, E'.mem⟩⟩
-      have hsim := exec_simL (o := o) G.toT hdata hvalue hstatic hself hcaller ho hbenv (fun _ => htx) he b hb (fuel * bmax c)
+      have hsim := exec_simL (o := o) G.toT hdata hvalue hstatic hself hcaller ho hbenv htx he b hb (fuel * bmax c)
         p.blocks[b] (c.need b) [] (c.entry b) S T _ s pc1 M g1 st ss hblock hn (by omega)
         (KR.nil _) hR I1 R
       simp only [SolarTV.Machine.iterate, block, hblk]
@@ -122,7 +122,7 @@ theorem run_simL {p : Assemble.Program} {c : Cert} {mx : List Nat} {code : ByteA
         subst hr
         exact SpecG.seq hlabel hsim
       · obtain ⟨⟨htle, hneedt, hj⟩, pc', T', M', g', st', ss', hh, hR', E', R'⟩ := hsim
-        have IH := run_simL G hdata hvalue hstatic hself hcaller ho hbenv htx he fuel t S' T' s' pc' M' g' st' ss'
+        have IH := run_simLAt G hdata hvalue hstatic hself hcaller ho hbenv htx he fuel t S' T' s' pc' M' g' st' ss'
           htle hneedt hR' E' R'
         refine ⟨fun r hr => SpecG.seq (Triple.seq hlabel hh) (IH.1 r hr), fun hr evm hp => ?_⟩
         obtain ⟨e1, r1, he1⟩ := hlabel evm hp
@@ -144,5 +144,28 @@ theorem run_simL {p : Assemble.Program} {c : Cert} {mx : List Nat} {code : ByteA
       have hpc := hseg.nil_end
       exact SpecG.consequence (stop_of_size_leG (by omega))
         (fun _ h => h) fun evm h => postL_stop R hself evm h
+
+open SolarTV.EVM.Program in
+/-- Specialization to the default caller and transaction. -/
+theorem run_simL {p : Assemble.Program} {c : Cert} {mx : List Nat} {code : ByteArray}
+    (G : GlobL p c mx code)
+    {o : SolarTV.Machine.Oracle} {call : SolarTV.Call} {msg : Message .fusaka} {ss0 : Substate}
+    (hdata : msg.data = call.calldata) (hvalue : msg.value = BitVec.ofNat 256 call.callvalue)
+    (hstatic : msg.isStatic = false) (hself : msg.currentTarget = Target.address selfAddress)
+    (hcaller : msg.caller = Target.address callerAddress) (ho : c.env = true → OracleOk o)
+    (hbenv : msg.blockEnv = Target.blockEnv) (htx : msg.txEnv = Target.txEnv)
+    (he : c.reads = true → EnvOk o) :
+    ∀ (fuel b : Nat) (S T : List Word) (s : SolarTV.Machine.State) (pc : Nat) (M : ByteArray)
+      (g : Nat) (st : State.TransactionState) (ss : Substate),
+      b ≤ p.blocks.length → (b < p.blocks.length → c.need b ≤ S.length ∧ S.length ≤ maxH mx b) →
+      SR c (c.entry b) S T →
+      EntryL c code call (lowerFrom p c b (p.blocks.drop b)) (fuel * bmax c) pc s M g →
+      Rel msg ss0 st ss s →
+      (∀ r, SolarTV.Machine.iterate (block o call p) fuel (b, S, s) = some r →
+        SpecG .fusaka (At code msg pc T M g st ss .empty) (PostL call msg.currentTarget ss0 r.2 r.1)) ∧
+      (SolarTV.Machine.iterate (block o call p) fuel (b, S, s) = none →
+        Triple (StepG .fusaka) (At code msg pc T M g st ss .empty)
+          (fun z => 2 * ((p.blocks.length + 2) * z.gas) + fuel ≤ meas p c g b)) :=
+  run_simLAt G hdata hvalue hstatic hself hcaller ho hbenv (fun _ => htx) he
 
 end SolidCore.Refinement.Solar.AssembleLoop

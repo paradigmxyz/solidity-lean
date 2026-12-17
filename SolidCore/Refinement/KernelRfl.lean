@@ -41,6 +41,9 @@ structure SubstState where
   /-- Copies, by shared copy name: the copy and whether it reaches a replaced constant. -/
   done : Std.HashMap Name (Option (Expr × Bool)) := {}
   added : Nat := 0
+  /-- Parameters shared by the replacements and the copies reaching them.
+  Each replacement `r` must have a theorem `r.eq` with the same parameters. -/
+  params : Array Expr := #[]
 
 /-- The copy of the instance `x` and whether it reaches a replaced constant: `x`'s
 replacement, an existing copy (a shared one only when `x` reaches no replaced
@@ -48,7 +51,8 @@ constant), else a new copy. -/
 partial def cloneSubst (x : Expr) : StateRefT SubstState MetaM (Option (Expr × Bool)) := do
   let c := x.constName!
   let ls := x.constLevels!
-  if let some b := (← get).subst[c]? then return some (mkConst b, true)
+  if let some b := (← get).subst[c]? then
+    return some (mkAppN (mkConst b) (← get).params, true)
   let shared := cloneName c ls
   if let some r := (← get).done[shared]? then return r
   -- Constants are acyclic, so this placeholder is never read for x itself.
@@ -79,6 +83,7 @@ partial def cloneSubst (x : Expr) : StateRefT SubstState MetaM (Option (Expr × 
     if uses then casts := casts.push y
   if !target && as.isEmpty then return none
   let s ← get
+  let params := if tainted then s.params else #[]
   let mut r : Option Expr := none
   let names := if tainted then [s.pre ++ shared] else [shared, s.modPre ++ shared, s.pre ++ shared]
   for n in names do
@@ -87,9 +92,10 @@ partial def cloneSubst (x : Expr) : StateRefT SubstState MetaM (Option (Expr × 
     | some e => pure e
     | none => do
       let name := s.pre ++ shared
-      (build x name type value target as bs casts).run' { pre := s.pre }
+      (build x name type value target as bs casts params).run' { pre := s.pre }
       modify fun s => { s with added := s.added + 1 }
       pure (mkConst name)
+  let e := mkAppN e params
   modify fun s => { s with done := s.done.insert shared (some (e, tainted)) }
   return some (e, tainted)
 

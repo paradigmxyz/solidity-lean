@@ -11,6 +11,10 @@ local hypotheses added to the definitions it unfolds, and the same closing tacti
 the same statement, `TreeSucceeds b fs ctx n T` (or `TreeSucceedsAt`, after its caller's
 `intro`), wherever `tree_succeeds` does and also where a step is idle.
 
+Use all three hypotheses of success. A requirement or invariant can, for
+example, establish that the checked addition on the success path cannot
+overflow. These facts are never assumed on the translation path itself.
+
 Each simplification step may take up to four million steps (simp's default is 100000): a function
 that checks several multiplications unfolds into a tree whose case split exceeds the default. The
 last step also tries `mul_close` (MulFacts.lean: products of words and solc's checked
@@ -41,12 +45,12 @@ macro "tree_succeeds_try" "[" ds:Lean.Parser.Tactic.simpLemma,* "]" : tactic => 
     evalList, slotOf, mkEnv, Env.cur, Env.bind, BinOp.apply, Ty.ofBits, toWord, List.getD_cons_zero,
     List.getD_cons_succ, List.lookup, ofProp_ne_zero, ite_true, ite_false, Bool.false_eq_true,
     Nat.zero_mod, hst, beq_self_eq_true, Ty.InRange, Option.getD_some, forall_int_range, Nat.cast_ofNat,
-    Int.reducePow] at hsi
-  all_goals try simp (config := { maxSteps := 4000000 }) only [wordMod, Nat.reducePow] at hsi
+    Int.reducePow] at hreq hinv hsi
+  all_goals try simp (config := { maxSteps := 4000000 }) only [wordMod, Nat.reducePow] at hreq hinv hsi
   all_goals try simp (config := { maxSteps := 4000000 }) (disch := first | exact hs _ | omega) only [Nat.cast_ofNat,
     Int.reduceMod, Int.reduceToNat, Nat.mod_eq_of_lt, toNat_natCast_emod, toNat_ofNat_emod,
     toNat_zero_emod, toNat_one_emod, wordMod, Nat.reducePow, Nat.reduceMul, Nat.reduceMod, Nat.div_one,
-    Nat.reduceDiv, Int.reducePow] at hsi
+    Nat.reduceDiv, Int.reducePow] at hreq hinv hsi
   all_goals ((try split_ifs) <;> (try rfl) <;> first | omega | mul_close | (simp_all; done) | (simp_all; omega) | spec_word_close | (simp_all; spec_word_close) | packed_close)))
 
 end SolidCore.Spec

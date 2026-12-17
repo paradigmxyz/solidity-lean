@@ -111,35 +111,43 @@ inductive Tok where
 /-- The single-byte symbols: `{ } ( ) ; = . ,`. -/
 def singleSyms : List Nat := [123, 125, 40, 41, 59, 61, 46, 44]
 
-/-- The tokens of the bytes, with fuel (each step consumes a byte; `lex` gives enough). -/
-def lexF : Nat → List Nat → Option (List Tok)
+/-- The tokens of the bytes, with fuel (each step consumes at least the
+head on the standard path; an extension is bounded by the same fuel). -/
+def lexWith (symbol : Nat → List Nat → Option (Tok × List Nat)) : Nat → List Nat → Option (List Tok)
   | 0, _ => none
   | _ + 1, [] => some []
   | n + 1, c :: cs =>
-    if isSpace c then lexF n cs
+    if isSpace c then lexWith symbol n cs
     else if c == 47 then
       match cs with
       | 47 :: 47 :: rest =>
         let (line, rest') := rest.span (· != 10)
-        (Tok.doc line :: ·) <$> lexF n rest'
-      | 47 :: rest => lexF n (rest.dropWhile (· != 10))
-      | _ => none
+        (Tok.doc line :: ·) <$> lexWith symbol n rest'
+      | 47 :: rest => lexWith symbol n (rest.dropWhile (· != 10))
+      | _ => do
+        let (t, rest) ← symbol c cs
+        return t :: (← lexWith symbol n rest)
     else if isAlpha c then
       let (w, rest) := cs.span isAlnum
       if c :: w == kwPragma then
         let (name, rest) := (dropSpaces rest).span isAlnum
         let (val, rest) := (dropSpaces rest).span (· != 59)
         match rest with
-        | 59 :: rest => (Tok.pragma name (trimRight val) :: ·) <$> lexF n rest
+        | 59 :: rest => (Tok.pragma name (trimRight val) :: ·) <$> lexWith symbol n rest
         | _ => none
-      else (Tok.ident (c :: w) :: ·) <$> lexF n rest
+      else (Tok.ident (c :: w) :: ·) <$> lexWith symbol n rest
     else if isDigit c then
       let (w, rest) := cs.span isDigit
-      if rest.head?.any isAlpha then none else (Tok.num (c :: w) :: ·) <$> lexF n rest
-    else if c == 61 && cs.head? == some 61 then (Tok.sym [61, 61] :: ·) <$> lexF n cs.tail
-    else if c == 38 && cs.head? == some 38 then (Tok.sym [38, 38] :: ·) <$> lexF n cs.tail
-    else if singleSyms.contains c then (Tok.sym [c] :: ·) <$> lexF n cs
+      if rest.head?.any isAlpha then none else (Tok.num (c :: w) :: ·) <$> lexWith symbol n rest
+    else if let some (t, rest) := symbol c cs then (t :: ·) <$> lexWith symbol n rest
+    else if c == 61 && cs.head? == some 61 then (Tok.sym [61, 61] :: ·) <$> lexWith symbol n cs.tail
+    else if c == 38 && cs.head? == some 38 then (Tok.sym [38, 38] :: ·) <$> lexWith symbol n cs.tail
+    else if singleSyms.contains c then (Tok.sym [c] :: ·) <$> lexWith symbol n cs
     else none
+
+/-- G0 has exactly the original vocabulary; other readers can share
+the handling of whitespace, comments, numbers and pragma directives. -/
+def lexF := lexWith (fun _ _ => none)
 
 def lex (l : List Nat) : Option (List Tok) := lexF (l.length + 1) l
 

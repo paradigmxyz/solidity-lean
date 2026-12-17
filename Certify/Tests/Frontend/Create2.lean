@@ -1,6 +1,6 @@
 import Certify.Frontend
 
-/-! The one inline assembly shape the front end covers (`target := create2(...)`) is classified
+/-! The separate create2 shape of inline assembly (`target := create2(...)`) is classified
 field by field before the translation reads it: solc's AST (pinned solc 0.8.35) of it is
 translated, and the same AST with a field nobody classified in its Yul block (`unreviewed`, a
 scalar or an unknown node) or in one of its external references is refused, where the guard

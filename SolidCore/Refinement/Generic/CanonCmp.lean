@@ -13,6 +13,7 @@ pass over the canonical form, `Tree.cmpCanon`, which spells every comparison one
   `iszero (gt x (c - 1))` (`0` when `c = 0`). That is the spelling `Facts.bound` reads, so a later
   `Tree.canon` bounds the word on the branch, and a dominated overflow test such as the checked
   add's `lt (x + 1) x` under `lt x max` folds to `0` (`sLt`).
+* `eq x 0` (either side) is `iszero x`; a double zero test is `gt x 0`.
 * `eq x max` (either side), for the largest word `max`, is `gt x (max - 1)`.
 
 A branch on `iszero c` then takes the swapped sides (`Tree.canon`'s `splitNeg`), so
@@ -23,9 +24,6 @@ test and one `eq x max`. Each rewrite keeps a word's value (`WExpr.eval_cmp`), s
 `Tree.agree` is the check a stage would use: the old comparison, or the new one when the old one
 fails, so everything the old comparison accepts it accepts.
 
-This is a leaf: nothing imports it at its commit, so it changes no other module's closure. Using it
-in a stage changes `Stage.lean` and `StageFrom.lean` (their `t1.canon.beq t2.canon`), and with them every
-module that imports them.
 -/
 
 namespace SolidCore.Refinement.Generic
@@ -42,9 +40,11 @@ def cmpBin : BinOp → WExpr → WExpr → WExpr
   | .lt, .lit c, b =>
     if c % wordSize = maxWord then .lit 0 else .bin .gt b (.lit (c % wordSize))
   | .eq, a, .lit m =>
-    if m % wordSize = maxWord then .bin .gt a (.lit (maxWord - 1)) else .bin .eq a (.lit m)
+    if m % wordSize = 0 then .un .iszero a
+    else if m % wordSize = maxWord then .bin .gt a (.lit (maxWord - 1)) else .bin .eq a (.lit m)
   | .eq, .lit m, a =>
-    if m % wordSize = maxWord then .bin .gt a (.lit (maxWord - 1)) else .bin .eq (.lit m) a
+    if m % wordSize = 0 then .un .iszero a
+    else if m % wordSize = maxWord then .bin .gt a (.lit (maxWord - 1)) else .bin .eq (.lit m) a
   | op, a, b => .bin op a b
 
 theorem cmpBin_eval (ρ : Val) (op : BinOp) (a b : WExpr) :
@@ -53,46 +53,25 @@ theorem cmpBin_eval (ρ : Val) (op : BinOp) (a b : WExpr) :
   have hb := b.eval_lt ρ
   have hW : (1 : Nat) < wordSize := by decide
   unfold cmpBin
-  split <;> (try split) <;>
+  split <;> (repeat' split) <;>
     simp only [WExpr.eval] at * <;>
     simp only [BinOp.eval, UnOp.eval] at * <;>
     simp only [maxWord, wordSize] at * <;>
     (repeat' split) <;> omega
 
-/-- A unary operation on a rewritten operand, in the one spelling: `iszero (eq a 0)` (either side)
-is `gt a 0`, the spelling of a strict comparison against a constant (solar's MIR writes
-`gt(x, 0)` as `iszero(eq(x, 0))`). -/
+/-- A double zero test converts a word to a Boolean. It does not return the
+original word, which need not have been zero or one. -/
 def cmpUn : UnOp → WExpr → WExpr
-  | .iszero, .bin .eq a (.lit z) =>
-    if z % wordSize = 0 then .bin .gt a (.lit 0) else .un .iszero (.bin .eq a (.lit z))
-  | .iszero, .bin .eq (.lit z) a =>
-    if z % wordSize = 0 then .bin .gt a (.lit 0) else .un .iszero (.bin .eq (.lit z) a)
+  | .iszero, .un .iszero a => .bin .gt a (.lit 0)
   | op, a => .un op a
 
 theorem cmpUn_eval (ρ : Val) (op : UnOp) (a : WExpr) :
     (cmpUn op a).eval ρ = (WExpr.un op a).eval ρ := by
-  have h1 : 1 % wordSize = 1 := Nat.mod_eq_of_lt (by unfold wordSize; omega)
   unfold cmpUn
   split
-  · rename_i a z
-    split
-    · rename_i hz
-      by_cases h0 : a.eval ρ = 0
-      · simp [WExpr.eval, BinOp.eval, UnOp.eval, h0, hz]
-      · have hp : 0 < a.eval ρ := Nat.pos_of_ne_zero h0
-        simp [WExpr.eval, BinOp.eval, UnOp.eval, h0, hz, hp, h1]
-    · rfl
-  · rename_i z a _
-    split
-    · rename_i hz
-      by_cases h0 : a.eval ρ = 0
-      · simp [WExpr.eval, BinOp.eval, UnOp.eval, h0, hz]
-      · have hp : 0 < a.eval ρ := Nat.pos_of_ne_zero h0
-        have hne : ¬ (0 = a.eval ρ) := fun h => h0 h.symm
-        simp [WExpr.eval, BinOp.eval, UnOp.eval, hne, hz, hp, h1]
-    · rfl
+  · rename_i x
+    by_cases h : x.eval ρ = 0 <;> simp [WExpr.eval, BinOp.eval, UnOp.eval, wordSize, h, Nat.pos_iff_ne_zero]
   · rfl
-
 /-- Every comparison of a word in the one spelling, bottom up. -/
 def WExpr.cmp : WExpr → WExpr
   | .lit n => .lit n
@@ -158,7 +137,7 @@ theorem Tree.eval_canonCmp (ρ : Val) (T : Tree) : T.canonCmp.eval ρ = T.eval �
 
 /-! ## Checked arithmetic in one spelling, and a select as a branch
 
-Three more spellings of one word, SolidCore's check against solar's (`arithBin`, bottom up in
+Equivalent spellings of a word, SolidCore's check against solar's (`arithBin`, bottom up in
 `WExpr.arith`):
 
 * `lt (add x 1) x`, the overflow check of a checked `x + 1`, is `iszero (add x 1)`: `x + 1`
@@ -167,10 +146,13 @@ Three more spellings of one word, SolidCore's check against solar's (`arithBin`,
   `c` once `iszero c` folds, is `iszero (gt a (maxWord / c))`: `a * c` does not wrap exactly
   when `a ≤ maxWord / c`, solar's range check.
 * `add a a` is `mul a 2`.
+* Equality with the low bits of a word is a range check against the same mask.
+* A constant logical shift is a multiply or unsigned divide by a power of two.
+  Normalizing it before comparing the products handles overflow checks in either order.
 
-`Tree.unsel` splits a halt whose output holds `mul x (iszero c)` (solar's branch-free
-`c ? 0 : x`) into a branch on `c`: the output with the word `0` where `c` holds and `x` where
-it does not, as the source's `if` spells it. `Tree.canonArith` applies both to the comparison
+`Tree.unsel` splits a returned select into a branch. It also recognizes the
+branch-free forms `x * iszero(c)` and `y + (x - y) * c` (with a Boolean multiplier).
+`Tree.canonArith` applies both to the comparison
 form and brings it to canonical form again. Each rewrite keeps every word's value and every
 call's result (`WExpr.eval_arith`, `Tree.eval_unsel`). -/
 
@@ -189,10 +171,36 @@ def arithEq (a b : WExpr) : Option WExpr :=
     else none
   | _ => none
 
-/-- One of the three arithmetic spellings, when it applies. -/
+/-- Checking equality with the low bits is an unsigned range check.
+Do not apply it to an arbitrary bit mask, even if it has the right width. -/
+def maskRange (x mask b : WExpr) : Option WExpr := do
+  let k ← mask.lit?
+  let m := k % wordSize
+  if x = b ∧ m + 1 = 2 ^ (m + 1).log2 then
+    return .un .iszero (.bin .gt x (.lit m))
+  else none
+
+def maskedEq : WExpr → WExpr → Option WExpr
+  | .bin .and x m, b => maskRange x m b <|> maskRange m x b
+  | _, _ => none
+
+def arithOrdered (a b : WExpr) : Option WExpr := arithEq a b <|> maskedEq a b
+
+/-- A constant shift is multiplication or unsigned division by a
+power of two. The amount is a word: compare it after reduction and
+never construct a power outside the word range. -/
+def arithShift (op : BinOp) (a b : WExpr) : Option WExpr := do
+  let k ← a.lit?
+  let n := k % wordSize
+  if n < 256 then return .bin op b (.lit (2 ^ n))
+  return .lit 0
+
+/-- An arithmetic spelling, when it applies. -/
 def arithBin : BinOp → WExpr → WExpr → Option WExpr
   | .lt, a, b => arithLt a b
-  | .eq, a, b => arithEq a b
+  | .eq, a, b => arithOrdered a b <|> arithOrdered b a
+  | .shl, a, b => arithShift .mul a b
+  | .shr, a, b => arithShift .div a b
   | .add, a, b => if a = b then some (.bin .mul a (.lit 2)) else none
   | _, _, _ => none
 
@@ -294,11 +302,95 @@ theorem arithEq_eval (ρ : Val) {a b e : WExpr} (h : arithEq a b = some e) :
     | _ => cases op <;> cases m <;> simp [arithEq] at h
   | _ => simp [arithEq] at h
 
+theorem maskRange_eval (ρ : Val) {x m b e : WExpr} (h : maskRange x m b = some e) :
+    e.eval ρ = (WExpr.bin .eq (.bin .and x m) b).eval ρ := by
+  simp only [maskRange, Option.bind_eq_bind, Option.bind_eq_some_iff] at h
+  obtain ⟨k, hk, h⟩ := h
+  have := WExpr.eq_of_lit? hk
+  subst m
+  simp at h
+
+  obtain ⟨⟨rfl, hm⟩, rfl⟩ := h
+  have hm' := Nat.and_two_pow_sub_one_eq_mod (x.eval ρ) (k % wordSize + 1).log2
+  rw [← hm, Nat.add_sub_cancel] at hm'
+  have hfit : x.eval ρ &&& (k % wordSize) < wordSize :=
+    Nat.lt_of_le_of_lt Nat.and_le_left (WExpr.eval_lt ρ x)
+  simp only [WExpr.eval, BinOp.eval, UnOp.eval, Nat.mod_mod, Nat.mod_eq_of_lt hfit]
+  simp only [hm']
+  by_cases hle : k % wordSize < x.eval ρ
+  · have diff : x.eval ρ % (k % wordSize + 1) ≠ x.eval ρ :=
+      Nat.ne_of_lt (Nat.lt_of_lt_of_le (Nat.mod_lt _ (by omega)) hle)
+    simp [hle, diff]
+  · rw [Nat.mod_eq_of_lt (show x.eval ρ < k % wordSize + 1 by omega)]
+    simp [hle]
+
+theorem maskedEq_eval (ρ : Val) {a b e : WExpr} (h : maskedEq a b = some e) :
+    e.eval ρ = (WExpr.bin .eq a b).eval ρ := by
+  cases a <;> try contradiction
+  case bin op x m =>
+    cases op <;> try contradiction
+    simp only [maskedEq] at h
+    cases left : maskRange x m b with
+    | some y =>
+      simp [left] at h
+      exact maskRange_eval ρ (h ▸ left)
+    | none =>
+      simp [left] at h
+      rw [maskRange_eval ρ h]
+      simp only [WExpr.eval, BinOp.eval, Nat.and_comm (m.eval ρ) (x.eval ρ)]
+      rfl
+
+theorem arithOrdered_eval (ρ : Val) {a b e : WExpr} (h : arithOrdered a b = some e) :
+    e.eval ρ = (WExpr.bin .eq a b).eval ρ := by
+  unfold arithOrdered at h
+  cases left : arithEq a b with
+  | some x =>
+    simp [left] at h
+    exact arithEq_eval ρ (h ▸ left)
+  | none =>
+    simp [left] at h
+    exact maskedEq_eval ρ h
+
+theorem arithShift_eval (ρ : Val) {op alt : BinOp} {a b e : WExpr}
+    (hop : (op = .shl ∧ alt = .mul) ∨ (op = .shr ∧ alt = .div))
+    (h : arithShift alt a b = some e) :
+    e.eval ρ = (WExpr.bin op a b).eval ρ := by
+  simp only [arithShift, Option.bind_eq_bind, Option.bind_eq_some_iff] at h
+  obtain ⟨k, hk, h⟩ := h
+  have he := WExpr.eq_of_lit? hk
+  subst a
+  by_cases hlt : k % wordSize < 256
+  · have fit : 2 ^ (k % wordSize) < wordSize :=
+      Nat.pow_lt_pow_right (by decide : 1 < 2) hlt
+    have pos : 2 ^ (k % wordSize) ≠ 0 := Nat.ne_of_gt (Nat.pow_pos (by decide))
+    simp [hlt] at h
+    subst e
+    rcases hop with ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ <;>
+      simp only [WExpr.eval, BinOp.eval, hlt, Nat.mod_eq_of_lt fit, pos, ↓reduceIte]
+  · simp [hlt] at h
+    subst e
+    rcases hop with ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ <;>
+      simp [WExpr.eval, BinOp.eval, hlt]
+
+theorem arithOrdered_either_eval (ρ : Val) {a b e : WExpr}
+    (h : (arithOrdered a b <|> arithOrdered b a) = some e) :
+    e.eval ρ = (WExpr.bin .eq a b).eval ρ := by
+  cases left : arithOrdered a b with
+  | some x =>
+    simp [left] at h
+    exact arithOrdered_eval ρ (h ▸ left)
+  | none =>
+    simp [left] at h
+    rw [arithOrdered_eval ρ h]
+    simp only [WExpr.eval, BinOp.eval, show b.eval ρ = a.eval ρ ↔ a.eval ρ = b.eval ρ from eq_comm]
+
 theorem arithBin_eval (ρ : Val) {op : BinOp} {a b e : WExpr} (h : arithBin op a b = some e) :
     e.eval ρ = (WExpr.bin op a b).eval ρ := by
   cases op
   case lt => exact arithLt_eval ρ h
-  case eq => exact arithEq_eval ρ h
+  case eq => exact arithOrdered_either_eval ρ h
+  case shl => exact arithShift_eval ρ (.inl ⟨rfl, rfl⟩) h
+  case shr => exact arithShift_eval ρ (.inr ⟨rfl, rfl⟩) h
   case add =>
     simp only [arithBin] at h
     split at h
@@ -370,11 +462,6 @@ theorem Tree.eval_arith (ρ : Val) : ∀ T : Tree, T.arith.eval ρ = T.eval ρ
   | .ite c t e => by
     simp only [Tree.arith, Tree.eval, WExpr.eval_arith, Tree.eval_arith ρ t, Tree.eval_arith ρ e]
 
-/-- The select `c ? 0 : x` a byte of output reads, spelled `mul x (iszero c)`: `(c, x)`. -/
-def OByte.sel? : OByte → Option (WExpr × WExpr × WExpr)
-  | .byteOf (.bin .mul x (.un .iszero c)) _ => some (.bin .mul x (.un .iszero c), c, x)
-  | _ => none
-
 /-- A byte of output with the word `w` read as `r`. -/
 def OByte.subst (w r : WExpr) : OByte → OByte
   | .byteOf e i => if e = w then .byteOf r i else .byteOf e i
@@ -392,54 +479,132 @@ theorem OByte.eval_subst (ρ : Val) {w r : WExpr} (h : r.eval ρ = w.eval ρ) (b
       simp only [OByte.eval, h]
     · rfl
 
-/-- A halt whose output holds a select `c ? 0 : x` as a branch on `c`; any other tree as it is. -/
-def Tree.unsel : Tree → Tree
-  | .halt ok out ws ls =>
-    match out.findSome? OByte.sel? with
-    | some (w, c, x) =>
-      .ite c (.halt ok (out.map (OByte.subst w (.lit 0))) ws ls)
-        (.halt ok (out.map (OByte.subst w x)) ws ls)
-    | none => .halt ok out ws ls
-  | .ite c t e => .ite c t.unsel e.unsel
+namespace Choice
 
-theorem OByte.sel?_spec {b : OByte} {w c x : WExpr} (h : b.sel? = some (w, c, x)) :
-    w = .bin .mul x (.un .iszero c) := by
-  unfold OByte.sel? at h
+/-- A branchless choice `base + (x - base) * c`. Requiring a Boolean
+multiplier matters: 2 would extrapolate instead of selecting. -/
+def factor (base c : WExpr) : WExpr → Option (WExpr × WExpr × WExpr)
+  | .bin .sub x y =>
+    if y = base ∧ bound [] c ≤ 1 then some (c, x, base) else none
+  | _ => none
+
+def blend (base : WExpr) : WExpr → Option (WExpr × WExpr × WExpr)
+  | .bin .mul x y => factor base y x <|> factor base x y
+  | _ => none
+
+def arms : WExpr → Option (WExpr × WExpr × WExpr)
+  | .sel c x y => some (c, x, y)
+  | .bin .mul x (.un .iszero c) => some (c, .lit 0, x)
+  | .bin .mul (.un .iszero c) y => some (c, .lit 0, y)
+  | .bin .add x y => blend x y <|> blend y x
+  | _ => none
+
+theorem factor_eval (ρ : Val) {base k d c x y : WExpr}
+    (h : factor base k d = some (c, x, y)) :
+    (WExpr.bin .add base (.bin .mul d k)).eval ρ = (WExpr.sel c x y).eval ρ := by
+  unfold factor at h
   split at h
-  · simp only [Option.some.injEq, Prod.mk.injEq] at h
+  · simp at h
+    obtain ⟨⟨rfl, bit⟩, rfl, rfl, rfl⟩ := h
+    have hb := Nat.le_trans (bound_sound (ρ := ρ) (K := []) (by simp [Facts.Hold]) k) bit
+    rename_i a b
+    have hy := b.eval_lt ρ
+    have hx := a.eval_lt ρ
+    rcases (show k.eval ρ = 0 ∨ k.eval ρ = 1 by omega) with hz | ho
+    · simp [WExpr.eval, BinOp.eval, hz, Nat.mod_eq_of_lt hy]
+    · simp only [WExpr.eval, BinOp.eval, ho, Nat.mod_mod, Nat.mul_one, Nat.one_ne_zero, ↓reduceIte]
+      rw [Nat.add_mod_mod, show b.eval ρ + (a.eval ρ + (wordSize - b.eval ρ)) =
+        a.eval ρ + wordSize by omega, Nat.add_mod_right, Nat.mod_eq_of_lt hx]
+  · contradiction
+
+theorem blend_eval (ρ : Val) {base product c x y : WExpr}
+    (h : blend base product = some (c, x, y)) :
+    (WExpr.bin .add base product).eval ρ = (WExpr.sel c x y).eval ρ := by
+  unfold blend at h
+  split at h
+  · rename_i a b
+    cases left : factor base b a with
+    | some f =>
+      simp [left] at h
+      exact factor_eval ρ (h ▸ left)
+    | none =>
+      simp [left] at h
+      rw [← factor_eval ρ h]
+      simp only [WExpr.eval, BinOp.eval, Nat.mul_comm (a.eval ρ) (b.eval ρ)]
+  · contradiction
+
+theorem zero_eval (ρ : Val) (c x : WExpr) :
+    (WExpr.bin .mul x (.un .iszero c)).eval ρ = (WExpr.sel c (.lit 0) x).eval ρ := by
+  by_cases hc : c.eval ρ = 0
+  · simp [WExpr.eval, UnOp.eval, BinOp.eval, hc, Nat.mod_eq_of_lt (x.eval_lt ρ)]
+  · simp [WExpr.eval, UnOp.eval, BinOp.eval, hc]
+
+theorem arms_eval (ρ : Val) {word c x y : WExpr} (h : arms word = some (c, x, y)) :
+    word.eval ρ = (WExpr.sel c x y).eval ρ := by
+  unfold arms at h
+  split at h
+  · simp at h
     obtain ⟨rfl, rfl, rfl⟩ := h
     rfl
   · simp at h
+    obtain ⟨rfl, rfl, rfl⟩ := h
+    exact zero_eval ρ _ _
+  · simp at h
+    obtain ⟨rfl, rfl, rfl⟩ := h
+    rw [← zero_eval]
+    simp only [WExpr.eval, BinOp.eval, Nat.mul_comm]
+  · rename_i a b
+    cases left : blend a b with
+    | some f =>
+      simp [left] at h
+      exact blend_eval ρ (h ▸ left)
+    | none =>
+      simp [left] at h
+      rw [← blend_eval ρ h]
+      simp only [WExpr.eval, BinOp.eval, Nat.add_comm]
+  · contradiction
+
+end Choice
+
+def OByte.sel? : OByte → Option (WExpr × WExpr × WExpr × WExpr)
+  | .byteOf w _ => (Choice.arms w).map (w, ·)
+  | _ => none
+
+theorem OByte.selected_eval (ρ : Val) {b : OByte} {w c x y : WExpr}
+    (h : b.sel? = some (w, c, x, y)) : w.eval ρ = (WExpr.sel c x y).eval ρ := by
+  cases b with
+  | lit => contradiction
+  | byteOf w' _ =>
+    simp only [OByte.sel?, Option.map_eq_some_iff, Prod.mk.injEq] at h
+    obtain ⟨_, ha, rfl, rfl⟩ := h
+    exact Choice.arms_eval ρ ha
+
+/-- Split one result word at a time. Do not expand every combination
+of conditional values in a large output. -/
+def Tree.unsel : Tree → Tree
+  | .halt ok out ws ls =>
+    match out.findSome? OByte.sel? with
+    | some (w, c, x, y) =>
+      .ite c (.halt ok (out.map (OByte.subst w x)) ws ls)
+        (.halt ok (out.map (OByte.subst w y)) ws ls)
+    | none => .halt ok out ws ls
+  | .ite c t e => .ite c t.unsel e.unsel
 
 theorem Tree.eval_unsel (ρ : Val) : ∀ T : Tree, T.unsel.eval ρ = T.eval ρ
   | .halt ok out ws ls => by
     simp only [Tree.unsel]
     split
-    · rename_i w c x hf
+    · rename_i w c x y hf
       obtain ⟨b, -, hb⟩ := List.exists_of_findSome?_eq_some hf
-      have hw := OByte.sel?_spec hb
-      subst hw
-      have hx := x.eval_lt ρ
+      have hw := OByte.selected_eval ρ hb
       simp only [Tree.eval]
-      split
-      · rename_i hc
-        have hr : x.eval ρ = (WExpr.bin .mul x (.un .iszero c)).eval ρ := by
-          simp only [WExpr.eval, BinOp.eval, UnOp.eval, hc, ↓reduceIte, Nat.mod_mod]
-          rw [Nat.mod_eq_of_lt (show 1 < wordSize by decide), Nat.mul_one, Nat.mod_eq_of_lt hx]
-        simp only [List.map_map]
-        congr 2
-        funext b
-        exact OByte.eval_subst ρ hr b
-      · rename_i hc
-        have hr : (WExpr.lit 0).eval ρ = (WExpr.bin .mul x (.un .iszero c)).eval ρ := by
-          simp only [WExpr.eval, BinOp.eval, UnOp.eval, hc, ↓reduceIte]
-          simp
-        simp only [List.map_map]
-        congr 2
-        funext b
-        exact OByte.eval_subst ρ hr b
+      split <;> rename_i hc <;>
+        simp only [WExpr.eval, hc, ↓reduceIte] at hw <;>
+        simp only [List.map_map] <;> congr 2 <;> funext b <;> exact OByte.eval_subst ρ hw.symm b
     · rfl
-  | .ite c t e => by simp only [Tree.unsel, Tree.eval, Tree.eval_unsel ρ t, Tree.eval_unsel ρ e]
+  | .ite c t e => by
+    simp only [Tree.unsel, Tree.eval, Tree.eval_unsel ρ t, Tree.eval_unsel ρ e]
+
 
 /-- **The comparison form with its arithmetic in the one spelling and its selects as branches**,
 canonical again. -/

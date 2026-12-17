@@ -6,13 +6,29 @@ which reads the driver's `certify_request` and the documents it names (the `sola
 interchange), builds the run's declarations as terms, and writes a `lean_report` beside the
 request. The kernel checks everything; nothing a part computes is trusted.
 
+## Check a fresh translation
+
+For a new file or import closure, see the [one-command driver](../scripts/translation/README.md).
+It asks the compiler for data only, proves the literal claim, and reopens the
+saved terms with a fresh kernel before returning bytes. With `--from-source`
+the checker reads the actual Solidity and NatSpec bytes for a restricted
+single-file language. The ordinary path starts from the bound solc AST.
+Neither path accepts generated Lean source or imports a submitted module.
+
+The [source-file consequence](Translation/SourceFile.lean) and
+[pass composition](Translation/Passes.lean) give the exact domains.
+Unsupported and inconclusive cases are refusals. A verified policy violation
+is a distinct negative verdict, not a successful compilation. Workers can
+hand off [unverified data](Translation/ProofStore.lean); only the receiving
+checker can make a store, which must then pass independent verification.
+
 ## How a run goes
 
 1. The driver compiles the source, exports its documents and writes a `certify_request` naming
    each document with its SHA-256 (`Certify/Schema`). Lean checks every digest before it reads a
-   document, and reads exactly schema version 2.1 (solar's `crates/certify-schema`): a document
-   with a key twice in an object, an unknown or a missing field (every field is required) or
-   another version is refused.
+   document and applies its [version and form checks](Schema/Document.lean).
+   A duplicate key, unknown or missing required field, or unsupported version
+   is refused.
 2. The driver writes the run's modules, each `#certify <part> "<request>"`, and builds them with
    lake. Each part writes `<module>.report.json`: every theorem with its status (`checked`,
    `failed`, `refused`, `refuted`), axioms, statement and, on failure, its class and position.
