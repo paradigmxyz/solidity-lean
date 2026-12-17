@@ -141,6 +141,11 @@ theorem eraseStmt_mono (E : EraseEnv) : ∀ (n m : Nat), n ≤ m →
       obtain ⟨b0, h0, hb⟩ := h
       exact ⟨b0, eraseSeq_mono ih _ _ _ h0, hb⟩
     case h_11 =>
+      -- A known condition only erases its selected arm. Otherwise both
+      -- erasures must still produce the same branches at the larger fuel.
+      unfold eraseChoice at h ⊢
+      split at h
+      · exact ih _ _ _ h
       simp only [Option.bind_eq_bind, Option.bind_eq_some_iff] at h ⊢
       obtain ⟨bt, ht, be, he, hb⟩ := h
       exact ⟨bt, ih _ _ _ ht, be, ih _ _ _ he, hb⟩
