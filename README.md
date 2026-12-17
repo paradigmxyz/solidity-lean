@@ -44,6 +44,16 @@ formal model — and its fix lands here, in public, with a regression witness.
   adjudication checks, including fault-injection selftests of the detectors
   themselves.
 
+## Checking a compiler output
+
+The [translation driver](scripts/translation/README.md) checks a compiler's
+ordered stages and exact bytes against the source on supported inputs.
+The [verified compiler](docs/VERIFIED_COMPILER.md) is an independent Lean
+compiler for nine restricted source profiles. It can emit its own code or
+check a supplied creation and runtime pair. Neither result is a proof of all
+Solidity programs or every optimizer pass. See the
+[certification target](docs/CERTIFICATION_TARGET.md) for the release theorem.
+
 ## Building
 
 Prerequisites: [elan](https://github.com/leanprover/elan) (Lean toolchain is

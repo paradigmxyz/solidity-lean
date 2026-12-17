@@ -1,0 +1,13 @@
+diff --git a/EthLib/Execution/Evm/Instructions/MemoryData.lean b/EthLib/Execution/Evm/Instructions/MemoryData.lean
+index 5697c32e4..83a7fd7e6 100644
+--- a/EthLib/Execution/Evm/Instructions/MemoryData.lean
++++ b/EthLib/Execution/Evm/Instructions/MemoryData.lean
+@@ -74,7 +74,7 @@ def mcopyStep (evm : Evm fork Meter) : Except EvmError (Evm fork Meter) := do
+ def calldataloadStep (evm : Evm fork Meter) : Except EvmError (Evm fork Meter) := do
+   let (start, evm) ← popWord evm
+   let evm ← chargeGas evm OPCODE_CALLDATALOAD
+-  let evm ← pushWord evm (loadWord evm.message.data start.toNat 32)
++  let evm ← pushWord evm (if evm.message.data.size < start.toNat + 32 then 0 else loadWord evm.message.data start.toNat 32)
+   return advance evm
+ 
+ /-- A copy of `size` bytes of `source` from `offset` to memory at `start`.

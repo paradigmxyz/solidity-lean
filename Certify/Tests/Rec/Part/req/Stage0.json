@@ -1,0 +1,35 @@
+{
+  "body": {
+    "contract": "RecSum",
+    "index": 0,
+    "pass": "lower-evm-shaped",
+    "program": {
+      "mir": {
+        "entry": 2,
+        "functions": [
+          {
+            "blocks": [],
+            "entryHeap": null,
+            "name": "sum",
+            "params": []
+          },
+          {
+            "blocks": [],
+            "entryHeap": null,
+            "name": "total",
+            "params": []
+          },
+          {
+            "blocks": [],
+            "entryHeap": null,
+            "name": "entry",
+            "params": []
+          }
+        ]
+      }
+    }
+  },
+  "kind": "stage",
+  "schema": "solar-certify",
+  "version": "2.4"
+}

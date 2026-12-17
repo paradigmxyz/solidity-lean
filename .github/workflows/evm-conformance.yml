@@ -1,0 +1,187 @@
+# Run the Ethereum execution test suite (execution-spec-tests) against the EVM model the
+# refinement theorems are stated over: EthLib at the revision lake-manifest.json resolves, at
+# Osaka and Cancun. conformance/evm/README.md says what it checks and what it does not.
+#
+# Three tiers: the state tests whose code uses only opcodes the certified runtimes use (Osaka,
+# Cancun), every state test at every fork, and every blockchain test (Osaka, Cancun). Then a
+# control: EthLib with a wrong ADD must fail the first tier, or the job cannot see a wrong model.
+
+name: evm-conformance
+
+on:
+  pull_request:
+    paths:
+      - lake-manifest.json
+      - lakefile.lean
+      - lean-toolchain
+      - conformance/evm/**
+      - .github/workflows/evm-conformance.yml
+  push:
+    branches: [main]
+    paths:
+      - lake-manifest.json
+      - lakefile.lean
+      - lean-toolchain
+      - conformance/evm/**
+      - .github/workflows/evm-conformance.yml
+  schedule:
+    - cron: "0 7 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: evm-conformance-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  conformance:
+    name: EVM conformance
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    env:
+      ETHLIB_ARCHIVES: ${{ github.workspace }}/.archives
+      # Every heavy step runs in a systemd scope with this memory cap and no swap (capped.sh),
+      # and records its cap, peak and OOM counters in out/admission (checked at the end).
+      CONFORMANCE_MEMORY_MAX: 6G
+      # Page cache reclaim starts 1G under each cap, so a step's peak keeps headroom (without it
+      # the EthLib build's peak sat exactly on its cap).
+      CONFORMANCE_MEMORY_HIGH: 5G
+      CONFORMANCE_JOBS: "3"
+      ADMISSION: ${{ github.workspace }}/out/admission
+    steps:
+      # Swap goes off before anything runs.
+      - name: Turn swap off
+        run: |
+          sudo swapoff -a
+          free -b
+
+      # GitHub's runner has about 14 GB free; the Mathlib cache, EthLib's build and the fixtures
+      # need more. Remove preinstalled toolchains the job never uses.
+      - name: Free disk space
+        run: |
+          df -h /
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL \
+            /usr/local/share/boost /usr/share/swift /usr/local/.ghcup /usr/local/share/powershell
+          sudo docker image prune --all --force > /dev/null || true
+          df -h /
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Refusing controls of the scripts
+        run: python3 -m unittest conformance/evm/test_tools.py
+
+      - name: Check the pins
+        id: pins
+        run: echo "ethlib=$(python3 conformance/evm/check_pins.py .)" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ethereum/EthLib
+          ref: ${{ steps.pins.outputs.ethlib }}
+          path: .ethlib
+          persist-credentials: false
+
+      - name: Check the EthLib checkout against the pins
+        run: python3 conformance/evm/check_pins.py . .ethlib
+
+      - name: Install elan
+        run: |
+          curl -fsSL -o elan-init.sh \
+            https://raw.githubusercontent.com/leanprover/elan/227caca133724d5516bee25c2aeb3e609478f2d8/elan-init.sh
+          sh elan-init.sh -y --default-toolchain none
+          rm elan-init.sh
+          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+
+      - name: Install uv
+        run: |
+          curl -LsSf https://astral.sh/uv/0.13.6/install.sh | sh
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+
+      - name: Restore the EthLib build
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .ethlib/.lake
+          key: evm-conformance-ethlib-${{ steps.pins.outputs.ethlib }}-${{ hashFiles('lean-toolchain') }}
+
+      - name: Build EthLib and its Python bindings
+        working-directory: .ethlib
+        env:
+          UV_PYTHON_PREFERENCE: only-managed
+          # The build (Mathlib cache unpack and Lake, page cache included) peaks at 6G and once
+          # went 56 KiB over it; it alone gets 7G, under the runner's 7.75 GiB MemTotal.
+          CONFORMANCE_MEMORY_MAX: 7G
+          CONFORMANCE_MEMORY_HIGH: 6G
+        run: |
+          "$GITHUB_WORKSPACE/conformance/evm/capped.sh" ethlib-build "$ADMISSION" bash -c \
+            'lake exe cache get && lake build --wfail EthLib Exports && uv sync --frozen --extra test --python 3.12'
+
+      # Only a finished build is saved: a failed or cancelled one would leave a partial .lake that
+      # a rerun restores as warm.
+      - name: Save the EthLib build
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .ethlib/.lake
+          key: evm-conformance-ethlib-${{ steps.pins.outputs.ethlib }}-${{ hashFiles('lean-toolchain') }}
+
+      - name: Restore the fixtures archive
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .archives/*.tar.gz
+          key: evm-conformance-fixtures-${{ hashFiles('conformance/evm/pins.toml') }}
+
+      - name: State tests of the certified opcodes
+        run: conformance/evm/capped.sh certified "$ADMISSION" conformance/evm/run.sh .ethlib out certified Osaka,Cancun state_test
+
+      - name: Refusing controls of the runner
+        run: conformance/evm/capped.sh refusals "$ADMISSION" conformance/evm/check_refusals.sh .ethlib out/certified-state_test.jsonl
+
+      - name: Every state test, at every fork
+        if: ${{ !cancelled() }}
+        run: |
+          conformance/evm/capped.sh all-state "$ADMISSION" conformance/evm/run.sh .ethlib out all \
+            Frontier,Homestead,TangerineWhistle,SpuriousDragon,Byzantium,ConstantinopleFix,Istanbul,Berlin,London,Paris,Shanghai,Cancun,Prague,Osaka,Amsterdam \
+            state_test
+
+      - name: Every blockchain test
+        if: ${{ !cancelled() }}
+        run: conformance/evm/capped.sh blockchain "$ADMISSION" conformance/evm/run.sh .ethlib out all Osaka,Cancun blockchain_test
+
+      # The control: with ADD wrong on overflow, the certified tier must fail.
+      - name: Control (a wrong ADD fails the certified tier)
+        if: ${{ !cancelled() }}
+        env:
+          UV_PYTHON_PREFERENCE: only-managed
+        run: |
+          git -C .ethlib apply "$PWD/conformance/evm/controls/add-overflow.patch"
+          conformance/evm/capped.sh control-build "$ADMISSION" bash -c \
+            'cd .ethlib && lake build --wfail EthLib Exports && uv sync --frozen --extra test --python 3.12 --reinstall-package ethlib --no-cache'
+          # The control's run must fail; capped.sh records the step and passes its exit through.
+          if conformance/evm/capped.sh control "$ADMISSION" bash -c \
+              '! conformance/evm/run.sh .ethlib control certified Osaka,Cancun state_test'; then
+            python3 conformance/evm/check_control.py control/certified-state_test.json \
+              conformance/evm/controls/add-overflow.expect
+          else
+            echo "::error::EthLib with a wrong ADD passed the certified tier"
+            exit 1
+          fi
+          git -C .ethlib apply -R "$PWD/conformance/evm/controls/add-overflow.patch"
+
+      # Every heavy step must have run under the cap with no swap and no OOM kill.
+      - name: Check the resource admission
+        if: always()
+        run: |
+          python3 conformance/evm/admission.py check "$ADMISSION" \
+            --expect ethlib-build,certified,refusals,all-state,blockchain,control-build,control
+
+      - name: Upload the reports
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: evm-conformance
+          path: |
+            out/
+            control/

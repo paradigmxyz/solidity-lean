@@ -1,0 +1,31 @@
+{
+  "body": {
+    "any_caller": false,
+    "constructor_args": [],
+    "constructor_widths": [],
+    "contract": "Fx",
+    "documents": [],
+    "lean": {
+      "heartbeats": 200000,
+      "max_rec_depth": null
+    },
+    "module": "Certified.fx",
+    "name": "fx",
+    "negative": {
+      "expected_class": "assembly_check",
+      "id": "bytecode-opcode"
+    },
+    "report": "report.json",
+    "routes": [],
+    "source": {
+      "path": "fx.sol",
+      "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+    },
+    "source_closure_sha256": null,
+    "succeeds_witness": null,
+    "tier": "compiled"
+  },
+  "kind": "certify_request",
+  "schema": "solar-certify",
+  "version": "2.4"
+}

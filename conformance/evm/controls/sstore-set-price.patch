@@ -1,0 +1,13 @@
+diff --git a/EthLib/Execution/Evm/Gas/Prices.lean b/EthLib/Execution/Evm/Gas/Prices.lean
+index f83573207..c492fa7b9 100644
+--- a/EthLib/Execution/Evm/Gas/Prices.lean
++++ b/EthLib/Execution/Evm/Gas/Prices.lean
+@@ -95,7 +95,7 @@ def WARM_ACCESS : Nat := 100
+ def COLD_STORAGE_ACCESS : Nat := 2100
+ 
+ /-- The price to set a storage slot from zero to a value that is not zero. -/
+-def STORAGE_SET : Nat := 20000
++def STORAGE_SET : Nat := 20001
+ /-- The price to change a storage slot whose value is not zero.
+ 
+ From Berlin, it includes the price of a cold access to the slot, by EIP-2929.

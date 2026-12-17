@@ -1,0 +1,12 @@
+# Cases of the selected tiers that EthLib knowingly fails and that do not bear on the certified
+# bytecode. Each must fail (strict xfail), so a case that starts passing fails the run until its
+# entry is removed. An entry gives the case's id, its fork, the tier it holds for (certified or
+# all), the reason and the source that supports the reason. It holds for that case at that fork
+# and tier only, and only for a state test, whose failure fixture_check can show is the fixture's.
+#
+#     [[case]]
+#     id = "tests/...::test_...[fork_Osaka-state_test-...]"
+#     fork = "Osaka"
+#     tier = "certified"
+#     reason = "..."
+#     source = "..."

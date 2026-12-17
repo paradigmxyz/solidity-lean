@@ -1,0 +1,4 @@
+# Cases that EthLib with add-overflow.patch (ADD one too high when the sum wraps) must fail in the
+# certified tier. At EthLib 2cd5d14a the control fails 12 cases, these among them.
+tests/ported_static/stEIP1559/test_val_causes_oof.py::test_val_causes_oof[fork_Osaka-state_test-d0-g0-v0]
+tests/ported_static/stEIP1559/test_val_causes_oof.py::test_val_causes_oof[fork_Cancun-state_test-d0-g0-v0]

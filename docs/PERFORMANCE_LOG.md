@@ -117,3 +117,25 @@ Full logs, reports, controls and frozen input hashes live outside Git in
 Linux x86-64; this work did not benchmark native compilation on the busy Mac.
 
 See `SPEC_HUNT_PERFORMANCE.md` for usage, cache boundaries, and diagnostic flags.
+
+## Translation: share the checked core across selectors
+
+One eight-selector request, gas mode, Lean 4.35.0. The statement is
+unchanged (SHA-256
+`ecbcaf8b36f0d700aa929c8b774152c116f51cf79cf07578f480093e8ae745c6`).
+Measure the same leaf under the same name and run both full replays on a
+shared four-core host. Emission includes elaboration and the first kernel
+checks. The last column counts the DAG nodes of proofs created under the
+leaf's namespace (`Expr.numObjs` summed per declaration).
+
+| Conversion | Emit | Empty-kernel replay | Process CPU | Max RSS (KiB) | Proof nodes |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Repeat the type check | 104.482 s | 450.344 s | 489.32 s | 6881480 | 189507 |
+| Prove the core once | 64.510 s | 469.591 s | 458.67 s | 6883956 | 189530 |
+
+One sample under contention, not a replay speedup. The saving is in
+constructing the multi-selector proof. The second run checks one additional
+proof, the equality to the proposed core, and does not rely on an imported
+result. Both replayed every theorem, including the scope witness, with
+only `propext`, `Classical.choice` and `Quot.sound`. Single- and
+two-selector inputs with at most two hash entries still use one conversion.

@@ -1,0 +1,44 @@
+{
+  "body": {
+    "any_caller": false,
+    "constructor_args": [],
+    "constructor_widths": [],
+    "contract": "Counter",
+    "documents": [
+      {
+        "kind": "loop_fuel",
+        "path": "loop_fuel.json",
+        "sha256": "d0067a39de43856bd57caf75f841ef4b11b09954fe31a1a88f0a3225393632d1"
+      }
+    ],
+    "lean": {
+      "heartbeats": 200000,
+      "max_rec_depth": null
+    },
+    "module": "Certified.t02_verify_loop_heads_Counter",
+    "name": "t02_verify_loop_heads_Counter",
+    "negative": null,
+    "report": "report.json",
+    "routes": [
+      {
+        "function": "Counter.bump",
+        "route": {
+          "loopErasure": {
+            "loop": 0
+          }
+        },
+        "selector": 0
+      }
+    ],
+    "source": {
+      "path": "x.sol",
+      "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+    },
+    "source_closure_sha256": null,
+    "succeeds_witness": null,
+    "tier": "certified"
+  },
+  "kind": "certify_request",
+  "schema": "solar-certify",
+  "version": "2.4"
+}
