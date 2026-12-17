@@ -840,3 +840,10 @@ lean_lib C3Trace where
   globs := #[.submodules `Certified.c3_trace, .submodules `Certified.c3_keeper,
     .one `Verify.ShapeTrace, .one `SolidCore.Refinement.Generic.TraceEraseWidenTest,
     .one `SolidCore.Refinement.Solar.AssembleTraceCallee]
+
+/-- Opt-in reference compiler and byte-pair checker for explicit source
+profiles. Separate from the release checker in Certify. -/
+lean_lib VerifiedCompiler where
+  globs := #[.andSubmodules `VerifiedCompiler]
+  moreLeanArgs := #["-s65536"]
+  leanOptions := #[⟨`maxHeartbeats, 8000000⟩]

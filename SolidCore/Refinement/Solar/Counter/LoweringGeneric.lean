@@ -98,7 +98,7 @@ theorem loweringAtValue (o : SolarTV.Machine.Oracle)
 #guard_msgs in
 #print axioms lowering_generic
 
-/-- info: 'SolidCore.Refinement.Solar.Counter.checkValue_stage0' depends on axioms: [propext] -/
+/-- info: 'SolidCore.Refinement.Solar.Counter.checkValue_stage0' depends on axioms: [propext, Quot.sound] -/
 #guard_msgs in
 #print axioms checkValue_stage0
 
