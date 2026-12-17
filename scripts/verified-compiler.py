@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Emit or check an exact creation/runtime pair using a verified source profile."""
+"""Emit, build or check an exact creation/runtime pair using a verified source profile."""
 
 import argparse
 import hashlib
@@ -191,7 +191,53 @@ end Example
 """.encode()
 
 
+def unique_fields(fields):
+    obj = {}
+    for key, value in fields:
+        require(key not in obj, "duplicate compiler output field")
+        obj[key] = value
+    return obj
+
+
+def optimized(source, args, stage):
+    # Keep the same snapshot for both compilers. A submitted certificate
+    # cannot select an executable, a file to read or compiler options.
+    require(args.solar.is_absolute(), "expected an absolute path to solar")
+    request = {
+        "language": "Solidity",
+        "sources": {"Probe.sol": {"content": source.decode("utf-8")}},
+        "settings": {
+            "evmVersion": "osaka",
+            "optimizer": {"enabled": True, "runs": 200},
+            "outputSelection": {"*": {"*": [
+                "evm.bytecode.object", "evm.deployedBytecode.object", "evm.methodIdentifiers", "abi",
+            ]}},
+        },
+    }
+    run = subprocess.run(
+        [args.solar, "-j1", "-Zvalidate-ir=true", "--no-import-callback", "--standard-json"],
+        cwd=stage, input=canonical(request), capture_output=True, timeout=120,
+    )
+    require(run.returncode == 0, "solar exited unsuccessfully")
+    reply = json.loads(run.stdout, object_pairs_hook=unique_fields)
+    require(isinstance(reply, dict), "expected a standard JSON response")
+    errors = reply.get("errors", [])
+    require(isinstance(errors, list) and all(
+        isinstance(e, dict) and e.get("severity") in ("warning", "info") for e in errors
+    ), "solar reported an error")
+    contracts = reply.get("contracts")
+    require(isinstance(contracts, dict) and set(contracts) == {"Probe.sol"}
+            and isinstance(contracts["Probe.sol"], dict)
+            and set(contracts["Probe.sol"]) == {args.contract}, "expected the selected contract alone")
+    evm = contracts["Probe.sol"][args.contract]["evm"]
+    return evm["bytecode"]["object"], evm["deployedBytecode"]["object"]
+
+
 def artifact(source, args, stage):
+    if args.mode == "build":
+        init, code = optimized(source, args, stage)
+        # Same format, theorem and replay path as a supplied pair.
+        return "check", init, code, args.gas, args.steps, []
     if args.mode == "emit":
         # The emitter reads the same snapshot as the kernel, even if the
         # caller changes the input file concurrently.
@@ -268,7 +314,7 @@ def verify(args):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="mode", required=True)
-    for mode in ("emit", "check", "replay"):
+    for mode in ("emit", "build", "check", "replay"):
         sub = commands.add_parser(mode)
         sub.add_argument("profile", choices=PROFILES)
         sub.add_argument("source", type=Path)
@@ -276,6 +322,10 @@ def main():
         if mode == "check":
             sub.add_argument("--creation", type=Path, required=True, help="lowercase hex file, no 0x")
             sub.add_argument("--runtime", type=Path, required=True, help="lowercase hex file, no 0x")
+        if mode == "build":
+            sub.add_argument("--solar", type=Path, required=True, help="trusted absolute compiler path")
+            sub.add_argument("--contract", required=True, help="single contract to compile")
+        if mode in ("build", "check"):
             sub.add_argument("--gas", type=int, required=True)
             sub.add_argument("--steps", type=int, required=True)
         if mode == "replay":

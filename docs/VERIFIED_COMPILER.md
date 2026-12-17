@@ -42,37 +42,42 @@ directory. A recipient must independently choose the source and profile
 as well as authenticate the pin. Replay reconstructs a new Lean input
 from those data; it does not import or execute the submitted module.
 
-To check a specific build, supply its creation and runtime objects as
-lowercase hex without a `0x` prefix. Leave all metadata in place. With
-`jq` and `solar` on PATH, this produces and checks one optimized build
-using the options from [this compiler revision](https://github.com/paradigmxyz/solar/commit/ae1e2218656e165a5016475a0fd0a1376e7c523d).
+To check a fresh optimized build directly, choose a trusted, absolute
+path to the compiler. This path works with a standard binary; it needs
+neither an exporter nor a patched optimizer.
 
 ```sh
 src=examples/verified/Scale.sol
 out=$(mktemp -d)
-jq -Rs '{
-  language: "Solidity",
-  sources: {"Probe.sol": {content: .}},
-  settings: {
-    evmVersion: "osaka",
-    optimizer: {enabled: true, runs: 200},
-    outputSelection: {"*": {"*": ["evm.bytecode.object",
-                                  "evm.deployedBytecode.object",
-                                  "evm.methodIdentifiers", "abi"]}}
-  }
-}' < "$src" | solar -j1 -Zvalidate-ir=true --standard-json > "$out/build.json"
-jq -er '.contracts["Probe.sol"].Scale.evm.bytecode.object' "$out/build.json" > "$out/init.hex"
-jq -er '.contracts["Probe.sol"].Scale.evm.deployedBytecode.object' "$out/build.json" > "$out/run.hex"
-
-pin=$(python3 -I scripts/verified-compiler.py check word "$src" "$out/build" \
-  --creation "$out/init.hex" --runtime "$out/run.hex" --gas 1000000 --steps 8000)
+pin=$(python3 -I scripts/verified-compiler.py build word "$src" "$out/build" \
+  --solar "$(command -v solar)" --contract Scale --gas 1000000 --steps 8000)
 python3 -I scripts/verified-compiler.py replay word "$src" "$out/build" --pin "$pin"
 ```
 
+`build` takes one snapshot of the source. It sends it to the compiler
+as `Probe.sol` in standard JSON with imports disabled, Osaka and optimization
+enabled with 200 runs. It requests both bytecode objects, method identifiers
+and the ABI, and uses `-j1 -Zvalidate-ir=true`. It requires a single contract
+of the requested name. The profile checker reads the same snapshot and
+checks both byte strings, including metadata. The command above used
+[this compiler revision](https://github.com/paradigmxyz/solar/commit/ae1e2218656e165a5016475a0fd0a1376e7c523d).
+
+For other settings, supply your own creation and runtime objects as
+lowercase hex without a `0x` prefix. Keep every metadata byte.
+
+```sh
+python3 -I scripts/verified-compiler.py check word "$src" "$out/supplied" \
+  --creation init.hex --runtime run.hex --gas 1000000 --steps 8000
+```
+
+For identical inputs and byte strings, `build` and `check` produce the
+same certificate and digest. Neither records an executable path. Replay
+does not invoke the compiler or require it to be installed.
+
 The two numbers are proposed per-call resource bounds, not observations
 from one execution. The checker must establish them. The creation budget
-is computed from the image. This command submits a singleton candidate
-list. It never reports success for different bytes, even if the reference
+is computed from the image. Both commands submit a single candidate.
+Neither reports success for different bytes, even if the reference
 compiler can compile the source. The checker does not prove who produced
 the bytes. Bind compiler versions, flags and build inputs separately if
 provenance matters.

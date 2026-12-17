@@ -65,6 +65,44 @@ class Driver(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
 
+    def compiler(self, answer, status=0):
+        # Test the process boundary, including arguments and the exact input,
+        # without requiring an installed compiler in CI.
+        exe = self.root / "fixture compiler"
+        exe.write_text(
+            "#!/usr/bin/env python3\n"
+            "import json, sys\n"
+            "from pathlib import Path\n"
+            "req = [sys.argv[1:], json.load(sys.stdin)]\n"
+            "Path(__file__).with_name('request.json').write_text(json.dumps(req))\n"
+            f"sys.stdout.buffer.write({answer!r})\n"
+            f"sys.exit({status})\n",
+            encoding="utf-8",
+        )
+        exe.chmod(0o700)
+        return exe
+
+    def test_build_requires_both_objects_and_a_clean_result(self):
+        selection = ("--contract", "Scale", "--gas", "1000000", "--steps", "8000")
+        pair = {"bytecode": {"object": "60"}, "deployedBytecode": {"object": "00"}}
+        result = {"contracts": {"Probe.sol": {"Scale": {"evm": pair}}}}
+        bad = {"bytecode": {"object": "00"}}
+        cases = [
+            (json.dumps(result).encode(), 1, "solar exited unsuccessfully"),
+            (json.dumps(dict(result, errors=[{"severity": "error"}])).encode(), 0, "solar reported an error"),
+            (b'{"contracts": {}, "contracts": {}}', 0, "duplicate compiler output field"),
+            (b'{"contracts": {"Probe.sol": {"Other": {}}}}', 0, "expected the selected contract"),
+            (b'{"contracts": {"Probe.sol": {"Scale": {}, "Other": {}}}}', 0, "expected the selected contract"),
+            (json.dumps({"contracts": {"Probe.sol": {"Scale": {"evm": bad}}}}).encode(), 0, "deployedBytecode"),
+        ]
+        for data, status, expected in cases:
+            with self.subTest(expected=expected):
+                out = self.root / "blocked"
+                compiler = self.compiler(data, status)
+                run = invoke("build", "word", SOURCE, out, "--solar", compiler, *selection, ok=False)
+                self.assertIn(expected, run.stderr)
+                self.assertFalse(out.exists())
+
     def test_emit_and_replay(self):
         folder = self.root / "example"
         pin = invoke("emit", "word", SOURCE, folder).stdout.strip()
@@ -152,7 +190,24 @@ class Driver(unittest.TestCase):
         created = invoke("check", "scalar", src, folder, "--creation", init, "--runtime", code,
                          "--gas", "1000000", "--steps", "8000")
         pin = created.stdout.strip()
-        self.assertEqual(invoke("replay", "scalar", src, folder, "--pin", pin).stdout.strip(), pin)
+
+        # The fresh build has the very same proof and pin. Replaying
+        # it needs no compiler executable and no access to its output.
+        evm = {"bytecode": {"object": init.read_text()}, "deployedBytecode": {"object": runtime}}
+        reply = {"contracts": {"Probe.sol": {"Credit": {"evm": evm}}}, "errors": [{"severity": "warning"}]}
+        exe = self.compiler(json.dumps(reply).encode())
+        built = self.root / "built"
+        issued = invoke("build", "scalar", src, built, "--solar", exe, "--contract", "Credit",
+                        "--gas", "1000000", "--steps", "8000")
+        self.assertEqual(issued.stdout.strip(), pin)
+        self.assertEqual((built / "Result.lean").read_bytes(), (folder / "Result.lean").read_bytes())
+        argv, request = json.loads((self.root / "request.json").read_bytes())
+        self.assertEqual(argv, ["-j1", "-Zvalidate-ir=true", "--no-import-callback", "--standard-json"])
+        self.assertEqual(request["sources"], {"Probe.sol": {"content": src.read_text()}})
+        self.assertEqual(request["settings"]["evmVersion"], "osaka")
+        self.assertEqual(request["settings"]["optimizer"], {"enabled": True, "runs": 200})
+        exe.unlink()
+        self.assertEqual(invoke("replay", "scalar", src, built, "--pin", pin).stdout.strip(), pin)
 
         manifest = folder / "manifest.json"
         record = json.loads(manifest.read_bytes())
