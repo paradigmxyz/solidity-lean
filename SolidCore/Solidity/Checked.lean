@@ -206,14 +206,15 @@ def toCoreContracts (program : CheckedProgram) :
   optionToExcept "source-unit translation" (toCoreContracts? program)
 
 def constructorFunctionFor? (program : CheckedProgram)
-    (decl : SourceContractDecl) : Option CoreFunctionDef := do
+    (decl : SourceContractDecl)
+    (order : Solidity.Executable.InitializationOrder := .legacy) : Option CoreFunctionDef := do
   let decl ← findRawSourceContract? program decl.name
   Solidity.Executable.ContractDecl.constructorFunctionWithBasesAndSource?
     (rawUsingDecls program) (rawFreeFunctions program)
     (rawFreeEvents program) (rawFreeErrors program)
     (rawFreeConstants program) (rawFreeUserValueTypes program)
     (rawFreeEnums program) (rawFreeStructs program)
-    (rawContracts program) decl
+    (rawContracts program) decl order
 
 def constructorFunction? (program : CheckedProgram) (name : Name) :
     Option CoreFunctionDef := do
@@ -253,9 +254,10 @@ def constructFrom? (fuel : Nat) (contract : CheckedContract)
 
 def constructWithContext? (fuel : Nat) (contract : CheckedContract)
     (context : CoreContext) (state : CoreState) (sender value : Word)
-    (args : List CoreValue) : Option CoreCallResult := do
+    (args : List CoreValue)
+    (order : Solidity.Executable.InitializationOrder := .legacy) : Option CoreCallResult := do
   let constructor ←
-    CheckedProgram.constructorFunctionFor? contract.program contract.decl
+    CheckedProgram.constructorFunctionFor? contract.program contract.decl order
   SolidCore.Solidity.Source.FunctionDef.call?
     fuel contract.core.table
     { context with

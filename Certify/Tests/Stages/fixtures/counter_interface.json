@@ -1,0 +1,213 @@
+{
+  "schema": "solar-certify",
+  "version": "2.4",
+  "kind": "interface",
+  "body": {
+    "concrete": true,
+    "constructor": {
+      "inputs": [
+        {
+          "abi_type": "uint256",
+          "name": "_limit",
+          "words": [
+            {
+              "uint": {
+                "bits": 256
+              }
+            }
+          ]
+        }
+      ],
+      "natspec": [],
+      "payable": false
+    },
+    "contract": "Counter",
+    "events": [],
+    "fallback": null,
+    "functions": [
+      {
+        "declared_in": "Counter",
+        "inputs": [],
+        "kind": "getter",
+        "mutability": "view",
+        "name": "count",
+        "natspec": [],
+        "outputs": [
+          {
+            "abi_type": "uint256",
+            "name": "",
+            "words": [
+              {
+                "uint": {
+                  "bits": 256
+                }
+              }
+            ]
+          }
+        ],
+        "selector": 107354813,
+        "signature": "count()",
+        "span": {
+          "column": 5,
+          "end": 0,
+          "file": "Counter.sol",
+          "line": 6,
+          "start": 0
+        }
+      },
+      {
+        "declared_in": "Counter",
+        "inputs": [],
+        "kind": "getter",
+        "mutability": "view",
+        "name": "limit",
+        "natspec": [],
+        "outputs": [
+          {
+            "abi_type": "uint256",
+            "name": "",
+            "words": [
+              {
+                "uint": {
+                  "bits": 256
+                }
+              }
+            ]
+          }
+        ],
+        "selector": 2765516207,
+        "signature": "limit()",
+        "span": {
+          "column": 5,
+          "end": 0,
+          "file": "Counter.sol",
+          "line": 7,
+          "start": 0
+        }
+      },
+      {
+        "declared_in": "Counter",
+        "inputs": [],
+        "kind": "function",
+        "mutability": "nonpayable",
+        "name": "increment",
+        "natspec": [],
+        "outputs": [],
+        "selector": 3500007562,
+        "signature": "increment()",
+        "span": {
+          "column": 5,
+          "end": 0,
+          "file": "Counter.sol",
+          "line": 16,
+          "start": 0
+        }
+      },
+      {
+        "declared_in": "Counter",
+        "inputs": [
+          {
+            "abi_type": "uint256",
+            "name": "n",
+            "words": [
+              {
+                "uint": {
+                  "bits": 256
+                }
+              }
+            ]
+          }
+        ],
+        "kind": "function",
+        "mutability": "nonpayable",
+        "name": "bump",
+        "natspec": [],
+        "outputs": [],
+        "selector": 2987308228,
+        "signature": "bump(uint256)",
+        "span": {
+          "column": 5,
+          "end": 0,
+          "file": "Counter.sol",
+          "line": 21,
+          "start": 0
+        }
+      },
+      {
+        "declared_in": "Counter",
+        "inputs": [
+          {
+            "abi_type": "uint256",
+            "name": "a",
+            "words": [
+              {
+                "uint": {
+                  "bits": 256
+                }
+              }
+            ]
+          },
+          {
+            "abi_type": "uint256",
+            "name": "b",
+            "words": [
+              {
+                "uint": {
+                  "bits": 256
+                }
+              }
+            ]
+          }
+        ],
+        "kind": "function",
+        "mutability": "pure",
+        "name": "max",
+        "natspec": [],
+        "outputs": [
+          {
+            "abi_type": "uint256",
+            "name": "",
+            "words": [
+              {
+                "uint": {
+                  "bits": 256
+                }
+              }
+            ]
+          }
+        ],
+        "selector": 1834234854,
+        "signature": "max(uint256,uint256)",
+        "span": {
+          "column": 5,
+          "end": 0,
+          "file": "Counter.sol",
+          "line": 33,
+          "start": 0
+        }
+      }
+    ],
+    "immutables": [],
+    "linearization": [
+      "Counter"
+    ],
+    "natspec": [],
+    "receive": false,
+    "storage": [
+      {
+        "declared_in": "Counter",
+        "name": "count",
+        "offset": 0,
+        "slot": "0",
+        "type": "t_uint256"
+      },
+      {
+        "declared_in": "Counter",
+        "name": "limit",
+        "offset": 0,
+        "slot": "1",
+        "type": "t_uint256"
+      }
+    ]
+  }
+}

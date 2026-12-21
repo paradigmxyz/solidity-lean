@@ -6,6 +6,7 @@ import SolidCore.Solidity.Shared.Log
 import SolidCore.Solidity.Shared.Precompile
 import SolidCore.Solidity.Keccak
 import SolidCore.Solidity.Interaction
+import SolidCore.Solidity.Yul
 
 namespace SolidCore
 namespace Solidity
@@ -375,6 +376,10 @@ def RevertData.indexOutOfBounds : RevertData :=
 
 def RevertData.memoryAllocationTooLarge : RevertData :=
   RevertData.panic 0x41
+
+/-- solc's bound on a storage array's length at `push`: a push onto an array of
+    `2^64` or more elements panics with 0x41 (`storage_array_push_zero`). -/
+def maxStorageArrayLength : Nat := 18446744073709551616
 
 def RevertData.typeMismatch : RevertData :=
   RevertData.panic 0
@@ -2327,7 +2332,7 @@ def evmLogEntryToShared (e : EvmYul.LogEntry) :
     data := byteArrayToBytes e.data }
 
 def addressSetOfWords (words : List Word) :
-    Batteries.RBSet EvmCompiler.Simulation.OpenAddress compare :=
+    RBTree.RBSet EvmCompiler.Simulation.OpenAddress compare :=
   words.foldl (fun acc w => acc.insert (wordToAddress w)) default
 
 /-- Canonical log series: the adopted prefix (whatever the last answered
@@ -2819,6 +2824,28 @@ def emitContractCreation (context : Context) (state : State)
       .done (.ok
         ( decodeCreateResponse response name args value salt?
         , adoptWorld response.postWorld context state )))
+
+/-- Emit inline assembly's CREATE2 of the init code `code` as a `Query.external` creation
+    of the sent world, and resume on its `CreateResponse`: the new account's address (0 when
+    the creation failed, the EVM convention) and the adopted world. The request's init code is
+    `code` itself, so an environment that runs it (EIP-1014's address of the creator, salt and
+    `keccak256(code)`, the init code's execution as a callee) answers what the EVM does. -/
+def create2BytesRequest (context : Context) (code : List Byte) (value salt : Word) :
+    EvmCompiler.Simulation.CreateRequest :=
+  { kind := EvmCompiler.Simulation.CreateKind.create2
+    creator := wordToAddress context.self
+    value := wordToU256 value
+    initCode := bytesToByteArray code
+    salt := some (wordToU256 salt)
+    permission := true }
+
+def emitCreate2Bytes (context : Context) (state : State) (code : List Byte)
+    (value salt : Word) : SolI (Word × State) :=
+  .request
+    (EvmCompiler.Simulation.Query.external (snapshotWorld context state)
+      (EvmCompiler.Simulation.ExternalRequest.create (create2BytesRequest context code value salt)))
+    (fun response =>
+      .done (.ok (u256ToWord response.address, adoptWorld response.postWorld context state)))
 
 /-- The stage-3 context answerer: external queries get `Query.defaultAnswer` (the
     context no longer carries oracle rows; see `SolI.runFromContext`), and the
@@ -5049,8 +5076,10 @@ def Runtime.storageArrayPush (context : Context)
     | some (StorageLayout.dynamicArray elementLayout) => do
         let length := runtime.state.loadSlot field.slot
         let rawLength := SolidCore.Solidity.Shared.norm length + 1
-        if wordModulus <= rawLength then
-          Except.error RevertData.overflow
+        -- solc's storage push (`storage_array_push_zero` and
+        -- `array_push_from`): `if iszero(lt(oldLen, 2^64)) { panic_error_0x41() }`.
+        if maxStorageArrayLength <= SolidCore.Solidity.Shared.norm length then
+          Except.error RevertData.memoryAllocationTooLarge
         else
           pure ()
         let (elementSlot, elementSlotLayout) ←
@@ -5087,8 +5116,10 @@ def Runtime.storageArrayPush (context : Context)
     | none => do
         let length := runtime.state.loadSlot field.slot
         let rawLength := SolidCore.Solidity.Shared.norm length + 1
-        if wordModulus <= rawLength then
-          Except.error RevertData.overflow
+        -- solc's storage push (`storage_array_push_zero` and
+        -- `array_push_from`): `if iszero(lt(oldLen, 2^64)) { panic_error_0x41() }`.
+        if maxStorageArrayLength <= SolidCore.Solidity.Shared.norm length then
+          Except.error RevertData.memoryAllocationTooLarge
         else
           pure ()
         let state ←
@@ -5168,8 +5199,9 @@ def Runtime.storageArrayPushAt
         | StorageLayout.dynamicArray elementLayout => do
             let length := runtime.state.loadSlot slot
             let rawLength := SolidCore.Solidity.Shared.norm length + 1
-            if wordModulus <= rawLength then
-              Except.error RevertData.overflow
+            -- solc's storage push: Panic(0x41) at a length of 2^64 or more.
+            if maxStorageArrayLength <= SolidCore.Solidity.Shared.norm length then
+              Except.error RevertData.memoryAllocationTooLarge
             else
               pure ()
             let (elementSlot, elementSlotLayout) ←
@@ -6404,6 +6436,11 @@ inductive Expr where
   -- `Bool` records whether the `{value, salt}` options were written value-before-
   -- salt in source (solc evaluates the options in source order — DIV-CREATE-2).
   | contractCreate : String -> Expr -> Expr -> Option Expr -> Bool -> Expr
+  /-- `create2Bytes value code salt`: EVM CREATE2 with the bytes of `code` as init code,
+      endowed with `value` and salted with `salt` (inline assembly
+      `create2(value, add(code, 32), mload(code), salt)`): the new account's address, or 0 when
+      the creation fails. It never reverts the caller, unlike `contractCreate`. -/
+  | create2Bytes : Expr -> Expr -> Expr -> Expr
   | newBytes : Expr -> Expr
   | newDynamicArray : Ty -> Expr -> Expr
   | externalHash : ExternalHashKind -> Expr -> Expr
@@ -7330,6 +7367,8 @@ def Expr.orderFuel : Expr -> Nat
         (match salt? with
         | some salt => Expr.orderFuel salt
         | none => 0) + 1
+  | Expr.create2Bytes value code salt =>
+      Expr.orderFuel value + Expr.orderFuel code + Expr.orderFuel salt + 1
   | Expr.newBytes expr => Expr.orderFuel expr + 1
   | Expr.newDynamicArray _ expr => Expr.orderFuel expr + 1
   | Expr.externalHash _ expr => Expr.orderFuel expr + 1
@@ -7653,9 +7692,12 @@ def Expr.evalFuel (fuel : Nat)
               let value ← BinaryOp.apply context.checked op lhsValue rhsValue
               pure (value, runtime'')
           | Expr.addMod lhs rhs modulus => do
-              -- Legacy codegen evaluates builtin arguments right-to-left.
+              -- Legacy codegen evaluates builtin arguments right-to-left and
+              -- checks the modulus for zero before evaluating the operands
+              -- (solc ExpressionCompiler.cpp, Kind::AddMod/MulMod).
               let (modulusValue, runtime') ←
                 Expr.evalFuel fuel context runtime modulus
+              let _ ← checkedAddMod 0 0 (← modulusValue.expectWord)
               let (rhsValue, runtime'') ←
                 Expr.evalFuel fuel context runtime' rhs
               let (lhsValue, runtime''') ←
@@ -7668,6 +7710,7 @@ def Expr.evalFuel (fuel : Nat)
           | Expr.mulMod lhs rhs modulus => do
               let (modulusValue, runtime') ←
                 Expr.evalFuel fuel context runtime modulus
+              let _ ← checkedMulMod 0 0 (← modulusValue.expectWord)
               let (rhsValue, runtime'') ←
                 Expr.evalFuel fuel context runtime' rhs
               let (lhsValue, runtime''') ←
@@ -7977,6 +8020,26 @@ def Expr.evalFuel (fuel : Nat)
                       (ExternalInteraction.contractCreation result) )
               else
                 throw <| SolidityFailure.revert (RevertData.fromRawBytes result.output)
+          | Expr.create2Bytes valueExpr codeExpr saltExpr => do
+              -- Yul evaluates a builtin's arguments right to left: the salt, then the init
+              -- code (`mload(code)` before `add(code, 32)`), then the value. Each operand is
+              -- a literal or a local, so the order has no effect beyond the runtime threading.
+              let (saltValue, runtimeSalt) ←
+                Expr.evalFuel fuel context runtime saltExpr
+              let salt ← saltValue.expectWord
+              let (codeValue, runtimeCode) ←
+                Expr.evalFuel fuel context runtimeSalt codeExpr
+              let codeValue ← SolI.ofExcept (runtimeCode.derefMemoryValue codeValue)
+              let code ←
+                match codeValue.asBytes? with
+                | some bytes => pure bytes
+                | none => throw <| SolidityFailure.revert RevertData.typeMismatch
+              let (valueValue, runtime') ←
+                Expr.evalFuel fuel context runtimeCode valueExpr
+              let value ← valueValue.expectWord
+              let (address, adoptedState) ←
+                emitCreate2Bytes context runtime'.state code value salt
+              pure (Value.word address, { runtime' with state := adoptedState })
           | Expr.newBytes lengthExpr => do
               let (lengthValue, runtime') ←
                 Expr.evalFuel fuel context runtime
@@ -8753,6 +8816,361 @@ structure BindingDecl where
   isStorageRef : Bool := false
   deriving Repr
 
+/-! ## Inline assembly: the semantics of the Yul fragment
+
+A `Stmt.yul refs body` block runs the Yul statements `body` (`SolidCore.Solidity.Yul`) over
+a `YulState`: SolidCore's runtime, with the block's Yul variables in a scope the block pushes
+(under `Yul.varKey`, so they never meet Solidity locals; the scope is popped when the block
+ends), and the scratch bytes the block wrote. The block reads its `i`-th Solidity reference
+`refs[i]` as a word: a local (`Expr.var x`) when it is read, anything else (a literal, a
+state variable's slot, a storage pointer's slot) once, before the block runs (`yulConsts`).
+It writes only locals.
+
+The builtins compute what the EVM does on words below `2 ^ 256` (`yulOp1`, `yulOp2`);
+`sload` and `sstore` read and write the contract's storage; `calldataload` reads 32 bytes of
+calldata, zero past its end; `caller` is the sender. Memory is the scratch space only: `mstore`,
+`mload` and `keccak256` reach bytes `0x00` to `0x3f`, and read only bytes the block wrote. The
+type checker (`checkYul`) admits only blocks that never reach other memory and never read a
+scratch byte before writing it, since the EVM keeps whatever earlier code left there; a run that
+would is stuck (`RevertData.typeMismatch`), as an ill-typed one is. `if`, `switch` and `for`
+run as in Yul; the block's statements run with the fuel the statement has. -/
+
+abbrev YOp := SolidCore.Solidity.Yul.Op
+abbrev YExpr := SolidCore.Solidity.Yul.Expr
+abbrev YTarget := SolidCore.Solidity.Yul.Target
+abbrev YStmt := SolidCore.Solidity.Yul.Stmt
+
+/-- A unary word operation of the fragment, on a word below `2 ^ 256`. -/
+def yulOp1 : YOp → Word → Word
+  | .iszero, a => if a = 0 then 1 else 0
+  | .not, a => wordModulus - 1 - a
+  | _, _ => 0
+
+/-- A binary word operation of the fragment, on words below `2 ^ 256`, as the EVM computes
+it: `shl s v`, `shr s v`, `sar s v`, `byte i v` and `signextend b v` take the shift or the byte
+index first; the signed ones are the shared EVM words' (`Shared.sdivWord` and the rest, EvmYul's
+`UInt256` operations). -/
+def yulOp2 : YOp → Word → Word → Word
+  | .add, a, b => (a + b) % wordModulus
+  | .sub, a, b => (a + (wordModulus - b)) % wordModulus
+  | .mul, a, b => (a * b) % wordModulus
+  | .div, a, b => if b = 0 then 0 else a / b
+  | .mod, a, b => if b = 0 then 0 else a % b
+  | .lt, a, b => if a < b then 1 else 0
+  | .gt, a, b => if b < a then 1 else 0
+  | .eq, a, b => if a = b then 1 else 0
+  | .and, a, b => a &&& b
+  | .or, a, b => a ||| b
+  | .xor, a, b => a ^^^ b
+  | .shl, a, b => if a < 256 then b * 2 ^ a % wordModulus else 0
+  | .shr, a, b => if a < 256 then b / 2 ^ a else 0
+  | .byte, a, b => if a < 32 then b / 256 ^ (31 - a) % 256 else 0
+  | .sdiv, a, b => SolidCore.Solidity.Shared.sdivWord a b
+  | .smod, a, b => SolidCore.Solidity.Shared.smodWord a b
+  | .slt, a, b => SolidCore.Solidity.Shared.sltWord a b
+  | .sgt, a, b => SolidCore.Solidity.Shared.sgtWord a b
+  | .sar, a, b => SolidCore.Solidity.Shared.sarWord a b
+  | .signextend, a, b => SolidCore.Solidity.Shared.signextendWord a b
+  | _, _, _ => 0
+
+/-- A ternary word operation of the fragment, on words below `2 ^ 256`, as the EVM computes it:
+`addmod a b n` and `mulmod a b n` reduce the unbounded sum or product modulo `n`, and are 0 when `n`
+is 0. -/
+def yulOp3 : YOp → Word → Word → Word → Word
+  | .addmod, a, b, n => if n = 0 then 0 else (a + b) % n
+  | .mulmod, a, b, n => if n = 0 then 0 else (a * b) % n
+  | _, _, _, _ => 0
+
+/-- Whether `op` is one of `yulOp2`'s word operations. -/
+def yulBinary : YOp → Bool
+  | .add | .sub | .mul | .div | .mod | .lt | .gt | .eq | .and | .or | .xor | .shl | .shr
+  | .byte | .sdiv | .smod | .slt | .sgt | .sar | .signextend => true
+  | _ => false
+
+/-- The 32 bytes of calldata from `offset`, zero past its end (`CALLDATALOAD`). -/
+def calldataWordBytes (calldata : List Byte) (offset : Nat) : List Byte :=
+  (List.range 32).map fun i => calldata.getD (offset + i) 0
+
+/-- The state of an inline assembly block: SolidCore's runtime, and the scratch bytes the
+block wrote, as (offset, byte) pairs, the newest first. -/
+structure YulState where
+  runtime : Runtime
+  scratch : List (Nat × Byte) := []
+  deriving Repr
+
+/-- The `len` bytes from `offset` of the scratch bytes written, when each was written. -/
+def scratchBytes? (scratch : List (Nat × Byte)) (offset : Nat) : Nat → Option (List Byte)
+  | 0 => some []
+  | len + 1 => do
+      let b ← scratch.lookup offset
+      let bs ← scratchBytes? scratch (offset + 1) len
+      some (b :: bs)
+
+/-- The scratch bytes written, after writing `bytes` from `offset`. -/
+def scratchWrite (offset : Nat) : List Byte → List (Nat × Byte) → List (Nat × Byte)
+  | [], scratch => scratch
+  | b :: bs, scratch => (offset, b) :: scratchWrite (offset + 1) bs scratch
+
+/-- The `len` scratch bytes from `offset`, when they are inside the scratch space and the
+block wrote each. -/
+def YulState.readScratch? (st : YulState) (offset len : Nat) : Option (List Byte) :=
+  if offset + len ≤ 64 then scratchBytes? st.scratch offset len else none
+
+/-- The block's state after `mstore(offset, w)`, when the word fits in the scratch space. -/
+def YulState.writeScratch? (st : YulState) (offset w : Word) : Option YulState :=
+  if offset + 32 ≤ 64 then
+    some { st with scratch := scratchWrite offset (wordToBytesBE 32 w) st.scratch }
+  else none
+
+/-- The words of the block's references that are not locals, evaluated once before the block
+runs (a literal, a state variable's slot, a storage pointer's slot); a local's place holds 0
+and is read when the block reads it (`yulExt`). -/
+def yulConsts (context : Context) (runtime : Runtime) : List Expr → SolI (List Word)
+  | [] => pure []
+  | Expr.var _ :: rest => do
+      let ws ← yulConsts context runtime rest
+      pure (0 :: ws)
+  | e :: rest => do
+      let (v, _) ← Expr.eval context runtime e
+      let w ← SolI.ofExcept v.expectWord
+      let ws ← yulConsts context runtime rest
+      pure (w :: ws)
+
+/-- The word Yul sees of a Solidity value that is not lazily decoded: an integer's word (a
+    signed one's two's complement), and a `bytesN` value's `n` bytes left-aligned, as the EVM holds
+    them on the stack (SolidCore keeps them right-aligned). Only for a full-word type is that the
+    word assembly sees whatever code made the value; the type checker admits only those
+    (`TypeCheck.yulWordTy`: `uint256`, `int256`, `bytes32`). -/
+def yulWordOfForced : Value → Except RevertData Word
+  | Value.int w => .ok (SolidCore.Solidity.Shared.norm w)
+  | Value.fixedBytes n w =>
+      if n ≤ 32 then .ok (SolidCore.Solidity.Shared.norm w * 2 ^ (8 * (32 - n)) % wordModulus)
+      else .error RevertData.typeMismatch
+  | v => v.expectWord
+
+/-- The word Yul sees of a Solidity value (`yulWordOfForced`, a lazily decoded one decoded). -/
+def yulWordOf : Value → Except RevertData Word
+  | Value.abiLazy cleanup v => do
+      let forced ← cleanup.forceValue v
+      yulWordOfForced forced
+  | v => yulWordOfForced v
+
+/-- The Solidity value the Yul word `w` writes to a local that holds `old`: a signed word for a
+    signed integer, the `n` high bytes of the word for a `bytesN` (the bytes Solidity reads of
+    it, right-aligned as SolidCore keeps them), the word otherwise. The type checker admits
+    assignments only to `uint256`, `int256` and `bytes32` locals, which every word is. -/
+def yulValueLike : Value → Word → Value
+  | Value.int _, w => Value.int w
+  | Value.fixedBytes n _, w =>
+      if n ≤ 32 then Value.fixedBytes n (w / 2 ^ (8 * (32 - n))) else Value.word w
+  | Value.abiLazy _ (Value.int _), w => Value.int w
+  | Value.abiLazy _ (Value.fixedBytes n _), w =>
+      if n ≤ 32 then Value.fixedBytes n (w / 2 ^ (8 * (32 - n))) else Value.word w
+  | _, w => Value.word w
+
+/-- The block's `i`-th reference as a word: a local's word (`yulWordOf`; the type checker admits
+    `uint256`, `int256` and `bytes32` locals), or its word from `yulConsts`. -/
+def yulExt (refs : List Expr) (consts : List Word) (runtime : Runtime) (i : Nat) :
+    Except RevertData Word :=
+  match refs[i]? with
+  | some (Expr.var x) =>
+      match runtime.lookupLocal? x with
+      | some v => yulWordOf v
+      | none => .error RevertData.typeMismatch
+  | some _ =>
+      match consts[i]? with
+      | some w => .ok w
+      | none => .error RevertData.typeMismatch
+  | none => .error RevertData.typeMismatch
+
+/-- A builtin that returns a word, on its argument words. -/
+def yulCall (context : Context) (st : YulState) (op : YOp) :
+    List Word → Except RevertData Word
+  | [] =>
+      if op = .caller then .ok (SolidCore.Solidity.Shared.norm context.sender)
+      else .error RevertData.typeMismatch
+  | [a] =>
+      match op with
+      | .iszero | .not => .ok (yulOp1 op a)
+      | .sload => .ok (SolidCore.Solidity.Shared.norm (st.runtime.state.loadSlot a))
+      | .mload =>
+          match st.readScratch? a 32 with
+          | some bytes => .ok (bytesToWordBE bytes)
+          | none => .error RevertData.typeMismatch
+      | .calldataload => .ok (bytesToWordBE (calldataWordBytes context.calldata a))
+      | _ => .error RevertData.typeMismatch
+  | [a, b] =>
+      if op = .keccak256 then
+        match st.readScratch? a b with
+        | some bytes => .ok (keccakWord bytes)
+        | none => .error RevertData.typeMismatch
+      else if yulBinary op then .ok (yulOp2 op a b)
+      else .error RevertData.typeMismatch
+  | [a, b, c] =>
+      match op with
+      | .addmod | .mulmod => .ok (yulOp3 op a b c)
+      | _ => .error RevertData.typeMismatch
+  | _ => .error RevertData.typeMismatch
+
+mutual
+
+/-- The word of a Yul expression. A call evaluates its arguments right to left, as Yul does. -/
+def yulEval (context : Context) (refs : List Expr) (consts : List Word) (st : YulState) :
+    YExpr → Except RevertData Word
+  | .lit n => .ok (n % wordModulus)
+  | .var x =>
+      match st.runtime.lookupLocal? (SolidCore.Solidity.Yul.varKey x) with
+      | some (Value.word w) => .ok (SolidCore.Solidity.Shared.norm w)
+      | _ => .error RevertData.typeMismatch
+  | .ext i => yulExt refs consts st.runtime i
+  | .call op args => do
+      let ws ← yulEvalArgs context refs consts st args
+      yulCall context st op ws
+
+/-- The words of a call's arguments, the last evaluated first. -/
+def yulEvalArgs (context : Context) (refs : List Expr) (consts : List Word) (st : YulState) :
+    List YExpr → Except RevertData (List Word)
+  | [] => .ok []
+  | e :: es => do
+      let ws ← yulEvalArgs context refs consts st es
+      let w ← yulEval context refs consts st e
+      .ok (w :: ws)
+
+end
+
+/-- How a Yul statement ends: normally, by `break` or by `continue`. -/
+inductive YulFlow where
+  | normal
+  | brk
+  | cont
+  deriving DecidableEq, Repr
+
+/-- A Yul expression's word, a failure of SolidCore's. -/
+def yulWord (context : Context) (refs : List Expr) (consts : List Word) (st : YulState)
+    (e : YExpr) : Except SolidityFailure Word :=
+  match yulEval context refs consts st e with
+  | .ok w => .ok w
+  | .error err => .error (SolidityFailure.revert err)
+
+/-- Write the word `w` to the assignment's target: a Yul variable, or the referenced local as
+    the value of its type (`yulValueLike`). -/
+def yulAssign (refs : List Expr) (st : YulState) (t : YTarget) (w : Word) :
+    Except SolidityFailure YulState :=
+  let target? : Option (String × Value) :=
+    match t with
+    | .var x => some (SolidCore.Solidity.Yul.varKey x, Value.word w)
+    | .ext i =>
+        match refs[i]? with
+        | some (Expr.var y) =>
+            match st.runtime.lookupLocal? y with
+            | some old => some (y, yulValueLike old w)
+            | none => none
+        | _ => none
+  match target? with
+  | some (name, v) =>
+      match st.runtime.assignLocal? name v with
+      | some runtime => .ok { st with runtime }
+      | none => .error (SolidityFailure.revert RevertData.typeMismatch)
+  | none => .error (SolidityFailure.revert RevertData.typeMismatch)
+
+/-- The state after a builtin statement (`sstore(k, v)`, `mstore(o, v)`). -/
+def yulEffect (context : Context) (refs : List Expr) (consts : List Word) (st : YulState) :
+    YExpr → Except SolidityFailure YulState
+  | .call op args =>
+      match yulEvalArgs context refs consts st args with
+      | .ok [a, b] =>
+          match op with
+          | .sstore =>
+              .ok { st with runtime := { st.runtime with state := st.runtime.state.storeSlot a b } }
+          | .mstore =>
+              match st.writeScratch? a b with
+              | some st' => .ok st'
+              | none => .error (SolidityFailure.revert RevertData.typeMismatch)
+          | _ => .error (SolidityFailure.revert RevertData.typeMismatch)
+      | .ok _ => .error (SolidityFailure.revert RevertData.typeMismatch)
+      | .error err => .error (SolidityFailure.revert err)
+  | _ => .error (SolidityFailure.revert RevertData.typeMismatch)
+
+/-- The case of a `switch` whose literal is `w`. -/
+def yulCase? (w : Word) : List (Nat × List YStmt) → Option (List YStmt)
+  | [] => none
+  | (k, body) :: rest => if k % wordModulus = w then some body else yulCase? w rest
+
+mutual
+
+/-- Run a Yul statement with fuel `fuel`. -/
+def yulExec (fuel : Nat) (context : Context) (refs : List Expr) (consts : List Word)
+    (st : YulState) : YStmt → Except SolidityFailure (YulFlow × YulState)
+  | stmt =>
+    match fuel with
+    | 0 => .error SolidityFailure.outOfFuel
+    | fuel + 1 =>
+      match stmt with
+      | .letVar x none =>
+          .ok (.normal, { st with
+            runtime := st.runtime.declareLocal (SolidCore.Solidity.Yul.varKey x) (Value.word 0) })
+      | .letVar x (some e) => do
+          let w ← yulWord context refs consts st e
+          .ok (.normal, { st with
+            runtime := st.runtime.declareLocal (SolidCore.Solidity.Yul.varKey x) (Value.word w) })
+      | .assign t e => do
+          let w ← yulWord context refs consts st e
+          let st' ← yulAssign refs st t w
+          .ok (.normal, st')
+      | .expr e => do
+          let st' ← yulEffect context refs consts st e
+          .ok (.normal, st')
+      | .block body => yulExecList fuel context refs consts st body
+      | .ifStmt c body => do
+          let w ← yulWord context refs consts st c
+          if w = 0 then .ok (.normal, st) else yulExecList fuel context refs consts st body
+      | .switch c cases dflt => do
+          let w ← yulWord context refs consts st c
+          match yulCase? w cases with
+          | some body => yulExecList fuel context refs consts st body
+          | none =>
+              match dflt with
+              | some body => yulExecList fuel context refs consts st body
+              | none => .ok (.normal, st)
+      | .forLoop init cond post body => do
+          let (_, st1) ← yulExecList fuel context refs consts st init
+          yulExecFor fuel context refs consts st1 cond post body
+      | .brk => .ok (.brk, st)
+      | .cont => .ok (.cont, st)
+
+/-- Run Yul statements in order, until one breaks or continues. -/
+def yulExecList (fuel : Nat) (context : Context) (refs : List Expr) (consts : List Word)
+    (st : YulState) : List YStmt → Except SolidityFailure (YulFlow × YulState)
+  | [] => .ok (.normal, st)
+  | s :: rest =>
+    match fuel with
+    | 0 => .error SolidityFailure.outOfFuel
+    | fuel + 1 => do
+        let (flow, st') ← yulExec fuel context refs consts st s
+        match flow with
+        | .normal => yulExecList fuel context refs consts st' rest
+        | _ => .ok (flow, st')
+
+/-- Run a Yul `for` loop from its condition: the body, then the post statements, while the
+condition is not zero; `break` ends the loop and `continue` goes to the post statements. -/
+def yulExecFor (fuel : Nat) (context : Context) (refs : List Expr) (consts : List Word)
+    (st : YulState) (cond : YExpr) (post body : List YStmt) :
+    Except SolidityFailure (YulFlow × YulState) :=
+  match fuel with
+  | 0 => .error SolidityFailure.outOfFuel
+  | fuel + 1 => do
+      let w ← yulWord context refs consts st cond
+      if w = 0 then .ok (.normal, st)
+      else
+        let (flow, st1) ← yulExecList fuel context refs consts st body
+        match flow with
+        | .brk => .ok (.normal, st1)
+        | _ =>
+            let (_, st2) ← yulExecList fuel context refs consts st1 post
+            yulExecFor fuel context refs consts st2 cond post body
+
+end
+
 mutual
 
 inductive Stmt where
@@ -8831,6 +9249,9 @@ inductive Stmt where
   | selfdestruct : Expr -> Stmt
   | checked : Stmt -> Stmt
   | unchecked : Stmt -> Stmt
+  /-- An inline assembly block of the Yul fragment: its Solidity references and its Yul
+      statements (see `yulExecList`). -/
+  | yul : List Expr -> List YStmt -> Stmt
   deriving Repr
 
 inductive TryCatchClause where
@@ -9026,6 +9447,12 @@ def Expr.normalizeStorageValueUses (pos : StoragePosition) : Expr -> Expr
         (Expr.normalizeStorageValueUses StoragePosition.pointerUse value)
         (Expr.normalizeStorageValueUsesOpt StoragePosition.pointerUse salt?)
         valueBeforeSalt
+  | Expr.create2Bytes value code salt =>
+      -- The init code is consumed as bytes contents; value and salt are scalar words.
+      Expr.create2Bytes
+        (Expr.normalizeStorageValueUses StoragePosition.pointerUse value)
+        (Expr.normalizeStorageValueUses StoragePosition.valueUse code)
+        (Expr.normalizeStorageValueUses StoragePosition.pointerUse salt)
   | Expr.newBytes expr =>
       -- The length operand is a scalar word; value-use per the boundary
       -- family it belongs to (inert for scalars).
@@ -9327,6 +9754,8 @@ def Stmt.normalizeStorageValueUses : Stmt -> Stmt
         (Expr.normalizeStorageValueUses StoragePosition.pointerUse expr)
   | Stmt.checked stmt => Stmt.checked stmt.normalizeStorageValueUses
   | Stmt.unchecked stmt => Stmt.unchecked stmt.normalizeStorageValueUses
+  -- The references of an inline assembly block are locals, literals and slots: no value use.
+  | Stmt.yul refs body => Stmt.yul refs body
 
 def Stmt.normalizeStorageValueUsesList : List Stmt -> List Stmt
   | [] => []
@@ -10976,6 +11405,14 @@ def Stmt.eval (fuel : Nat) (table : FunctionTable) (context : Context)
           Stmt.eval fuel table { context with checked := true } runtime body
       | Stmt.unchecked body =>
           Stmt.eval fuel table { context with checked := false } runtime body
+      | Stmt.yul refs body => do
+          match ← (yulConsts context runtime refs).caught with
+          | Except.error err => pure (Result.reverted runtime err)
+          | Except.ok consts =>
+              match yulExecList fuel context refs consts { runtime := runtime.pushScope } body with
+              | .ok (_, st) => pure (Result.normal st.runtime.popScope)
+              | .error (SolidityFailure.revert err) => pure (Result.reverted runtime err)
+              | .error SolidityFailure.outOfFuel => throw SolidityFailure.outOfFuel
 
 def Stmt.evalList (fuel : Nat) (table : FunctionTable) (context : Context)
     (runtime : Runtime) : List Stmt -> SolI Result

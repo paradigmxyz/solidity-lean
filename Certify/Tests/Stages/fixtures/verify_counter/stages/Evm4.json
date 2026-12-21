@@ -1,0 +1,2799 @@
+{
+  "schema": "solar-certify",
+  "version": "2.4",
+  "kind": "stage",
+  "body": {
+    "contract": "Counter",
+    "index": 4,
+    "pass": "block-layout",
+    "program": {
+      "evm": {
+        "blocks": [
+          {
+            "instrs": [
+              {
+                "effect": {
+                  "arity": 0,
+                  "effect": "callvalue"
+                }
+              },
+              {
+                "jumpi": {
+                  "target": 1
+                }
+              },
+              {
+                "op": {
+                  "op": {
+                    "stack": {
+                      "op": {
+                        "push": {
+                          "value": "0x0"
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              {
+                "effect": {
+                  "arity": 1,
+                  "effect": "calldataload"
+                }
+              },
+              {
+                "op": {
+                  "op": {
+                    "stack": {
+                      "op": {
+                        "push": {
+                          "value": "0xe0"
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              {
+                "op": {
+                  "op": {
+                    "stack": {
+                      "op": "shr"
+                    }
+                  }
+                }
+              },
+              {
+                "op": {
+                  "op": {
+                    "stack": {
+                      "op": {
+                        "dup": {
+                          "index": 0
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              {
+                "op": {
+                  "op": {
+                    "stack": {
+                      "op": {
+                        "push": {
+                          "value": "0x6661abd"
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              {
+                "op": {
+                  "op": {
+                    "stack": {
+                      "op": "eq"
+                    }
+                  }
+                }
+              },
+              {
+                "jumpi": {
+                  "target": 3
+                }
+              },
+              {
+                "op": {
+                  "op": {
+                    "stack": {
+                      "op": {
+                        "dup": {
+                          "index": 0
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              {
+                "op": {
+                  "op": {
+                    "stack": {
+                      "op": {
+                        "push": {
+                          "value": "0x6d5433e6"
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              {
+                "op": {
+                  "op": {
+                    "stack": {
+                      "op": "eq"
+                    }
+                  }
+                }
+              },
+              {
+                "jumpi": {
+                  "target": 17
+                }
+              },
+              {
+                "op": {
+                  "op": {
+                    "stack": {
+                      "op": {
+                        "dup": {
+                          "index": 0
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              {
+                "op": {
+                  "op": {
+                    "stack": {
+                      "op": {
+                        "push": {
+                          "value": "0xa4d66daf"
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              {
+                "op": {
+                  "op": {
+                    "stack": {
+                      "op": "eq"
+                    }
+                  }
+                }
+              },
+              {
+                "jumpi": {
+                  "target": 4
+                }
+              },
+              {
+                "op": {
+                  "op": {
+                    "stack": {
+                      "op": {
+                        "dup": {
+                          "index": 0
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              {
+                "op": {
+                  "op": {
+                    "stack": {
+                      "op": {
+                        "push": {
+                          "value": "0xb20eb4c4"
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              {
+                "op": {
+                  "op": {
+                    "stack": {
+                      "op": "eq"
+                    }
+                  }
+                }
+              },
+              {
+                "jumpi": {
+                  "target": 6
+                }
+              },
+              {
+                "op": {
+                  "op": {
+                    "stack": {
+                      "op": {
+                        "dup": {
+                          "index": 0
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              {
+                "op": {
+                  "op": {
+                    "stack": {
+                      "op": {
+                        "push": {
+                          "value": "0xd09de08a"
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              {
+                "op": {
+                  "op": {
+                    "stack": {
+                      "op": "eq"
+                    }
+                  }
+                }
+              },
+              {
+                "jumpi": {
+                  "target": 5
+                }
+              },
+              {
+                "jump": {
+                  "target": 1
+                }
+              }
+            ],
+            "label": 0
+          },
+          {
+            "instrs": [
+              {
+                "op": {
+                  "op": {
+                    "stack": {
+                      "op": {
+                        "push": {
+                          "value": "0x0"
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              {
+                "op": {
+                  "op": {
+                    "stack": {
+                      "op": {
+                        "push": {
+                          "value": "0x0"
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              "revert"
+            ],
+            "label": 7
+          },
+          {
+            "instrs": [
+              {
+                "op": {
+                  "op": {
+                    "stack": {
+                      "op": {
+                        "push": {
+                          "value": "0x11"
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              {
+                "op": {
+                  "op": {
+                    "stack": {
+                      "op": {
+                        "push": {
+                          "value": "0x20"
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              {
+                "op": {
+                  "op": "store"
+                }
+              },
+              {
+                "op": {
+                  "op": {
+                    "stack": {
+                      "op": {
+                        "push": {
+                          "value": "0x4e487b71"
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              {
+                "op": {
+                  "op": {
+                    "stack": {
+                      "op": {
+                        "push": {
+                          "value": "0x0"
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              {
+                "op": {
+                  "op": "store"
+                }
+              },
+              {
+                "op": {
+                  "op": {
+                    "stack": {
+                      "op": {
+                        "push": {
+                          "value": "0x24"
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              {
+                "op": {
+                  "op": {
+                    "stack": {
+                      "op": {
+                        "push": {
+                          "value": "0x1c"
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              "revert"
+            ],
+            "label": 36
+          },
+          {
+            "instrs": [
+              {
+                "op": {
+                  "op": {
+                    "stack": {
+                      "op": {
+                        "push": {
+                          "value": "0x0"
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              {
+                "effect": {
+                  "arity": 1,
+                  "effect": "sload"
+                }
+              },
+              {
+                "op": {
+                  "op": {
+                    "stack": {
+                      "op": {
+                        "push": {
+                          "value": "0x0"
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              {
+                "op": {
+                  "op": "store"
+                }
+              },
+              {
+                "op": {
+                  "op": {
+                    "stack": {
+                      "op": {
+                        "push": {
+                          "value": "0x20"
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              {
+                "op": {
+                  "op": {
+                    "stack": {
+                      "op": {
+                        "push": {
+                          "value": "0x0"
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              "ret"
+            ],
+            "label": 8
+          },
+          {
+            "instrs": [
+              {
+                "op": {
+                  "op": {
+                    "stack": {
+                      "op": {
+                        "push": {
+                          "value": "0x1"
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              {
+                "effect": {
+                  "arity": 1,
+                  "effect": "sload"
+                }
+              },
+              {
+                "op": {
+                  "op": {
+                    "stack": {
+                      "op": {
+                        "push": {
+                          "value": "0x0"
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              {
+                "op": {
+                  "op": "store"
+                }
+              },
+              {
+                "op": {
+                  "op": {
+                    "stack": {
+                      "op": {
+                        "push": {
+                          "value": "0x20"
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              {
+                "op": {
+                  "op": {
+                    "stack": {
+                      "op": {
+                        "push": {
+                          "value": "0x0"
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              "ret"
+            ],
+            "label": 9
+          },
+          {
+            "instrs": [
+              {
+                "op": {
+                  "op": {
+                    "stack": {
+                      "op": {
+                        "push": {
+                          "value": "0x0"
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              {
+                "effect": {
+                  "arity": 1,
+                  "effect": "sload"
+                }
+              },
+              {
+                "op": {
+                  "op": {
+                    "stack": {
+                      "op": {
+                        "push": {
+                          "value": "0x1"
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              {
+                "op": {
+                  "op": {
+                    "stack": {
+                      "op": "add"
+                    }
+                  }
+                }
+              },
+              {
+                "op": {
+                  "op": {
+                    "stack": {
+                      "op": {
+                        "dup": {
+                          "index": 0
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              {
+                "op": {
+                  "op": {
+                    "stack": {
+                      "op": "iszero"
+                    }
+                  }
+                }
+              },
+              {
+                "jumpi": {
+                  "target": 19
+                }
+              },
+              {
+                "op": {
+                  "op": {
+                    "stack": {
+                      "op": {
+                        "push": {
+                          "value": "0x0"
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              {
+                "effect": {
+                  "arity": 2,
+                  "effect": "sstore"
+                }
+              },
+              "stop"
+            ],
+            "label": 10
+          },
+          {
+            "instrs": [
+              {
+                "op": {
+                  "op": {
+                    "stack": {
+                      "op": {
+                        "push": {
+                          "value": "0x24"
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              {
+                "op": {
+                  "op": {
+                    "stack": {
+                      "op": "calldatasize"
+                    }
+                  }
+                }
+              },
+              {
+                "op": {
+                  "op": {
+                    "stack": {
+                      "op": "lt"
+                    }
+                  }
+                }
+              },
+              {
+                "jumpi": {
+                  "target": 21
+                }
+              },
+              {
+                "op": {
+                  "op": {
+                    "stack": {
+                      "op": {
+                        "push": {
+                          "value": "0x4"
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              {
+                "effect": {
+                  "arity": 1,
+                  "effect": "calldataload"
+                }
+              },
+              {
+                "op": {
+                  "op": {
+                    "stack": {
+                      "op": {
+                        "push": {
+                          "value": "0x0"
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              {
+                "effect": {
+                  "arity": 1,
+                  "effect": "sload"
+                }
+              },
+              {
+                "op": {
+                  "op": {
+                    "stack": {
+                      "op": {
+                        "dup": {
+                          "index": 1
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              {
+                "op": {
+                  "op": {
+                    "stack": {
+                      "op": {
+                        "dup": {
+                          "index": 1
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              {
+                "op": {
+                  "op": {
+                    "stack": {
+                      "op": "add"
+                    }
+                  }
+                }
+              },
+              {
+                "op": {
+                  "op": {
+                    "stack": {
+                      "op": {
+                        "dup": {
+                          "index": 1
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              {
+                "op": {
+                  "op": {
+                    "stack": {
+                      "op": {
+                        "dup": {
+                          "index": 1
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              {
+                "op": {
+                  "op": {
+                    "stack": {
+                      "op": "lt"
+                    }
+                  }
+                }
+              },
+              {
+                "jumpi": {
+                  "target": 2
+                }
+              },
+              {
+                "op": {
+                  "op": {
+                    "stack": {
+                      "op": {
+                        "push": {
+                          "value": "0x1"
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              {
+                "effect": {
+                  "arity": 1,
+                  "effect": "sload"
+                }
+              },
+              {
+                "op": {
+                  "op": {
+                    "stack": {
+                      "op": "lt"
+                    }
+                  }
+                }
+              },
+              {
+                "jumpi": {
+                  "target": 20
+                }
+              },
+              {
+                "op": {
+                  "op": {
+                    "stack": {
+                      "op": {
+                        "push": {
+                          "value": "0x0"
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              {
+                "effect": {
+                  "arity": 1,
+                  "effect": "sload"
+                }
+              },
+              {
+                "op": {
+                  "op": {
+                    "stack": {
+                      "op": {
+                        "dup": {
+                          "index": 1
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              {
+                "op": {
+                  "op": {
+                    "stack": {
+                      "op": {
+                        "push": {
+                          "value": "0x80"
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              {
+                "op": {
+                  "op": "store"
+                }
+              },
+              {
+                "op": {
+                  "op": {
+                    "stack": {
+                      "op": {
+                        "push": {
+                          "value": "0x0"
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              {
+                "op": {
+                  "op": {
+                    "stack": {
+                      "op": {
+                        "push": {
+                          "value": "0xa0"
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              {
+                "op": {
+                  "op": "store"
+                }
+              },
+              {
+                "op": {
+                  "op": {
+                    "stack": {
+                      "op": {
+                        "push": {
+                          "value": "0x0"
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              {
+                "effect": {
+                  "arity": 1,
+                  "effect": "sload"
+                }
+              },
+              {
+                "op": {
+                  "op": {
+                    "stack": {
+                      "op": {
+                        "dup": {
+                          "index": 2
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              {
+                "op": {
+                  "op": {
+                    "stack": {
+                      "op": {
+                        "dup": {
+                          "index": 2
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              {
+                "op": {
+                  "op": {
+                    "stack": {
+                      "op": "sub"
+                    }
+                  }
+                }
+              },
+              {
+                "jumpi": {
+                  "target": 16
+                }
+              },
+              {
+                "op": {
+                  "op": {
+                    "stack": {
+                      "op": {
+                        "push": {
+                          "value": "0x0"
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              {
+                "op": {
+                  "op": {
+                    "stack": {
+                      "op": {
+                        "push": {
+                          "value": "0x0"
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              {
+                "op": {
+                  "op": {
+                    "stack": {
+                      "op": {
+                        "swap": {
+                          "index": 2
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              {
+                "op": {
+                  "op": {
+                    "stack": {
+                      "op": "pop"
+                    }
+                  }
+                }
+              },
+              {
+                "op": {
+                  "op": {
+                    "stack": {
+                      "op": {
+                        "swap": {
+                          "index": 0
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              {
+                "op": {
+                  "op": {
+                    "stack": {
+                      "op": {
+                        "swap": {
+                          "index": 1
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              {
+                "jump": {
+                  "target": 7
+                }
+              }
+            ],
+            "label": 13
+          },
+          {
+            "instrs": [
+              {
+                "op": {
+                  "op": {
+                    "stack": {
+                      "op": {
+                        "dup": {
+                          "index": 4
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              {
+                "op": {
+                  "op": {
+                    "stack": {
+                      "op": {
+                        "dup": {
+                          "index": 2
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              {
+                "op": {
+                  "op": {
+                    "stack": {
+                      "op": "lt"
+                    }
+                  }
+                }
+              },
+              {
+                "op": {
+                  "op": {
+                    "stack": {
+                      "op": {
+                        "push": {
+                          "value": "0x0"
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              {
+                "effect": {
+                  "arity": 1,
+                  "effect": "sload"
+                }
+              },
+              {
+                "op": {
+                  "op": {
+                    "stack": {
+                      "op": {
+                        "dup": {
+                          "index": 0
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              {
+                "op": {
+                  "op": {
+                    "stack": {
+                      "op": {
+                        "dup": {
+                          "index": 5
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              {
+                "op": {
+                  "op": {
+                    "stack": {
+                      "op": "sub"
+                    }
+                  }
+                }
+              },
+              {
+                "jumpi": {
+                  "target": 9
+                }
+              },
+              {
+                "op": {
+                  "op": {
+                    "stack": {
+                      "op": "pop"
+                    }
+                  }
+                }
+              },
+              {
+                "jumpi": {
+                  "target": 13
+                }
+              },
+              {
+                "op": {
+                  "op": {
+                    "stack": {
+                      "op": {
+                        "push": {
+                          "value": "0xa0"
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              {
+                "op": {
+                  "op": "load"
+                }
+              },
+              {
+                "op": {
+                  "op": {
+                    "stack": {
+                      "op": {
+                        "dup": {
+                          "index": 1
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              {
+                "op": {
+                  "op": {
+                    "stack": {
+                      "op": {
+                        "push": {
+                          "value": "0x0"
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              {
+                "op": {
+                  "op": {
+                    "stack": {
+                      "op": "lt"
+                    }
+                  }
+                }
+              },
+              {
+                "op": {
+                  "op": {
+                    "stack": {
+                      "op": {
+                        "dup": {
+                          "index": 2
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              {
+                "op": {
+                  "op": {
+                    "stack": {
+                      "op": {
+                        "dup": {
+                          "index": 2
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              {
+                "op": {
+                  "op": {
+                    "stack": {
+                      "op": "sub"
+                    }
+                  }
+                }
+              },
+              {
+                "jumpi": {
+                  "target": 12
+                }
+              },
+              {
+                "op": {
+                  "op": {
+                    "stack": {
+                      "op": "iszero"
+                    }
+                  }
+                }
+              },
+              {
+                "jumpi": {
+                  "target": 8
+                }
+              },
+              {
+                "op": {
+                  "op": {
+                    "stack": {
+                      "op": "pop"
+                    }
+                  }
+                }
+              },
+              {
+                "op": {
+                  "op": {
+                    "stack": {
+                      "op": "pop"
+                    }
+                  }
+                }
+              },
+              {
+                "op": {
+                  "op": {
+                    "stack": {
+                      "op": "pop"
+                    }
+                  }
+                }
+              },
+              {
+                "op": {
+                  "op": {
+                    "stack": {
+                      "op": "pop"
+                    }
+                  }
+                }
+              },
+              {
+                "op": {
+                  "op": {
+                    "stack": {
+                      "op": {
+                        "push": {
+                          "value": "0x80"
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              {
+                "op": {
+                  "op": "load"
+                }
+              },
+              {
+                "op": {
+                  "op": {
+                    "stack": {
+                      "op": {
+                        "dup": {
+                          "index": 1
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              {
+                "op": {
+                  "op": {
+                    "stack": {
+                      "op": {
+                        "push": {
+                          "value": "0x0"
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              {
+                "effect": {
+                  "arity": 2,
+                  "effect": "sstore"
+                }
+              },
+              {
+                "op": {
+                  "op": {
+                    "stack": {
+                      "op": {
+                        "dup": {
+                          "index": 1
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              {
+                "op": {
+                  "op": {
+                    "stack": {
+                      "op": {
+                        "dup": {
+                          "index": 1
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              {
+                "op": {
+                  "op": {
+                    "stack": {
+                      "op": "sub"
+                    }
+                  }
+                }
+              },
+              {
+                "jumpi": {
+                  "target": 11
+                }
+              },
+              {
+                "jump": {
+                  "target": 8
+                }
+              }
+            ],
+            "label": 18
+          },
+          {
+            "instrs": [
+              "stop"
+            ],
+            "label": 24
+          },
+          {
+            "instrs": [
+              {
+                "op": {
+                  "op": {
+                    "stack": {
+                      "op": {
+                        "swap": {
+                          "index": 0
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              {
+                "op": {
+                  "op": {
+                    "stack": {
+                      "op": "pop"
+                    }
+                  }
+                }
+              },
+              {
+                "op": {
+                  "op": {
+                    "stack": {
+                      "op": {
+                        "push": {
+                          "value": "0x11100000004000000010000000f"
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              {
+                "op": {
+                  "op": {
+                    "stack": {
+                      "op": {
+                        "swap": {
+                          "index": 3
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              {
+                "op": {
+                  "op": {
+                    "stack": {
+                      "op": {
+                        "swap": {
+                          "index": 0
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              {
+                "op": {
+                  "op": {
+                    "stack": {
+                      "op": {
+                        "swap": {
+                          "index": 1
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              {
+                "op": {
+                  "op": {
+                    "stack": {
+                      "op": {
+                        "swap": {
+                          "index": 3
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              {
+                "jump": {
+                  "target": 10
+                }
+              }
+            ],
+            "label": 20
+          },
+          {
+            "instrs": [
+              {
+                "op": {
+                  "op": {
+                    "stack": {
+                      "op": {
+                        "push": {
+                          "value": "0x20"
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              {
+                "op": {
+                  "op": "store"
+                }
+              },
+              {
+                "op": {
+                  "op": {
+                    "stack": {
+                      "op": {
+                        "push": {
+                          "value": "0x40"
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              {
+                "op": {
+                  "op": "store"
+                }
+              },
+              {
+                "op": {
+                  "op": {
+                    "stack": {
+                      "op": {
+                        "push": {
+                          "value": "0x60"
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              {
+                "op": {
+                  "op": "store"
+                }
+              },
+              {
+                "op": {
+                  "op": {
+                    "stack": {
+                      "op": {
+                        "push": {
+                          "value": "0xed572b27"
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              {
+                "op": {
+                  "op": {
+                    "stack": {
+                      "op": {
+                        "push": {
+                          "value": "0x0"
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              {
+                "op": {
+                  "op": "store"
+                }
+              },
+              {
+                "op": {
+                  "op": {
+                    "stack": {
+                      "op": {
+                        "push": {
+                          "value": "0x64"
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              {
+                "op": {
+                  "op": {
+                    "stack": {
+                      "op": {
+                        "push": {
+                          "value": "0x1c"
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              "revert"
+            ],
+            "label": 34
+          },
+          {
+            "instrs": [
+              {
+                "op": {
+                  "op": {
+                    "stack": {
+                      "op": {
+                        "push": {
+                          "value": "0x12100000004000000050000000e"
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              {
+                "jump": {
+                  "target": 10
+                }
+              }
+            ],
+            "label": 25
+          },
+          {
+            "instrs": [
+              {
+                "op": {
+                  "op": {
+                    "stack": {
+                      "op": "pop"
+                    }
+                  }
+                }
+              },
+              {
+                "op": {
+                  "op": {
+                    "stack": {
+                      "op": {
+                        "push": {
+                          "value": "0x12100000004000000040000000c"
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              {
+                "jump": {
+                  "target": 10
+                }
+              }
+            ],
+            "label": 26
+          },
+          {
+            "instrs": [
+              {
+                "op": {
+                  "op": {
+                    "stack": {
+                      "op": "pop"
+                    }
+                  }
+                }
+              },
+              {
+                "op": {
+                  "op": {
+                    "stack": {
+                      "op": {
+                        "push": {
+                          "value": "0x80"
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              {
+                "op": {
+                  "op": "load"
+                }
+              },
+              {
+                "op": {
+                  "op": {
+                    "stack": {
+                      "op": {
+                        "push": {
+                          "value": "0x1"
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              {
+                "op": {
+                  "op": {
+                    "stack": {
+                      "op": {
+                        "dup": {
+                          "index": 4
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              {
+                "op": {
+                  "op": {
+                    "stack": {
+                      "op": "add"
+                    }
+                  }
+                }
+              },
+              {
+                "op": {
+                  "op": {
+                    "stack": {
+                      "op": {
+                        "dup": {
+                          "index": 0
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              {
+                "op": {
+                  "op": {
+                    "stack": {
+                      "op": "iszero"
+                    }
+                  }
+                }
+              },
+              {
+                "op": {
+                  "op": {
+                    "stack": {
+                      "op": {
+                        "dup": {
+                          "index": 5
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              {
+                "op": {
+                  "op": {
+                    "stack": {
+                      "op": {
+                        "dup": {
+                          "index": 3
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              {
+                "op": {
+                  "op": {
+                    "stack": {
+                      "op": "sub"
+                    }
+                  }
+                }
+              },
+              {
+                "jumpi": {
+                  "target": 14
+                }
+              },
+              {
+                "jumpi": {
+                  "target": 2
+                }
+              },
+              {
+                "op": {
+                  "op": {
+                    "stack": {
+                      "op": {
+                        "dup": {
+                          "index": 0
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              {
+                "op": {
+                  "op": {
+                    "stack": {
+                      "op": {
+                        "push": {
+                          "value": "0x80"
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              {
+                "op": {
+                  "op": "store"
+                }
+              },
+              {
+                "op": {
+                  "op": {
+                    "stack": {
+                      "op": {
+                        "push": {
+                          "value": "0x1"
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              {
+                "op": {
+                  "op": {
+                    "stack": {
+                      "op": {
+                        "push": {
+                          "value": "0xa0"
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              {
+                "op": {
+                  "op": "store"
+                }
+              },
+              {
+                "op": {
+                  "op": {
+                    "stack": {
+                      "op": {
+                        "push": {
+                          "value": "0x1"
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              {
+                "op": {
+                  "op": {
+                    "stack": {
+                      "op": {
+                        "dup": {
+                          "index": 3
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              {
+                "op": {
+                  "op": {
+                    "stack": {
+                      "op": "add"
+                    }
+                  }
+                }
+              },
+              {
+                "op": {
+                  "op": {
+                    "stack": {
+                      "op": {
+                        "swap": {
+                          "index": 2
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              {
+                "op": {
+                  "op": {
+                    "stack": {
+                      "op": {
+                        "push": {
+                          "value": "0x0"
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              {
+                "op": {
+                  "op": {
+                    "stack": {
+                      "op": "not"
+                    }
+                  }
+                }
+              },
+              {
+                "op": {
+                  "op": {
+                    "stack": {
+                      "op": "eq"
+                    }
+                  }
+                }
+              },
+              {
+                "op": {
+                  "op": {
+                    "stack": {
+                      "op": {
+                        "dup": {
+                          "index": 0
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              {
+                "jumpi": {
+                  "target": 15
+                }
+              },
+              {
+                "op": {
+                  "op": {
+                    "stack": {
+                      "op": "pop"
+                    }
+                  }
+                }
+              },
+              {
+                "op": {
+                  "op": {
+                    "stack": {
+                      "op": {
+                        "swap": {
+                          "index": 0
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              {
+                "op": {
+                  "op": {
+                    "stack": {
+                      "op": "pop"
+                    }
+                  }
+                }
+              },
+              {
+                "op": {
+                  "op": {
+                    "stack": {
+                      "op": {
+                        "swap": {
+                          "index": 2
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              {
+                "op": {
+                  "op": {
+                    "stack": {
+                      "op": "pop"
+                    }
+                  }
+                }
+              },
+              {
+                "op": {
+                  "op": {
+                    "stack": {
+                      "op": {
+                        "push": {
+                          "value": "0x1"
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              {
+                "jump": {
+                  "target": 7
+                }
+              }
+            ],
+            "label": 27
+          },
+          {
+            "instrs": [
+              {
+                "op": {
+                  "op": {
+                    "stack": {
+                      "op": "pop"
+                    }
+                  }
+                }
+              },
+              {
+                "op": {
+                  "op": {
+                    "stack": {
+                      "op": "pop"
+                    }
+                  }
+                }
+              },
+              {
+                "op": {
+                  "op": {
+                    "stack": {
+                      "op": {
+                        "swap": {
+                          "index": 0
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              {
+                "op": {
+                  "op": {
+                    "stack": {
+                      "op": "pop"
+                    }
+                  }
+                }
+              },
+              {
+                "op": {
+                  "op": {
+                    "stack": {
+                      "op": {
+                        "push": {
+                          "value": "0x121000000040000000300000008"
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              {
+                "op": {
+                  "op": {
+                    "stack": {
+                      "op": {
+                        "swap": {
+                          "index": 2
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              {
+                "op": {
+                  "op": {
+                    "stack": {
+                      "op": {
+                        "swap": {
+                          "index": 1
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              {
+                "op": {
+                  "op": {
+                    "stack": {
+                      "op": {
+                        "swap": {
+                          "index": 2
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              {
+                "jump": {
+                  "target": 10
+                }
+              }
+            ],
+            "label": 31
+          },
+          {
+            "instrs": [
+              {
+                "op": {
+                  "op": {
+                    "stack": {
+                      "op": {
+                        "push": {
+                          "value": "0x0"
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              {
+                "op": {
+                  "op": {
+                    "stack": {
+                      "op": {
+                        "push": {
+                          "value": "0x102000000040000000a00000012"
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              {
+                "op": {
+                  "op": {
+                    "stack": {
+                      "op": {
+                        "swap": {
+                          "index": 1
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              {
+                "op": {
+                  "op": {
+                    "stack": {
+                      "op": {
+                        "swap": {
+                          "index": 0
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              {
+                "op": {
+                  "op": {
+                    "stack": {
+                      "op": {
+                        "swap": {
+                          "index": 1
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              {
+                "jump": {
+                  "target": 10
+                }
+              }
+            ],
+            "label": 32
+          },
+          {
+            "instrs": [
+              {
+                "op": {
+                  "op": {
+                    "stack": {
+                      "op": "pop"
+                    }
+                  }
+                }
+              },
+              {
+                "op": {
+                  "op": {
+                    "stack": {
+                      "op": {
+                        "push": {
+                          "value": "0x10300000004000000070000000b"
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              {
+                "jump": {
+                  "target": 10
+                }
+              }
+            ],
+            "label": 33
+          },
+          {
+            "instrs": [
+              {
+                "op": {
+                  "op": {
+                    "stack": {
+                      "op": {
+                        "push": {
+                          "value": "0x44"
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              {
+                "op": {
+                  "op": {
+                    "stack": {
+                      "op": "calldatasize"
+                    }
+                  }
+                }
+              },
+              {
+                "op": {
+                  "op": {
+                    "stack": {
+                      "op": "lt"
+                    }
+                  }
+                }
+              },
+              {
+                "jumpi": {
+                  "target": 22
+                }
+              },
+              {
+                "op": {
+                  "op": {
+                    "stack": {
+                      "op": {
+                        "push": {
+                          "value": "0x4"
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              {
+                "effect": {
+                  "arity": 1,
+                  "effect": "calldataload"
+                }
+              },
+              {
+                "op": {
+                  "op": {
+                    "stack": {
+                      "op": {
+                        "push": {
+                          "value": "0x24"
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              {
+                "effect": {
+                  "arity": 1,
+                  "effect": "calldataload"
+                }
+              },
+              {
+                "op": {
+                  "op": {
+                    "stack": {
+                      "op": {
+                        "dup": {
+                          "index": 0
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              {
+                "op": {
+                  "op": {
+                    "stack": {
+                      "op": {
+                        "dup": {
+                          "index": 2
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              {
+                "op": {
+                  "op": {
+                    "stack": {
+                      "op": "lt"
+                    }
+                  }
+                }
+              },
+              {
+                "jumpi": {
+                  "target": 18
+                }
+              },
+              {
+                "op": {
+                  "op": {
+                    "stack": {
+                      "op": "pop"
+                    }
+                  }
+                }
+              },
+              {
+                "op": {
+                  "op": {
+                    "stack": {
+                      "op": {
+                        "push": {
+                          "value": "0x0"
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              {
+                "op": {
+                  "op": "store"
+                }
+              },
+              {
+                "op": {
+                  "op": {
+                    "stack": {
+                      "op": {
+                        "push": {
+                          "value": "0x20"
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              {
+                "op": {
+                  "op": {
+                    "stack": {
+                      "op": {
+                        "push": {
+                          "value": "0x0"
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              "ret"
+            ],
+            "label": 38
+          },
+          {
+            "instrs": [
+              {
+                "op": {
+                  "op": {
+                    "stack": {
+                      "op": {
+                        "push": {
+                          "value": "0x0"
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              {
+                "op": {
+                  "op": "store"
+                }
+              },
+              {
+                "op": {
+                  "op": {
+                    "stack": {
+                      "op": {
+                        "push": {
+                          "value": "0x20"
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              {
+                "op": {
+                  "op": {
+                    "stack": {
+                      "op": {
+                        "push": {
+                          "value": "0x0"
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              "ret"
+            ],
+            "label": 41
+          },
+          {
+            "instrs": [
+              {
+                "op": {
+                  "op": {
+                    "stack": {
+                      "op": {
+                        "push": {
+                          "value": "0x11"
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              {
+                "op": {
+                  "op": {
+                    "stack": {
+                      "op": {
+                        "push": {
+                          "value": "0x20"
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              {
+                "op": {
+                  "op": "store"
+                }
+              },
+              {
+                "op": {
+                  "op": {
+                    "stack": {
+                      "op": {
+                        "push": {
+                          "value": "0x4e487b71"
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              {
+                "op": {
+                  "op": {
+                    "stack": {
+                      "op": {
+                        "push": {
+                          "value": "0x0"
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              {
+                "op": {
+                  "op": "store"
+                }
+              },
+              {
+                "op": {
+                  "op": {
+                    "stack": {
+                      "op": {
+                        "push": {
+                          "value": "0x24"
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              {
+                "op": {
+                  "op": {
+                    "stack": {
+                      "op": {
+                        "push": {
+                          "value": "0x1c"
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              "revert"
+            ],
+            "label": 12
+          },
+          {
+            "instrs": [
+              {
+                "op": {
+                  "op": {
+                    "stack": {
+                      "op": {
+                        "push": {
+                          "value": "0x6f766572"
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              {
+                "op": {
+                  "op": {
+                    "stack": {
+                      "op": {
+                        "push": {
+                          "value": "0xe0"
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              {
+                "op": {
+                  "op": {
+                    "stack": {
+                      "op": "shl"
+                    }
+                  }
+                }
+              },
+              {
+                "op": {
+                  "op": {
+                    "stack": {
+                      "op": {
+                        "push": {
+                          "value": "0x4"
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              {
+                "op": {
+                  "op": {
+                    "stack": {
+                      "op": {
+                        "push": {
+                          "value": "0x20"
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              {
+                "op": {
+                  "op": {
+                    "stack": {
+                      "op": {
+                        "push": {
+                          "value": "0x20"
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              {
+                "op": {
+                  "op": "store"
+                }
+              },
+              {
+                "op": {
+                  "op": {
+                    "stack": {
+                      "op": {
+                        "push": {
+                          "value": "0x40"
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              {
+                "op": {
+                  "op": "store"
+                }
+              },
+              {
+                "op": {
+                  "op": {
+                    "stack": {
+                      "op": {
+                        "push": {
+                          "value": "0x60"
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              {
+                "op": {
+                  "op": "store"
+                }
+              },
+              {
+                "op": {
+                  "op": {
+                    "stack": {
+                      "op": {
+                        "push": {
+                          "value": "0x8c379a0"
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              {
+                "op": {
+                  "op": {
+                    "stack": {
+                      "op": {
+                        "push": {
+                          "value": "0x0"
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              {
+                "op": {
+                  "op": "store"
+                }
+              },
+              {
+                "op": {
+                  "op": {
+                    "stack": {
+                      "op": {
+                        "push": {
+                          "value": "0x64"
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              {
+                "op": {
+                  "op": {
+                    "stack": {
+                      "op": {
+                        "push": {
+                          "value": "0x1c"
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              "revert"
+            ],
+            "label": 35
+          },
+          {
+            "instrs": [
+              {
+                "op": {
+                  "op": {
+                    "stack": {
+                      "op": {
+                        "push": {
+                          "value": "0x0"
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              {
+                "op": {
+                  "op": {
+                    "stack": {
+                      "op": {
+                        "push": {
+                          "value": "0x0"
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              "revert"
+            ],
+            "label": 37
+          },
+          {
+            "instrs": [
+              {
+                "op": {
+                  "op": {
+                    "stack": {
+                      "op": {
+                        "push": {
+                          "value": "0x0"
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              {
+                "op": {
+                  "op": {
+                    "stack": {
+                      "op": {
+                        "push": {
+                          "value": "0x0"
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              "revert"
+            ],
+            "label": 42
+          }
+        ]
+      }
+    }
+  }
+}

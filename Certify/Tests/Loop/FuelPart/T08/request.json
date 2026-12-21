@@ -1,0 +1,44 @@
+{
+  "body": {
+    "any_caller": false,
+    "constructor_args": [],
+    "constructor_widths": [],
+    "contract": "LoopRuntime",
+    "documents": [
+      {
+        "kind": "loop_fuel",
+        "path": "loop_fuel.json",
+        "sha256": "80fe1c9b7f6fac191d1cf8822c79f2961bd151b7810d6fd84913732fa3a9bbe2"
+      }
+    ],
+    "lean": {
+      "heartbeats": 200000,
+      "max_rec_depth": null
+    },
+    "module": "Certified.t08_certify_examples_lifecycle_LoopRuntime",
+    "name": "t08_certify_examples_lifecycle_LoopRuntime",
+    "negative": null,
+    "report": "report.json",
+    "routes": [
+      {
+        "function": "LoopRuntime.bump",
+        "route": {
+          "loopErasure": {
+            "loop": 0
+          }
+        },
+        "selector": 0
+      }
+    ],
+    "source": {
+      "path": "x.sol",
+      "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+    },
+    "source_closure_sha256": null,
+    "succeeds_witness": null,
+    "tier": "certified"
+  },
+  "kind": "certify_request",
+  "schema": "solar-certify",
+  "version": "2.4"
+}

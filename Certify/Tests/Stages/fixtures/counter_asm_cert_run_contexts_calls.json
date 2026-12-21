@@ -1,0 +1,339 @@
+{
+ "schema": "solar-certify",
+ "version": "2.5",
+ "kind": "asm_cert",
+ "body": {
+  "stage": "Evm7.json",
+  "stage_sha256": "d96129d5ab7228bc5f78f9a3d5050ce29601951bcddb8c5f183b414fcde515cc",
+  "bytecode_sha256": "509845d3b18cf635ec7ee9b1a9d225cfeec995099a9f5e0d55f27ae6559f411d",
+  "route": "runContexts",
+  "cert": {
+   "offsets": [
+    0,
+    59,
+    63,
+    81,
+    90,
+    100,
+    114,
+    150,
+    167,
+    179,
+    181,
+    208,
+    215
+   ],
+   "needs": [
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0
+   ],
+   "top": "1393796574908163946345982392040522594123776",
+   "turned": [],
+   "costs": [
+    34,
+    4,
+    10,
+    8,
+    8,
+    12,
+    29,
+    15,
+    12,
+    2,
+    21,
+    6,
+    18
+   ],
+   "types": [
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    []
+   ],
+   "rets": [],
+   "env": false,
+   "reads": false,
+   "calls": true,
+   "creates": false
+  },
+  "maxs": [
+   0,
+   1,
+   4,
+   1,
+   1,
+   1,
+   1,
+   4,
+   4,
+   3,
+   1,
+   3,
+   3
+  ],
+  "knowns": null,
+  "ctxs": [
+   [
+    {
+     "need": 0,
+     "max": 0,
+     "types": [],
+     "labs": [],
+     "succ": [
+      [
+       1,
+       0
+      ],
+      [
+       3,
+       0
+      ],
+      [
+       4,
+       0
+      ],
+      [
+       5,
+       0
+      ],
+      [
+       6,
+       0
+      ],
+      [
+       10,
+       0
+      ]
+     ],
+     "rets": []
+    }
+   ],
+   [
+    {
+     "need": 0,
+     "max": 1,
+     "types": [],
+     "labs": [],
+     "succ": [],
+     "rets": []
+    }
+   ],
+   [
+    {
+     "need": 2,
+     "max": 4,
+     "types": [
+      false,
+      false
+     ],
+     "labs": [],
+     "succ": [],
+     "rets": []
+    }
+   ],
+   [
+    {
+     "need": 1,
+     "max": 1,
+     "types": [
+      false
+     ],
+     "labs": [],
+     "succ": [],
+     "rets": []
+    }
+   ],
+   [
+    {
+     "need": 1,
+     "max": 1,
+     "types": [
+      false
+     ],
+     "labs": [],
+     "succ": [],
+     "rets": []
+    }
+   ],
+   [
+    {
+     "need": 1,
+     "max": 1,
+     "types": [
+      false
+     ],
+     "labs": [],
+     "succ": [
+      [
+       2,
+       0
+      ]
+     ],
+     "rets": []
+    }
+   ],
+   [
+    {
+     "need": 1,
+     "max": 1,
+     "types": [
+      false
+     ],
+     "labs": [],
+     "succ": [
+      [
+       1,
+       0
+      ],
+      [
+       2,
+       0
+      ],
+      [
+       8,
+       0
+      ],
+      [
+       12,
+       0
+      ]
+     ],
+     "rets": []
+    }
+   ],
+   [
+    {
+     "need": 4,
+     "max": 4,
+     "types": [
+      false,
+      false,
+      false,
+      false
+     ],
+     "labs": [],
+     "succ": [
+      [
+       2,
+       0
+      ],
+      [
+       8,
+       0
+      ]
+     ],
+     "rets": []
+    }
+   ],
+   [
+    {
+     "need": 4,
+     "max": 4,
+     "types": [
+      false,
+      false,
+      false,
+      false
+     ],
+     "labs": [],
+     "succ": [
+      [
+       7,
+       0
+      ],
+      [
+       9,
+       0
+      ]
+     ],
+     "rets": []
+    }
+   ],
+   [
+    {
+     "need": 1,
+     "max": 3,
+     "types": [
+      false
+     ],
+     "labs": [],
+     "succ": [],
+     "rets": []
+    }
+   ],
+   [
+    {
+     "need": 1,
+     "max": 1,
+     "types": [
+      false
+     ],
+     "labs": [],
+     "succ": [
+      [
+       1,
+       0
+      ],
+      [
+       11,
+       0
+      ]
+     ],
+     "rets": []
+    }
+   ],
+   [
+    {
+     "need": 3,
+     "max": 3,
+     "types": [
+      false,
+      false,
+      false
+     ],
+     "labs": [],
+     "succ": [],
+     "rets": []
+    }
+   ],
+   [
+    {
+     "need": 3,
+     "max": 3,
+     "types": [
+      false,
+      false,
+      false
+     ],
+     "labs": [],
+     "succ": [],
+     "rets": []
+    }
+   ]
+  ],
+  "frames": null,
+  "mem": null,
+  "skipped": [],
+  "gas_bound": null
+ }
+}

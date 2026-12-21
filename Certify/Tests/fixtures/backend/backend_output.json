@@ -1,0 +1,15 @@
+{
+  "body": {
+    "fork": "fusaka",
+    "modules": [
+      {
+        "name": "Backend.Mod",
+        "path": "Mod.txt",
+        "sha256": "8c4bf44590c452bd90b2c46481f5ebdcebcb67b814d1a6b5b6e620e2d9d99142"
+      }
+    ]
+  },
+  "kind": "backend_output",
+  "schema": "solar-certify",
+  "version": "2.4"
+}

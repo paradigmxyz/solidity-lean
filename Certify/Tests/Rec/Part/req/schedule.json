@@ -1,0 +1,195 @@
+{
+  "body": {
+    "contract": "RecSum",
+    "functions": [
+      {
+        "blocks": [
+          {
+            "block": 0,
+            "continues": null,
+            "floating": true,
+            "layout": [],
+            "start": [
+              0,
+              0
+            ]
+          },
+          {
+            "block": 1,
+            "continues": null,
+            "floating": true,
+            "layout": [],
+            "start": [
+              1,
+              0
+            ]
+          },
+          {
+            "block": 2,
+            "continues": null,
+            "floating": true,
+            "layout": [],
+            "start": [
+              2,
+              0
+            ]
+          },
+          {
+            "block": 3,
+            "continues": null,
+            "floating": true,
+            "layout": [],
+            "start": [
+              3,
+              0
+            ]
+          }
+        ],
+        "calls": [],
+        "entry": null,
+        "function": 2,
+        "rebuilt": false,
+        "returns": false,
+        "unsupported": null
+      },
+      {
+        "blocks": [
+          {
+            "block": 0,
+            "continues": null,
+            "floating": true,
+            "layout": [],
+            "start": [
+              4,
+              3
+            ]
+          },
+          {
+            "block": 1,
+            "continues": null,
+            "floating": true,
+            "layout": [],
+            "start": [
+              7,
+              0
+            ]
+          },
+          {
+            "block": 2,
+            "continues": null,
+            "floating": true,
+            "layout": [],
+            "start": [
+              5,
+              0
+            ]
+          }
+        ],
+        "calls": [
+          {
+            "below": [],
+            "block": 2,
+            "return": 6
+          }
+        ],
+        "entry": 4,
+        "function": 1,
+        "rebuilt": false,
+        "returns": false,
+        "unsupported": null
+      },
+      {
+        "blocks": [
+          {
+            "block": 0,
+            "continues": null,
+            "floating": false,
+            "layout": [
+              {
+                "value": 0
+              },
+              "ret"
+            ],
+            "start": [
+              8,
+              0
+            ]
+          },
+          {
+            "block": 1,
+            "continues": null,
+            "floating": false,
+            "layout": [
+              "junk",
+              "ret"
+            ],
+            "start": [
+              13,
+              0
+            ]
+          },
+          {
+            "block": 2,
+            "continues": null,
+            "floating": false,
+            "layout": [
+              {
+                "value": 0
+              },
+              "ret"
+            ],
+            "start": [
+              9,
+              0
+            ]
+          },
+          {
+            "block": 3,
+            "continues": null,
+            "floating": true,
+            "layout": [],
+            "start": [
+              12,
+              0
+            ]
+          },
+          {
+            "block": 4,
+            "continues": null,
+            "floating": false,
+            "layout": [
+              {
+                "value": 9
+              },
+              "ret"
+            ],
+            "start": [
+              11,
+              0
+            ]
+          }
+        ],
+        "calls": [
+          {
+            "below": [
+              {
+                "value": 0
+              },
+              "ret"
+            ],
+            "block": 2,
+            "return": 10
+          }
+        ],
+        "entry": 8,
+        "function": 0,
+        "rebuilt": false,
+        "returns": true,
+        "unsupported": null
+      }
+    ]
+  },
+  "kind": "schedule",
+  "schema": "solar-certify",
+  "version": "2.4"
+}

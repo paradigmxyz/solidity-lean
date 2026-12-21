@@ -1,0 +1,24 @@
+{
+  "body": {
+    "ast": {
+      "absolutePath": "/tmp/solar-certify-src/e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855/empty_e3b0c442.sol",
+      "exportedSymbols": {},
+      "id": 1,
+      "nodeType": "SourceUnit",
+      "nodes": [],
+      "src": "0:0:0"
+    },
+    "closure": null,
+    "solc": {
+      "sha256": "fa8ac9a32d301ad023a36ee5a29f8e291fe3200c60244e43c142539e82a617f4",
+      "version": "0.8.35"
+    },
+    "source": {
+      "path": "empty.sol",
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "kind": "solc_ast",
+  "schema": "solar-certify",
+  "version": "2.4"
+}

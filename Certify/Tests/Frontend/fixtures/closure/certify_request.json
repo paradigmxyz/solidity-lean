@@ -1,0 +1,34 @@
+{
+  "body": {
+    "any_caller": false,
+    "constructor_args": [],
+    "constructor_widths": [],
+    "contract": "Top",
+    "documents": [
+      {
+        "kind": "solc_ast",
+        "path": "solc_ast.json",
+        "sha256": "7fdedf8a4b268de458e358989d495fded29ede247fd1102ba9270de98737f799"
+      }
+    ],
+    "lean": {
+      "heartbeats": 200000,
+      "max_rec_depth": null
+    },
+    "module": "Certified.closure_t",
+    "name": "closure_t",
+    "negative": null,
+    "report": "report.json",
+    "routes": [],
+    "source": {
+      "path": "closure/Top.sol",
+      "sha256": "d55a160e765eb78e633d121051223e7807173c3d0ba055a5189d10e902f324d7"
+    },
+    "source_closure_sha256": "895325a45f645166663f1812a6243c97b9058401270eea8a0c3a5cf2e5c8d33b",
+    "succeeds_witness": null,
+    "tier": "compiled"
+  },
+  "kind": "certify_request",
+  "schema": "solar-certify",
+  "version": "2.4"
+}

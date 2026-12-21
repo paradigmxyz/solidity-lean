@@ -1,0 +1,39 @@
+{
+  "schema": "solar-certify",
+  "version": "2.4",
+  "kind": "certify_request",
+  "body": {
+    "any_caller": false,
+    "constructor_args": [],
+    "constructor_widths": [],
+    "contract": "Counter",
+    "documents": [
+      {
+        "kind": "stage_manifest",
+        "path": "stages/stages.json",
+        "sha256": "4cc168b934dcea6edddeef3b751fb2fd94345f172c87d3a53bdcdb8c2d7bced2"
+      },
+      {
+        "kind": "schedule",
+        "path": "stages/schedule.json",
+        "sha256": "2fa4869116db4ec8965b54332994b0d8da3e37895b4feca2be4da67d812c0733"
+      }
+    ],
+    "lean": {
+      "heartbeats": 2000000,
+      "max_rec_depth": 100000
+    },
+    "module": "verify_counter",
+    "name": "verify_counter",
+    "negative": null,
+    "report": "report.json",
+    "routes": [],
+    "source": {
+      "path": "stages/stages.json",
+      "sha256": "4cc168b934dcea6edddeef3b751fb2fd94345f172c87d3a53bdcdb8c2d7bced2"
+    },
+    "source_closure_sha256": null,
+    "succeeds_witness": null,
+    "tier": "compiled"
+  }
+}
