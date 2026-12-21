@@ -510,8 +510,8 @@ def fromTreeCmds (mod bundleRef : Name) (f : Fn) :
   let b := id' bundleRef
   let n := num f.arity
   -- `certify_vc` introduces the caller of a goal from every caller (with `a % 2 ^ 256 = a`) itself.
-  let ds ← lemmas #[treeFrom, specId, modSpec, b, ← `(SolidCore.Spec.ctxAt)]
-  let ds0 ← lemmas #[treeFrom, specId, ← `(SolidCore.Spec.FnSpec.noSucc), modSpec, b, ← `(SolidCore.Spec.ctxAt)]
+  let ds ← lemmas #[treeFrom, specId, modSpec, b, ← `(SolidCore.Spec.ctxAt), ← `(ofProp_eq_zero)]
+  let ds0 ← lemmas #[treeFrom, specId, ← `(SolidCore.Spec.FnSpec.noSucc), modSpec, b, ← `(SolidCore.Spec.ctxAt), ← `(ofProp_eq_zero)]
   let mut out : Array (String × Syntax) := #[]
   if f.nsi > 0 then
     out := out.push ("meets0_from", ← `(theorem $meets0 : TreeMeetsFrom spec ($specId).noSucc $n $treeFrom := by

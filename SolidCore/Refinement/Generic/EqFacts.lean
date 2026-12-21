@@ -36,16 +36,42 @@ theorem binding_ok {p : WExpr × Bool} {a b : WExpr}
   · contradiction
 
 /-- Use the first match, in the same direction in both trees. Never
-recursively search the new term for another match. -/
+recursively search the new term for another match. Also fold a branch-known
+zero to `0` and a branch-known nonzero word bounded by `1` to `1`. -/
 def replace (e : WExpr) (K : Facts) : Option WExpr :=
-  (K.filterMap binding).lookup e
+  match (K.filterMap binding).lookup e with
+  | some r => some r
+  | none =>
+    match K.lookup e with
+    | some false => some (.lit 0)
+    | some true => if bound K e ≤ 1 then some (.lit 1) else none
+    | none => none
 
 theorem replace_ok {e r : WExpr} (h : K.Hold ρ) (hit : replace e K = some r) :
     r.eval ρ = e.eval ρ := by
-  obtain ⟨l, t, parts, _⟩ := List.lookup_eq_some_iff.mp hit
-  have member : (e, r) ∈ K.filterMap binding := by rw [parts]; simp
-  obtain ⟨p, hp, bound⟩ := List.mem_filterMap.mp member
-  exact binding_ok (h p hp) bound
+  unfold replace at hit
+  split at hit
+  · rename_i r' hlu
+    cases hit
+    obtain ⟨l, t, parts, _⟩ := List.lookup_eq_some_iff.mp hlu
+    have member : (e, r) ∈ K.filterMap binding := by rw [parts]; simp
+    obtain ⟨p, hp, bound⟩ := List.mem_filterMap.mp member
+    exact binding_ok (h p hp) bound
+  · split at hit
+    · rename_i hlu
+      cases hit
+      have h0 := (Facts.lookup_sound h hlu).mpr rfl
+      simp [WExpr.eval, h0]
+    · rename_i hlu
+      split at hit
+      · rename_i hb
+        cases hit
+        have hne : e.eval ρ ≠ 0 := fun h0 => by simpa using (Facts.lookup_sound h hlu).mp h0
+        have hle := Nat.le_trans (bound_sound h e) hb
+        have heq : e.eval ρ = 1 := by omega
+        simp [WExpr.eval, wordSize, heq]
+      · contradiction
+    · contradiction
 
 def word (K : Facts) (e : WExpr) : WExpr :=
   match replace e K with
@@ -91,13 +117,19 @@ theorem leaf_ok (h : K.Hold ρ) (t : Tree) : (leaf K t).eval ρ = t.eval ρ := b
 
 /-- The fast path does not inspect the facts a second time. -/
 def agree (K : Facts) (a b : Tree) : Bool :=
-  Tree.agree a b || (leaf K a).beq (leaf K b)
+  Tree.agree a b || (leaf K a).beq (leaf K b) ||
+    (Tree.comm ((leaf K a).simp K)).beq (Tree.comm ((leaf K b).simp K))
 
 theorem agree_ok (h : K.Hold ρ) {a b : Tree} (ok : agree K a b = true) :
     a.eval ρ = b.eval ρ := by
-  rcases Bool.or_eq_true_iff.mp ok with fast | slow
+  simp only [agree, Bool.or_eq_true] at ok
+  rcases ok with (fast | slow) | simpSlow
   · exact Tree.eval_of_agree fast ρ
   · rw [← leaf_ok h a, ← leaf_ok h b, Tree.eq_of_beq slow]
+  · have heq := congrArg (fun t => t.eval ρ) (Tree.eq_of_beq simpSlow)
+    rw [Tree.eval_comm, Tree.eval_comm, Tree.eval_simp h, Tree.eval_simp h,
+      leaf_ok h a, leaf_ok h b] at heq
+    exact heq
 
 /-- info: 'SolidCore.Refinement.Generic.GuardedEq.agree_ok' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs (whitespace := lax) in

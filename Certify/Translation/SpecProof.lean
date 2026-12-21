@@ -24,7 +24,8 @@ macro "certify_policy_witness" w:ident f:ident b:ident : tactic =>
   `(tactic| set_option linter.unusedSimpArgs false in
       simp [Witness.check, allTrue, $w:ident, $b:ident, $f:ident,
         decodeWords, Ty.ofWord, Ty.ofBits, SolidCore.Spec.slotOf, ctxAt, mkEnv, Env.cur,
-        SolidCore.Spec.eval,
+        SolidCore.Spec.eval, SolidCore.Spec.evalList, SolidCore.Spec.Env.bind,
+        List.lookup, List.zip,
         SolidCore.Spec.BinOp.apply, ofProp_ne_zero, ofProp_eq_zero, wordMod, SolarTV.slotValue,
         SolidCore.Refinement.callerAddress, toWord] <;> decide +kernel)
 
@@ -142,7 +143,9 @@ private def checkEntry (root : Name) (s b : Expr) (p : Plan) : MetaM (Expr × Ex
 its companion include the exact literal bundle, not a producer alias. -/
 def emit (root : Name) (hashes : Expr) (s : Subject) (creation : Option CreationInput)
     (b : Bundle) (jobs : Array Plan) : MetaM Unit := withOptions
-    (fun opts => (Elab.async.set opts false).set `maxHeartbeats (2500000 : Nat)) do
+    (fun opts =>
+      let opts := (Elab.async.set opts false).set `maxHeartbeats (2500000 : Nat)
+      maxRecDepth.set opts (max (maxRecDepth.get opts) 16000)) do
   let literal := subjectExpr s
   let input := creationOptionExpr creation
   let bundle := root ++ `bundle

@@ -73,16 +73,24 @@ def map2Of? (fields : List StorageField) (x : String) : Option Nat :=
   | some f => if map2Ok f then some f.slot else none
   | none => none
 
-/-- A fixed-size array of `uint256` words the fragment reads and writes at constant indices: its
-elements one word a slot from its own slot, not transient, every element's slot below `2 ^ 256`. -/
+/-- Whether a layout is a whole-word `uint256` struct field. -/
+private def isWordFieldB : StorageLayout → Bool
+  | .packedScalar 0 32 false .uint256 => true
+  | _ => false
+
+/-- A fixed-size array or struct of whole-word `uint256` fields the fragment reads and writes at
+constant indices: its elements one word a slot from its own slot, not transient, every element's
+slot below `2 ^ 256`. -/
 def arrOk (f : StorageField) : Bool :=
   (match f.layout? with
     | some (.fixedArray n (.scalar .uint256)) => decide (f.slot + n ≤ wordSize)
+    | some (.struct fs) => fs.all isWordFieldB && decide (f.slot + fs.length ≤ wordSize)
     | _ => false) && !f.transient
 
-/-- The length of a fixed-size array's layout. -/
+/-- The length of a fixed-size array or struct layout. -/
 def arrLen : Option StorageLayout → Nat
   | some (.fixedArray n _) => n
+  | some (.struct fs) => fs.length
   | _ => 0
 
 /-- The slot and length of the fixed-size array of words `x`, when the fragment reads and writes
@@ -291,6 +299,10 @@ def SymState.word? (S : SymState) (x : String) : Option WExpr :=
 /-- The word of the local `x` when the state holds it as a `bytes32`. -/
 def SymState.b32? (S : SymState) (x : String) : Option WExpr :=
   if S.tags.get x = .bytes32 then Scopes.get? S.scopes x else none
+
+/-- The word of the local `x` when the state holds it as a signed integer. -/
+def SymState.int? (S : SymState) (x : String) : Option WExpr :=
+  if S.tags.get x = .int then Scopes.get? S.scopes x else none
 
 /-- The width and the raw left-aligned word of the local `x` when the state holds it as a
 `bytesN` below 32 bytes. -/
@@ -622,6 +634,13 @@ def b32Atom (S : SymState) (e : Expr) : Option WExpr :=
       | none => (S.bn? x).map fun p => bnWord p.1 p.2
     | _ => none
 
+/-- A signed-integer operand of the fragment: an `int` local or signed literal, as its word. -/
+def intAtom (S : SymState) (e : Expr) : Option WExpr :=
+  match e with
+  | .intWord w => some (.lit w)
+  | .var x => S.int? x
+  | _ => none
+
 /-- An operand of a fixed-bytes comparison: a fixed-bytes atom (`true`), or a word literal
 (`false`), which SolidCore compares with a fixed-bytes value as its word. -/
 def cmpAtom (S : SymState) (e : Expr) : Option (Bool × WExpr) :=
@@ -675,22 +694,60 @@ def eraseExpr (fields : List StorageField) (S : SymState) : Expr → Option (Lis
   | .castOp .uintCast b e =>
     match hashPair? S b e with
     | some v => some ([], v)
-    | none => do
-      let (gs, v) ← eraseExpr fields S e
-      if b = 256 then some (gs, v)
-      else if 0 < b ∧ b < 256 then some (gs, .bin .and v (.lit (2 ^ b - 1)))
-      else none
+    | none =>
+      match eraseExpr fields S e with
+      | some (gs, v) =>
+        if b = 256 then some (gs, v)
+        else if 0 < b ∧ b < 256 then some (gs, .bin .and v (.lit (2 ^ b - 1)))
+        else none
+      | none =>
+        match b32Atom S e with
+        | some v =>
+          if b = 256 then some ([], v)
+          else if 0 < b ∧ b < 256 then some ([], .bin .and v (.lit (2 ^ b - 1)))
+          else none
+        | none =>
+          match intAtom S e with
+          | some v =>
+            if b = 256 then some ([], v)
+            else if 0 < b ∧ b < 256 then some ([], .bin .and v (.lit (2 ^ b - 1)))
+            else none
+          | none => none
   | .ternary c t e => do
     let (gc, vc) ← eraseExpr fields S c
     let (gt, vt) ← eraseExpr fields S t
     let (ge, ve) ← eraseExpr fields S e
     some (gc ++ Conditional.choose vc gt ge, .sel vc vt ve)
+  | .addMod l r m => do
+    let (gm, vm) ← eraseExpr fields S m
+    let (gr, vr) ← eraseExpr fields S r
+    let (gl, vl) ← eraseExpr fields S l
+    match vl, vr, vm with
+    | .lit a, .lit b, .lit k =>
+      if k % wordSize = 0 then some (gm ++ [divGuard (.lit 0)], .lit 0)
+      else some (gm ++ gr ++ gl, .lit (((a % wordSize) + (b % wordSize)) % (k % wordSize)))
+    | _, _, _ => none
+  | .mulMod l r m => do
+    let (gm, vm) ← eraseExpr fields S m
+    let (gr, vr) ← eraseExpr fields S r
+    let (gl, vl) ← eraseExpr fields S l
+    match vl, vr, vm with
+    | .lit a, .lit b, .lit k =>
+      if k % wordSize = 0 then some (gm ++ [divGuard (.lit 0)], .lit 0)
+      else some (gm ++ gr ++ gl, .lit (((a % wordSize) * (b % wordSize)) % (k % wordSize)))
+    | _, _, _ => none
   | .binary .div l r => do
     let (gl, vl) ← eraseExpr fields S l
     let (gr, vr) ← eraseExpr fields S r
     match gr, vr with
     | [], .lit k => if k % wordSize = 0 then none else some (gl, .bin .div vl (.lit k))
     | _, _ => some (gr ++ gl ++ [divGuard vr], .bin .div vl vr)
+  | .binary .mod l r => do
+    let (gl, vl) ← eraseExpr fields S l
+    let (gr, vr) ← eraseExpr fields S r
+    match gr, vr with
+    | [], .lit k => if k % wordSize = 0 then none else some (gl, .bin .mod vl (.lit k))
+    | _, _ => some (gr ++ gl ++ [divGuard vr], .bin .mod vl vr)
   -- `l && r` and `l || r` as values: SolidCore evaluates `r` only on one side of `l`, where each of
   -- `r`'s checks is zero (it is `g` with `l` the word `iszero g`, or `g` is `l` itself); both words
   -- 0 or 1, so the result is their `and` or `or`
@@ -698,12 +755,14 @@ def eraseExpr (fields : List StorageField) (S : SymState) : Expr → Option (Lis
     let (gl, vl) ← eraseExpr fields S l
     let (gr, vr) ← eraseExpr fields S r
     if boolish vl && boolish vr && gr.all (fun g => vl == .un .iszero g) then some (gl, .bin .and vl vr)
-    else none
+    else some (gl ++ Conditional.choose vl gr [],
+      .sel vl (if boolish vr then vr else .un .iszero (.un .iszero vr)) (.lit 0))
   | .binary .boolOr l r => do
     let (gl, vl) ← eraseExpr fields S l
     let (gr, vr) ← eraseExpr fields S r
     if boolish vl && boolish vr && gr.all (fun g => g == vl) then some (gl, .bin .or vl vr)
-    else none
+    else some (gl ++ Conditional.choose vl [] gr,
+      .sel vl (.lit 1) (if boolish vr then vr else .un .iszero (.un .iszero vr)))
   -- `x << k` and `x >> k`: SolidCore's `shlWord k x` and `shrWord k x`, the tree's shift first, no
   -- check
   | .binary .shl l r => do
@@ -733,6 +792,9 @@ def eraseExpr (fields : List StorageField) (S : SymState) : Expr → Option (Lis
   | .unary .logicalNot e => do
     let (gs, v) ← eraseExpr fields S e
     some (gs, .un .iszero v)
+  | .unary .bitNot e => do
+    let (gs, v) ← eraseExpr fields S e
+    some (gs, .un .not v)
   | .storageRead .header x [] =>
     match fieldOf? fields x with
     | some (k, off, bytes) => some ([], readField (S.writes.read (.lit k)) off bytes)
@@ -1016,6 +1078,94 @@ theorem apply_not (a : Nat) (ha : a < wordSize) :
   simp [UnaryOp.apply, boolWord, wordTruthy, SolidCore.Solidity.Shared.norm, modulus_eq,
     Nat.mod_eq_of_lt ha, h]
 
+theorem notWord_eq (a : Nat) (ha : a < wordSize) :
+    SolidCore.Solidity.Shared.notWord a = wordSize - 1 - a := by
+  have h1 : wordSize - 1 < wordSize := by decide
+  have hsub : wordSize - 1 - a < wordSize := by omega
+  unfold SolidCore.Solidity.Shared.notWord SolidCore.Solidity.Shared.liftEvmUnary
+    SolidCore.Solidity.Shared.ofEvmWord SolidCore.Solidity.Shared.toEvmWord
+  rw [norm_lt ha]
+  have hlnot : (EvmYul.UInt256.lnot (EvmYul.UInt256.ofNat a)).toNat = wordSize - 1 - a := by
+    have hs : EvmYul.UInt256.lnot (EvmYul.UInt256.ofNat a) =
+        EvmYul.UInt256.sub (EvmYul.UInt256.ofNat (EvmYul.UInt256.size - 1)) (EvmYul.UInt256.ofNat a) := rfl
+    rw [hs, toNat_sub_u256, toNat_ofNat_u256, toNat_ofNat_u256, size_eq,
+      Nat.mod_eq_of_lt h1, Nat.mod_eq_of_lt ha]
+    have : wordSize - a + (wordSize - 1) = wordSize + (wordSize - 1 - a) := by omega
+    rw [this, Nat.add_mod_left, Nat.mod_eq_of_lt hsub]
+  rw [hlnot, norm_lt hsub]
+
+/-- SolidCore's `~` on a word is `UnOp.not`. -/
+theorem apply_bitNot (a : Nat) (ha : a < wordSize) :
+    UnaryOp.apply true .bitNot (.word a) = .ok (.word (wordSize - 1 - a)) := by
+  simp [UnaryOp.apply, notWord_eq a ha]
+
+theorem modWord_eq (a b : Nat) (ha : a < wordSize) (hb : b < wordSize) (hb0 : b ≠ 0) :
+    SolidCore.Solidity.Shared.modWord a b = a % b := by
+  have hm : a % b < wordSize := Nat.lt_trans (Nat.mod_lt a (Nat.pos_of_ne_zero hb0)) hb
+  have ha' : (EvmYul.UInt256.ofNat a).val.val = a := (toNat_ofNat_u256 a).trans (Nat.mod_eq_of_lt ha)
+  have hb' : (EvmYul.UInt256.ofNat b).val.val = b := (toNat_ofNat_u256 b).trans (Nat.mod_eq_of_lt hb)
+  have hne : (EvmYul.UInt256.ofNat b).val ≠ 0 := fun h => hb0 (by simpa [hb'] using congrArg Fin.val h)
+  have hbeq : ((EvmYul.UInt256.ofNat b).val == 0) = false := beq_false_of_ne hne
+  unfold SolidCore.Solidity.Shared.modWord SolidCore.Solidity.Shared.liftEvmBinary
+    SolidCore.Solidity.Shared.ofEvmWord SolidCore.Solidity.Shared.toEvmWord
+  rw [norm_lt ha, norm_lt hb]
+  have hmod : (EvmYul.UInt256.mod (EvmYul.UInt256.ofNat a) (EvmYul.UInt256.ofNat b)).toNat = a % b := by
+    unfold EvmYul.UInt256.mod
+    rw [hbeq]
+    simp only [Bool.false_eq_true, ↓reduceIte, EvmYul.UInt256.toNat]
+    change ((EvmYul.UInt256.ofNat a).val % (EvmYul.UInt256.ofNat b).val).val = a % b
+    simp [Fin.val_mod, ha', hb']
+  rw [hmod, norm_lt hm]
+
+theorem apply_mod (a b : Nat) (ha : a < wordSize) (hb : b < wordSize) (hb0 : b ≠ 0) :
+    BinaryOp.apply true .mod (.word a) (.word b) = .ok (.word (a % b)) := by
+  simp [BinaryOp.apply, Value.forceAbiLazy, BinaryOp.applyWord, checkedMod,
+    SolidCore.Solidity.Shared.norm, modulus_eq, Nat.mod_eq_of_lt hb, hb0, modWord_eq a b ha hb hb0,
+    bind, Except.bind, Functor.map, Except.map]
+
+theorem apply_mod_zero (a : Nat) (_ha : a < wordSize) :
+    BinaryOp.apply true .mod (.word a) (.word 0) = .error (.panic 0x12) := by
+  simp [BinaryOp.apply, Value.forceAbiLazy, BinaryOp.applyWord, checkedMod,
+    SolidCore.Solidity.Shared.norm, modulus_eq, RevertData.divByZero, bind, Except.bind]
+
+private theorem u256_eq0_false {m : Nat} (hm : m < wordSize) (hm0 : m ≠ 0) :
+    EvmYul.UInt256.eq0 (EvmYul.UInt256.ofNat m) = false := by
+  have hm' : (EvmYul.UInt256.ofNat m).val.val = m := (toNat_ofNat_u256 m).trans (Nat.mod_eq_of_lt hm)
+  change ((EvmYul.UInt256.ofNat m).val == (0 : Fin EvmYul.UInt256.size)) = false
+  exact beq_false_of_ne fun h => hm0 (by simpa [hm'] using congrArg Fin.val h)
+
+theorem addmodWord_eq (a b m : Nat) (ha : a < wordSize) (hb : b < wordSize)
+    (hm : m < wordSize) (hm0 : m ≠ 0) :
+    SolidCore.Solidity.Shared.addmodWord a b m = (a + b) % m := by
+  have hlt : (a + b) % m < wordSize := Nat.lt_trans (Nat.mod_lt _ (Nat.pos_of_ne_zero hm0)) hm
+  have ha' : (EvmYul.UInt256.ofNat a).val.val = a := (toNat_ofNat_u256 a).trans (Nat.mod_eq_of_lt ha)
+  have hb' : (EvmYul.UInt256.ofNat b).val.val = b := (toNat_ofNat_u256 b).trans (Nat.mod_eq_of_lt hb)
+  have hm' : (EvmYul.UInt256.ofNat m).toNat = m := (toNat_ofNat_u256 m).trans (Nat.mod_eq_of_lt hm)
+  unfold SolidCore.Solidity.Shared.addmodWord SolidCore.Solidity.Shared.liftEvmTernary
+    SolidCore.Solidity.Shared.ofEvmWord SolidCore.Solidity.Shared.toEvmWord
+  rw [norm_lt ha, norm_lt hb, norm_lt hm]
+  unfold EvmYul.UInt256.addMod
+  rw [u256_eq0_false hm hm0]
+  simp only [Bool.false_eq_true, ↓reduceIte, ha', hb', hm', toNat_ofNat_u256]
+  change SolidCore.Solidity.Shared.norm ((a + b) % m % wordSize) = (a + b) % m
+  rw [Nat.mod_eq_of_lt hlt, norm_lt hlt]
+
+theorem mulmodWord_eq (a b m : Nat) (ha : a < wordSize) (hb : b < wordSize)
+    (hm : m < wordSize) (hm0 : m ≠ 0) :
+    SolidCore.Solidity.Shared.mulmodWord a b m = (a * b) % m := by
+  have hlt : (a * b) % m < wordSize := Nat.lt_trans (Nat.mod_lt _ (Nat.pos_of_ne_zero hm0)) hm
+  have ha' : (EvmYul.UInt256.ofNat a).val.val = a := (toNat_ofNat_u256 a).trans (Nat.mod_eq_of_lt ha)
+  have hb' : (EvmYul.UInt256.ofNat b).val.val = b := (toNat_ofNat_u256 b).trans (Nat.mod_eq_of_lt hb)
+  have hm' : (EvmYul.UInt256.ofNat m).toNat = m := (toNat_ofNat_u256 m).trans (Nat.mod_eq_of_lt hm)
+  unfold SolidCore.Solidity.Shared.mulmodWord SolidCore.Solidity.Shared.liftEvmTernary
+    SolidCore.Solidity.Shared.ofEvmWord SolidCore.Solidity.Shared.toEvmWord
+  rw [norm_lt ha, norm_lt hb, norm_lt hm]
+  unfold EvmYul.UInt256.mulMod
+  rw [u256_eq0_false hm hm0]
+  simp only [Bool.false_eq_true, ↓reduceIte, ha', hb', hm', toNat_ofNat_u256]
+  change SolidCore.Solidity.Shared.norm ((a * b) % m % wordSize) = (a * b) % m
+  rw [Nat.mod_eq_of_lt hlt, norm_lt hlt]
+
 /-- A lookup of the field `x` that keeps it when `ok` accepts it finds it in the context. -/
 private theorem of_find {fields : List StorageField} {ctx : Context}
     (hf : ctx.storageFields = fields) {x : String} {ok : StorageField → Bool} {β : Type}
@@ -1170,6 +1320,7 @@ structure ExprRel (ρ : Val) (fields : List StorageField) (ctx : Context) (rt : 
   mrefs : ∀ x id, S.mref? x = some id → rt.lookupLocal? x = some (.memoryRef id)
   mem : ∀ id ws, S.mem.lookup id = some ws → rt.loadMemory? id = some (memArr ρ ws)
   b32s : ∀ x e, S.b32? x = some e → rt.lookupLocal? x = some (.fixedBytes 32 (e.eval ρ))
+  ints : ∀ x e, S.int? x = some e → rt.lookupLocal? x = some (.int (e.eval ρ))
   bns : ∀ x n e, S.bn? x = some (n, e) →
     rt.lookupLocal? x = some (.fixedBytes n (e.eval ρ / 2 ^ (8 * (32 - n))))
   next : ∀ k, S.next = some k → rt.nextMemory = k
@@ -1300,6 +1451,14 @@ theorem uintCleanup_256 (w : Nat) (hw : w < wordSize) :
 /-- SolidCore's truncating cast to `b` bits keeps the word's low `b` bits. -/
 theorem uintCast_word (w b : Nat) (hw : w < wordSize) (hb0 : 0 < b) (hb : b ≤ 256) :
     uintCast? b (.word w) = .ok (.word (w % 2 ^ b)) := by
+  simp [uintCast?, Value.forceAbiLazy, Value.asStorageWord?, norm_lt hw, bind, Except.bind, hb0, hb]
+
+theorem uintCast_fixedBytes (sz w b : Nat) (hw : w < wordSize) (hb0 : 0 < b) (hb : b ≤ 256) :
+    uintCast? b (.fixedBytes sz w) = .ok (.word (w % 2 ^ b)) := by
+  simp [uintCast?, Value.forceAbiLazy, Value.asStorageWord?, norm_lt hw, bind, Except.bind, hb0, hb]
+
+theorem uintCast_int (w b : Nat) (hw : w < wordSize) (hb0 : 0 < b) (hb : b ≤ 256) :
+    uintCast? b (.int w) = .ok (.word (w % 2 ^ b)) := by
   simp [uintCast?, Value.forceAbiLazy, Value.asStorageWord?, norm_lt hw, bind, Except.bind, hb0, hb]
 
 /-- The word `and e (2 ^ b - 1)` is `e`'s low `b` bits. -/
@@ -1530,10 +1689,24 @@ theorem loadPath_boolMap {ρ : Val} {fields : List StorageField} {ctx : Context}
   simp [bind, Except.bind, State.loadStorageLayoutAt, StorageLayout.depth,
     State.loadStorageLayoutAtFuel, loadStorageWordAs, Ty.storageValueFromWord?, hsl, norm_lt hlt]
 
-/-- What the fragment knows of a fixed-size array of words it reads and writes. -/
+private theorem isWordFieldB_eq {l : StorageLayout} (h : isWordFieldB l = true) : l = wordField := by
+  unfold isWordFieldB at h
+  split at h
+  · rfl
+  · simp at h
+
+private theorem all_isWordFieldB : ∀ {ls : List StorageLayout}, ls.all isWordFieldB = true →
+    ls = List.replicate ls.length wordField
+  | [], _ => rfl
+  | l :: ls, h => by
+    simp only [List.all_cons, Bool.and_eq_true] at h
+    rw [List.length_cons, List.replicate_succ, isWordFieldB_eq h.1, ← all_isWordFieldB h.2]
+
+/-- What the fragment knows of a fixed-size array or struct of whole-word `uint256` fields it
+reads and writes. -/
 structure ArrOk (ctx : Context) (x : String) (f : StorageField) (n : Nat) : Prop where
   find : ctx.storageField? x = some f
-  layout : f.layout? = some (.fixedArray n (.scalar .uint256))
+  layout : f.layout? = some (.fixedArray n (.scalar .uint256)) ∨ f.layout? = some (ptrLayout n)
   transient : f.transient = false
   fits : f.slot + n ≤ wordSize
 
@@ -1549,7 +1722,12 @@ theorem arrOf?_spec {fields : List StorageField} {ctx : Context} (hf : ctx.stora
   split at hl
   · rename_i m hlay
     simp only [decide_eq_true_eq] at hl
-    exact ⟨f, ⟨hfind, by simp [hlay, arrLen], ht, by simpa [hlay, arrLen] using hl⟩, rfl⟩
+    exact ⟨f, ⟨hfind, Or.inl (by simp [hlay, arrLen]), ht, by simpa [hlay, arrLen] using hl⟩, rfl⟩
+  · rename_i fs hlay
+    simp only [Bool.and_eq_true, decide_eq_true_eq] at hl
+    have hfs := all_isWordFieldB hl.1
+    refine ⟨f, ⟨hfind, Or.inr ?_, ht, by simpa [hlay, arrLen] using hl.2⟩, rfl⟩
+    rw [hlay, arrLen, ptrLayout, ← hfs]
   · simp at hl
 
 /-- The slot of a fixed-size array's element at a constant index below its length: the array's
@@ -1565,8 +1743,21 @@ theorem arrSlot {ctx : Context} {x : String} {f : StorageField} {n : Nat} (hf : 
   simp [fixedArrayLayoutStorageSlotAndLayout?, StorageLayout.arrayElementOffsetAndLayout?,
     StorageLayout.slotSpan, norm_lt hs, norm_lt hjw, normWord, norm_lt hsum, bind, Option.bind]
 
-/-- SolidCore reads the element of a fixed-size array of words at a constant index below its
-length as the writes' read of the slot word `slot + index`. -/
+/-- The slot of a struct of `n` whole-word fields at field `j < n`: the struct's slot plus `j`. -/
+theorem structSlot {ctx : Context} {x : String} {f : StorageField} {n : Nat} (hf : ArrOk ctx x f n)
+    {j : Nat} (hj : j < n) :
+    structFieldStorageSlot? f.slot (List.replicate n wordField) j =
+      some (f.slot + j, wordField) := by
+  have hfit : f.slot + n ≤ wordSize := hf.fits
+  have hsum : f.slot + j < wordSize := Nat.lt_of_lt_of_le (Nat.add_lt_add_left hj _) hfit
+  have hs : f.slot < wordSize := Nat.lt_of_le_of_lt (Nat.le_add_right _ _) hsum
+  have hff := fieldFrom_wordFields n j 0 hj
+  simp only [Nat.zero_add] at hff
+  simp [structFieldStorageSlot?, StorageLayouts.fieldOffsetAndLayout?, hff,
+    bind, Option.bind, normWord, norm_lt hs, norm_lt hsum]
+
+/-- SolidCore reads the element of a fixed-size array or struct of words at a constant index below
+its length as the writes' read of the slot word `slot + index`. -/
 theorem loadIndex_arr {ρ : Val} {fields : List StorageField} {ctx : Context} {rt : Runtime}
     {S : SymState} (hrel : ExprRel ρ fields ctx rt S) {x : String} {k n : Nat}
     (hk : arrOf? fields x = some (k, n)) {j : Nat} (hj : j < n) :
@@ -1577,10 +1768,21 @@ theorem loadIndex_arr {ρ : Val} {fields : List StorageField} {ctx : Context} {r
   have hjw : j < wordSize := Nat.lt_of_le_of_lt (Nat.le_add_left j f.slot) hsum
   have hsl : rt.state.loadSlot (f.slot + j) = Writes.store ρ S.writes (f.slot + j) :=
     hrel.store _ hsum
+  have hlt : Writes.store ρ S.writes (f.slot + j) < wordSize := by
+    have hr := Writes.eval_read (ws := S.writes) hrel.ok (.lit (f.slot + j))
+    simp only [WExpr.eval, Nat.mod_eq_of_lt hsum] at hr
+    rw [← hr]; exact WExpr.eval_lt ρ _
   have hn : ¬ n ≤ j := by omega
-  simp [Runtime.loadStorageIndex, hf.find, hf.layout, Value.expectWord, norm_lt hjw, hn,
-    arrSlot hf hj, bind, Except.bind, State.loadStorageLayoutAt, State.loadStorageLayoutAtFuel,
-    loadStorageWordAs, Ty.storageValueFromWord?, StorageLayout.depth, hsl]
+  rcases hf.layout with hlay | hlay
+  · simp [Runtime.loadStorageIndex, hf.find, hlay, Value.expectWord, norm_lt hjw, hn,
+      arrSlot hf hj, bind, Except.bind, State.loadStorageLayoutAt, State.loadStorageLayoutAtFuel,
+      loadStorageWordAs, Ty.storageValueFromWord?, StorageLayout.depth, hsl]
+  · simp only [Runtime.loadStorageIndex, hf.find, hlay, ptrLayout, Value.expectWord, norm_lt hjw,
+      bind, Except.bind]
+    rw [structSlot hf hj]
+    simp [State.loadStorageLayoutAt, State.loadStorageLayoutAtFuel, wordField, wordBitRange,
+      packedStorageValueFromWord?, Ty.storageValueFromWord?, StorageLayout.depth, hsl,
+      SolidCore.Solidity.Shared.norm, modulus_eq, Nat.mod_eq_of_lt hlt]
 
 /-- What the fragment knows of a dynamic array of words it reads the length of and pops. -/
 structure DynOk (ctx : Context) (x : String) (f : StorageField) : Prop where
@@ -2149,6 +2351,93 @@ theorem eval_boolOr {ρ : Val} {ctx : Context} {rt : Runtime} {l r : Expr} {gl g
           MonadLift.monadLift, SolI.ofExcept, wordTruthy, pure, EvmCompiler.Simulation.Interaction.pure,
           norm_lt (vl.eval_lt ρ), norm_lt (vr.eval_lt ρ), boolWord, WExpr.eval, BinOp.eval, norm0', norm1', hv1, h0] <;> rfl
 
+theorem eval_boolNorm (ρ : Val) (v : WExpr) :
+    (if boolish v then v else .un .iszero (.un .iszero v)).eval ρ =
+      boolWord (wordTruthy (v.eval ρ)) := by
+  by_cases hb : boolish v = true
+  · have hle := boolish_le ρ v hb
+    simp only [hb, ↓reduceIte, wordTruthy, norm_lt (v.eval_lt ρ), boolWord]
+    by_cases hv : v.eval ρ = 0
+    · simp [hv]
+    · have hv1 : v.eval ρ = 1 := by omega
+      simp [hv1]
+  · simp only [hb, Bool.false_eq_true, ↓reduceIte, WExpr.eval, UnOp.eval, wordTruthy,
+      norm_lt (v.eval_lt ρ), boolWord]
+    by_cases hv : v.eval ρ = 0 <;> simp [hv]
+
+theorem eval_boolAnd_sel {ρ : Val} {ctx : Context} {rt : Runtime} {l r : Expr} {gl gr : List WExpr}
+    {vl vr : WExpr} (n : Nat)
+    (ihl : Expr.evalFuel n ctx rt l = exprResult ρ gl vl rt)
+    (ihr : Expr.evalFuel n ctx rt r = exprResult ρ gr vr rt) :
+    Expr.evalFuel (n + 1) ctx rt (.binary .boolAnd l r) =
+      exprResult ρ (gl ++ Conditional.choose vl gr [])
+        (.sel vl (if boolish vr then vr else .un .iszero (.un .iszero vr)) (.lit 0)) rt := by
+  rw [Expr.evalFuel, ihl]
+  simp only [bind_exprResult]
+  by_cases fail : gl.any (fun g => g.eval ρ != 0) = true
+  · simp only [exprResult, any_append, failCode_append, fail, Bool.true_or, ↓reduceIte]
+  · have clean : gl.any (fun g => g.eval ρ != 0) = false := Bool.eq_false_iff.mpr fail
+    have same : exprResult ρ (gl ++ Conditional.choose vl gr [])
+        (.sel vl (if boolish vr then vr else .un .iszero (.un .iszero vr)) (.lit 0)) rt =
+        exprResult ρ (Conditional.choose vl gr [])
+        (.sel vl (if boolish vr then vr else .un .iszero (.un .iszero vr)) (.lit 0)) rt := by
+      simp only [exprResult, any_append, failCode_append, clean, Bool.false_or,
+        Bool.false_eq_true, ↓reduceIte]
+    rw [same, Conditional.result_if]
+    simp only [clean, Bool.false_eq_true, ↓reduceIte, bind, EvmCompiler.Simulation.Interaction.bind,
+      Value.expectWord, liftM, monadLift, MonadLift.monadLift, SolI.ofExcept, wordTruthy,
+      norm_lt (vl.eval_lt ρ)]
+    by_cases hv : vl.eval ρ = 0
+    · simp only [hv, beq_self_eq_true, Bool.not_true, Bool.false_eq_true, ↓reduceIte, pure,
+        EvmCompiler.Simulation.Interaction.pure, exprResult, List.any_nil, WExpr.eval, boolWord]
+      rfl
+    · have hne : (!(vl.eval ρ == 0)) = true := by simp [hv]
+      simp only [hv, hne, ↓reduceIte, ihr]
+      unfold exprResult
+      by_cases hgr : gr.any (fun g => g.eval ρ != 0) = true
+      · simp only [hgr, ↓reduceIte]; rfl
+      · simp only [hgr, Bool.false_eq_true, ↓reduceIte,
+          EvmCompiler.Simulation.Interaction.bind, Value.expectWord, liftM, monadLift,
+          MonadLift.monadLift, SolI.ofExcept, pure, EvmCompiler.Simulation.Interaction.pure,
+          eval_boolNorm ρ vr, wordTruthy, norm_lt (vr.eval_lt ρ)]
+
+theorem eval_boolOr_sel {ρ : Val} {ctx : Context} {rt : Runtime} {l r : Expr} {gl gr : List WExpr}
+    {vl vr : WExpr} (n : Nat)
+    (ihl : Expr.evalFuel n ctx rt l = exprResult ρ gl vl rt)
+    (ihr : Expr.evalFuel n ctx rt r = exprResult ρ gr vr rt) :
+    Expr.evalFuel (n + 1) ctx rt (.binary .boolOr l r) =
+      exprResult ρ (gl ++ Conditional.choose vl [] gr)
+        (.sel vl (.lit 1) (if boolish vr then vr else .un .iszero (.un .iszero vr))) rt := by
+  rw [Expr.evalFuel, ihl]
+  simp only [bind_exprResult]
+  by_cases fail : gl.any (fun g => g.eval ρ != 0) = true
+  · simp only [exprResult, any_append, failCode_append, fail, Bool.true_or, ↓reduceIte]
+  · have clean : gl.any (fun g => g.eval ρ != 0) = false := Bool.eq_false_iff.mpr fail
+    have same : exprResult ρ (gl ++ Conditional.choose vl [] gr)
+        (.sel vl (.lit 1) (if boolish vr then vr else .un .iszero (.un .iszero vr))) rt =
+        exprResult ρ (Conditional.choose vl [] gr)
+        (.sel vl (.lit 1) (if boolish vr then vr else .un .iszero (.un .iszero vr))) rt := by
+      simp only [exprResult, any_append, failCode_append, clean, Bool.false_or,
+        Bool.false_eq_true, ↓reduceIte]
+    rw [same, Conditional.result_if]
+    simp only [clean, Bool.false_eq_true, ↓reduceIte, bind, EvmCompiler.Simulation.Interaction.bind,
+      Value.expectWord, liftM, monadLift, MonadLift.monadLift, SolI.ofExcept, wordTruthy,
+      norm_lt (vl.eval_lt ρ)]
+    by_cases hv : vl.eval ρ = 0
+    · simp only [hv, beq_self_eq_true, Bool.not_true, Bool.false_eq_true, ↓reduceIte, ihr]
+      unfold exprResult
+      by_cases hgr : gr.any (fun g => g.eval ρ != 0) = true
+      · simp only [hgr, ↓reduceIte]; rfl
+      · simp only [hgr, Bool.false_eq_true, ↓reduceIte,
+          EvmCompiler.Simulation.Interaction.bind, Value.expectWord, liftM, monadLift,
+          MonadLift.monadLift, SolI.ofExcept, pure, EvmCompiler.Simulation.Interaction.pure,
+          eval_boolNorm ρ vr, wordTruthy, norm_lt (vr.eval_lt ρ)]
+    · have hne : (!(vl.eval ρ == 0)) = true := by simp [hv]
+      simp only [hv, hne, ↓reduceIte, pure,
+        EvmCompiler.Simulation.Interaction.pure, exprResult, List.any_nil, WExpr.eval, boolWord,
+        wordSize]
+      rfl
+
 theorem normByte_idem (v : Nat) : normByte (normByte v) = normByte v := by
   simp [normByte, SolidCore.Solidity.Shared.Account.byte]
 
@@ -2294,6 +2583,28 @@ theorem eval_bnWord (ρ : Val) (n : Nat) (e : WExpr) :
     have h256 : 8 * (32 - n) = 256 := by omega
     rw [h256]
     exact (Nat.div_eq_of_lt (by simpa [wordSize] using he)).symm
+
+/-- SolidCore evaluates a signed-integer operand `intAtom` erases to the `Value.int` of its
+word. -/
+theorem eval_intAtom {ρ : Val} {fields : List StorageField} {ctx : Context} {rt : Runtime}
+    {S : SymState} (hrel : ExprRel ρ fields ctx rt S) {e : Expr} {v : WExpr}
+    (he : intAtom S e = some v) {fuel : Nat} (hf : Expr.orderFuel e < fuel) :
+    Expr.evalFuel fuel ctx rt e = .done (.ok (.int (v.eval ρ), rt)) := by
+  unfold intAtom at he
+  obtain ⟨n, rfl⟩ : ∃ n, fuel = n + 1 := ⟨fuel - 1, by omega⟩
+  cases e with
+  | intWord w =>
+    simp only [Option.some.injEq] at he
+    subst he
+    simp [Expr.evalFuel, WExpr.eval, normWord, SolidCore.Solidity.Shared.norm, modulus_eq]
+    rfl
+  | var x =>
+    have hl := hrel.ints x v he
+    have hbase : rt.lookupStorageBase? x = none := by simp [Runtime.lookupStorageBase?, hl]
+    simp [Expr.evalFuel, hbase, hl, Runtime.derefMemoryValue, pure,
+      EvmCompiler.Simulation.Interaction.pure, bind, EvmCompiler.Simulation.Interaction.bind, liftM,
+      monadLift, MonadLift.monadLift, SolI.ofExcept, Except.bind]
+  | _ => simp at he
 
 /-- SolidCore evaluates a fixed-bytes operand `b32Atom` erases to the fixed-bytes value of its
 word, at some width. -/
@@ -2477,7 +2788,54 @@ theorem eval_erase (ρ : Val) (fields : List StorageField) (ctx : Context) (rt :
         simpa using this
       | none =>
       cases he : eraseExpr fields S e with
-      | none => simp [eraseExpr, hh, he] at h
+      | none =>
+        cases hb32 : b32Atom S e with
+        | none =>
+          cases hint : intAtom S e with
+          | none => simp [eraseExpr, hh, he, hb32, hint] at h
+          | some v0 =>
+          have hev := eval_intAtom hrel hint (fuel := n) (by simp [Expr.orderFuel] at hf; omega)
+          have hv0 := v0.eval_lt ρ
+          by_cases hb : b = 256
+          · subst hb
+            simp only [eraseExpr, hh, he, hb32, hint, ↓reduceIte, Option.some.injEq, Prod.mk.injEq] at h
+            obtain ⟨rfl, rfl⟩ := h
+            simp only [Expr.evalFuel, hev, exprResult, List.any_nil, Bool.false_eq_true, ↓reduceIte,
+              bind, EvmCompiler.Simulation.Interaction.bind, liftM, monadLift, MonadLift.monadLift,
+              uintCast_int _ _ hv0 (by decide) (Nat.le_refl _), Nat.mod_eq_of_lt hv0, SolI.ofExcept]
+            rfl
+          · by_cases hb2 : 0 < b ∧ b < 256
+            · simp only [eraseExpr, hh, he, hb32, hint, hb, hb2, and_self, ↓reduceIte,
+                Option.some.injEq, Prod.mk.injEq] at h
+              obtain ⟨rfl, rfl⟩ := h
+              simp only [Expr.evalFuel, hev, exprResult, List.any_nil, Bool.false_eq_true, ↓reduceIte,
+                bind, EvmCompiler.Simulation.Interaction.bind, liftM, monadLift, MonadLift.monadLift,
+                uintCast_int _ _ hv0 hb2.1 (by omega), SolI.ofExcept,
+                eval_and_pow ρ v0 (show b ≤ 256 by omega)]
+              rfl
+            · simp [eraseExpr, hh, he, hb32, hint, hb, hb2] at h
+        | some v0 =>
+        obtain ⟨sz, hev⟩ := eval_b32Atom hrel hb32 (fuel := n) (by simp [Expr.orderFuel] at hf; omega)
+        have hv0 := v0.eval_lt ρ
+        by_cases hb : b = 256
+        · subst hb
+          simp only [eraseExpr, hh, he, hb32, ↓reduceIte, Option.some.injEq, Prod.mk.injEq] at h
+          obtain ⟨rfl, rfl⟩ := h
+          simp only [Expr.evalFuel, hev, exprResult, List.any_nil, Bool.false_eq_true, ↓reduceIte,
+            bind, EvmCompiler.Simulation.Interaction.bind, liftM, monadLift, MonadLift.monadLift,
+            uintCast_fixedBytes _ _ _ hv0 (by decide) (Nat.le_refl _), Nat.mod_eq_of_lt hv0,
+            SolI.ofExcept]
+          rfl
+        · by_cases hb2 : 0 < b ∧ b < 256
+          · simp only [eraseExpr, hh, he, hb32, hb, hb2, and_self, ↓reduceIte, Option.some.injEq,
+              Prod.mk.injEq] at h
+            obtain ⟨rfl, rfl⟩ := h
+            simp only [Expr.evalFuel, hev, exprResult, List.any_nil, Bool.false_eq_true, ↓reduceIte,
+              bind, EvmCompiler.Simulation.Interaction.bind, liftM, monadLift, MonadLift.monadLift,
+              uintCast_fixedBytes _ _ _ hv0 hb2.1 (by omega), SolI.ofExcept,
+              eval_and_pow ρ v0 (show b ≤ 256 by omega)]
+            rfl
+          · simp [eraseExpr, hh, he, hb32, hb, hb2] at h
       | some p =>
       obtain ⟨gs0, v0⟩ := p
       have ih := eval_erase ρ fields ctx rt S hrel e gs0 v0 n he
@@ -2579,11 +2937,74 @@ theorem eval_erase (ρ : Val) (fields : List StorageField) (ctx : Context) (rt :
                 EvmCompiler.Simulation.Interaction.bind, liftM, monadLift, MonadLift.monadLift,
                 apply_div _ _ hal har hb, SolI.ofExcept]
               simp [hgl, hgr, divGuard, WExpr.eval, BinOp.eval, hb, Nat.mod_eq_of_lt hq]
+    by_cases hmod : op = .mod
+    · subst hmod
+      cases hl : eraseExpr fields S l with
+      | none => simp [eraseExpr, hl] at h
+      | some pl =>
+      cases hr : eraseExpr fields S r with
+      | none => simp [eraseExpr, hl, hr] at h
+      | some pr =>
+      obtain ⟨gl, vl⟩ := pl
+      obtain ⟨gr, vr⟩ := pr
+      simp only [eraseExpr, hl, hr, Option.bind_eq_bind, Option.bind_some] at h
+      split at h
+      · rename_i k
+        split at h
+        · simp at h
+        · rename_i hk0
+          simp only [Option.some.injEq, Prod.mk.injEq] at h
+          obtain ⟨rfl, rfl⟩ := h
+          have hfl : Expr.orderFuel l < n := by simp [Expr.orderFuel] at hf; omega
+          have hfr : Expr.orderFuel r < n := by simp [Expr.orderFuel] at hf; omega
+          have ihl := eval_erase ρ fields ctx rt S hrel l gl vl n hl hfl
+          have ihr := eval_erase ρ fields ctx rt S hrel r [] (.lit k) n hr hfr
+          have hal := vl.eval_lt ρ
+          have hk : k % wordSize < wordSize := Nat.mod_lt _ (by decide)
+          have hq : vl.eval ρ % (k % wordSize) < wordSize :=
+            Nat.lt_trans (Nat.mod_lt _ (Nat.pos_of_ne_zero hk0)) hk
+          simp only [Expr.evalFuel, ihr, bind_exprResult, hrel.checked]
+          unfold exprResult
+          simp only [List.any_nil, Bool.false_eq_true, ↓reduceIte, ihl, bind_exprResult]
+          by_cases hgl : gl.any (fun g => g.eval ρ != 0) = true
+          · simp [hgl]
+          · simp only [hgl, Bool.false_eq_true, ↓reduceIte]
+            simp only [pure, EvmCompiler.Simulation.Interaction.pure, bind,
+              EvmCompiler.Simulation.Interaction.bind, liftM, monadLift, MonadLift.monadLift,
+              WExpr.eval, apply_mod _ _ hal hk hk0, SolI.ofExcept, BinOp.eval, hk0, if_false,
+              Nat.mod_eq_of_lt hq]
+      · simp only [Option.some.injEq, Prod.mk.injEq] at h
+        obtain ⟨rfl, rfl⟩ := h
+        have hfl : Expr.orderFuel l < n := by simp [Expr.orderFuel] at hf; omega
+        have hfr : Expr.orderFuel r < n := by simp [Expr.orderFuel] at hf; omega
+        have ihl := eval_erase ρ fields ctx rt S hrel l gl vl n hl hfl
+        have ihr := eval_erase ρ fields ctx rt S hrel r gr vr n hr hfr
+        have hal := vl.eval_lt ρ
+        have har := vr.eval_lt ρ
+        simp only [Expr.evalFuel, ihr, bind_exprResult, hrel.checked]
+        unfold exprResult
+        by_cases hgr : gr.any (fun g => g.eval ρ != 0) = true
+        · simp [hgr]
+        · simp only [hgr, Bool.false_eq_true, ↓reduceIte, ihl, bind_exprResult]
+          by_cases hgl : gl.any (fun g => g.eval ρ != 0) = true
+          · simp [hgl, hgr]
+          · simp only [hgl, Bool.false_eq_true, ↓reduceIte]
+            by_cases hb : vr.eval ρ = 0
+            · simp only [pure, EvmCompiler.Simulation.Interaction.pure, bind,
+                EvmCompiler.Simulation.Interaction.bind, liftM, monadLift, MonadLift.monadLift, hb,
+                apply_mod_zero _ hal, SolI.ofExcept]
+              simp [hgl, hgr, divGuard, WExpr.eval, BinOp.eval, hb]
+            · have hq : vl.eval ρ % vr.eval ρ < wordSize :=
+                Nat.lt_trans (Nat.mod_lt _ (Nat.pos_of_ne_zero hb)) har
+              simp only [pure, EvmCompiler.Simulation.Interaction.pure, bind,
+                EvmCompiler.Simulation.Interaction.bind, liftM, monadLift, MonadLift.monadLift,
+                apply_mod _ _ hal har hb, SolI.ofExcept]
+              simp [hgl, hgr, divGuard, WExpr.eval, BinOp.eval, hb, Nat.mod_eq_of_lt hq]
     cases hl : eraseExpr fields S l with
-    | none => cases op <;> first | exact absurd rfl hdiv | simp [eraseExpr, hl, hb, binOf, negOf] at h
+    | none => cases op <;> first | exact absurd rfl hdiv | exact absurd rfl hmod | simp [eraseExpr, hl, hb, binOf, negOf] at h
     | some pl =>
     cases hr : eraseExpr fields S r with
-    | none => cases op <;> first | exact absurd rfl hdiv | simp [eraseExpr, hl, hr, hb, binOf, negOf] at h
+    | none => cases op <;> first | exact absurd rfl hdiv | exact absurd rfl hmod | simp [eraseExpr, hl, hr, hb, binOf, negOf] at h
     | some pr =>
     obtain ⟨gl, vl⟩ := pl
     obtain ⟨gr, vr⟩ := pr
@@ -2595,6 +3016,7 @@ theorem eval_erase (ρ : Val) (fields : List StorageField) (ctx : Context) (rt :
     have har := vr.eval_lt ρ
     cases op
     case div => exact absurd rfl hdiv
+    case mod => exact absurd rfl hmod
     case boolAnd =>
       simp only [eraseExpr, hl, hr, Option.bind_eq_bind, Option.bind_some] at h
       split at h
@@ -2603,7 +3025,9 @@ theorem eval_erase (ρ : Val) (fields : List StorageField) (ctx : Context) (rt :
         simp only [Option.some.injEq, Prod.mk.injEq] at h
         obtain ⟨rfl, rfl⟩ := h
         exact eval_boolAnd n ihl ihr hc.1.1 hc.1.2 hc.2
-      · simp at h
+      · simp only [Option.some.injEq, Prod.mk.injEq] at h
+        obtain ⟨rfl, rfl⟩ := h
+        exact eval_boolAnd_sel n ihl ihr
     case boolOr =>
       simp only [eraseExpr, hl, hr, Option.bind_eq_bind, Option.bind_some] at h
       split at h
@@ -2612,7 +3036,9 @@ theorem eval_erase (ρ : Val) (fields : List StorageField) (ctx : Context) (rt :
         simp only [Option.some.injEq, Prod.mk.injEq] at h
         obtain ⟨rfl, rfl⟩ := h
         exact eval_boolOr n ihl ihr hc.1.1 hc.1.2 hc.2
-      · simp at h
+      · simp only [Option.some.injEq, Prod.mk.injEq] at h
+        obtain ⟨rfl, rfl⟩ := h
+        exact eval_boolOr_sel n ihl ihr
     all_goals simp only [eraseExpr, hl, hr, hb, binOf, negOf, overflow, Option.bind_eq_bind,
       Option.bind_some, Option.some.injEq, Prod.mk.injEq, reduceCtorEq, Option.bind_none] at h
     all_goals first
@@ -2657,6 +3083,122 @@ theorem eval_erase (ρ : Val) (fields : List StorageField) (ctx : Context) (rt :
       (eval_erase ρ fields ctx rt S hrel c gc vc n hc (by omega))
       (eval_erase ρ fields ctx rt S hrel t gt vt n ht (by omega))
       (eval_erase ρ fields ctx rt S hrel e ge ve n he (by omega))
+  | addMod l r m =>
+    simp only [eraseExpr, Option.bind_eq_bind, Option.bind_eq_some_iff] at h
+    obtain ⟨⟨gm, vm⟩, hm, ⟨gr, vr⟩, hr, ⟨gl, vl⟩, hl, h⟩ := h
+    cases vl <;> cases vr <;> cases vm <;> simp only [reduceCtorEq] at h
+    rename_i a b k
+    have hfm : Expr.orderFuel m < n := by simp [Expr.orderFuel] at hf; omega
+    have hfr : Expr.orderFuel r < n := by simp [Expr.orderFuel] at hf; omega
+    have hfl : Expr.orderFuel l < n := by simp [Expr.orderFuel] at hf; omega
+    have ihm := eval_erase ρ fields ctx rt S hrel m gm (.lit k) n hm hfm
+    have ihr := eval_erase ρ fields ctx rt S hrel r gr (.lit b) n hr hfr
+    have ihl := eval_erase ρ fields ctx rt S hrel l gl (.lit a) n hl hfl
+    have ha : a % wordSize < wordSize := Nat.mod_lt _ (by decide)
+    have hb' : b % wordSize < wordSize := Nat.mod_lt _ (by decide)
+    have hk : k % wordSize < wordSize := Nat.mod_lt _ (by decide)
+    by_cases hk0 : k % wordSize = 0
+    · simp only [hk0, ↓reduceIte, Option.some.injEq, Prod.mk.injEq] at h
+      obtain ⟨rfl, rfl⟩ := h
+      simp only [Expr.evalFuel, ihm, bind_exprResult]
+      unfold exprResult
+      by_cases hgm : gm.any (fun g => g.eval ρ != 0) = true
+      · simp [hgm]
+      · have hfc : failCode ρ (gm ++ [divGuard (.lit 0)]) = 0x12 := by
+          simp [failCode_append, hgm, failCode, divGuard, WExpr.eval, BinOp.eval, codeOf]
+        have hcz : checkedAddMod 0 0 0 = .error (.panic 0x12) := by
+          simp [checkedAddMod, wordEq, SolidCore.Solidity.Shared.norm, modulus_eq, RevertData.divByZero]
+        have hn0 : SolidCore.Solidity.Shared.norm 0 = 0 := norm_lt (by decide)
+        rw [hfc]
+        simp [hgm, any_append, divGuard, WExpr.eval, BinOp.eval, hk0, Value.expectWord,
+          hn0, hcz, bind, EvmCompiler.Simulation.Interaction.bind, liftM, monadLift, MonadLift.monadLift,
+          SolI.ofExcept, Except.bind, wordSize]
+    · simp only [hk0, ↓reduceIte, Option.some.injEq, Prod.mk.injEq] at h
+      obtain ⟨rfl, rfl⟩ := h
+      have hres : (a % wordSize + b % wordSize) % (k % wordSize) < wordSize :=
+        Nat.lt_trans (Nat.mod_lt _ (Nat.pos_of_ne_zero hk0)) hk
+      have hweq : wordEq (k % wordSize) 0 = false := by
+        simp [wordEq, SolidCore.Solidity.Shared.norm, modulus_eq, Nat.mod_eq_of_lt hk, hk0]
+      simp only [Expr.evalFuel, ihm, bind_exprResult]
+      unfold exprResult
+      by_cases hgm : gm.any (fun g => g.eval ρ != 0) = true
+      · simp [hgm]
+      · simp only [hgm, Bool.false_eq_true, ↓reduceIte, WExpr.eval, Value.expectWord,
+          norm_lt hk, checkedAddMod, hweq, bind, EvmCompiler.Simulation.Interaction.bind, liftM,
+          monadLift, MonadLift.monadLift, SolI.ofExcept, Except.bind]
+        rw [ihr]
+        by_cases hgr : gr.any (fun g => g.eval ρ != 0) = true
+        · simp [exprResult, hgm, hgr, any_append, failCode_append,
+            EvmCompiler.Simulation.Interaction.bind]
+        · simp only [exprResult, hgr, Bool.false_eq_true, ↓reduceIte,
+            EvmCompiler.Simulation.Interaction.bind]
+          rw [ihl]
+          by_cases hgl : gl.any (fun g => g.eval ρ != 0) = true
+          · simp [exprResult, hgm, hgr, hgl, any_append, failCode_append,
+              EvmCompiler.Simulation.Interaction.bind]
+          · simp only [exprResult, hgl, Bool.false_eq_true, ↓reduceIte,
+              EvmCompiler.Simulation.Interaction.bind, any_append, hgm, hgr, Bool.false_or,
+              WExpr.eval, Value.expectWord, norm_lt ha, norm_lt hb', norm_lt hk, checkedAddMod,
+              hweq, addmodWord_eq _ _ _ ha hb' hk hk0, Nat.mod_eq_of_lt hres, SolI.ofExcept, pure,
+              EvmCompiler.Simulation.Interaction.pure]
+  | mulMod l r m =>
+    simp only [eraseExpr, Option.bind_eq_bind, Option.bind_eq_some_iff] at h
+    obtain ⟨⟨gm, vm⟩, hm, ⟨gr, vr⟩, hr, ⟨gl, vl⟩, hl, h⟩ := h
+    cases vl <;> cases vr <;> cases vm <;> simp only [reduceCtorEq] at h
+    rename_i a b k
+    have hfm : Expr.orderFuel m < n := by simp [Expr.orderFuel] at hf; omega
+    have hfr : Expr.orderFuel r < n := by simp [Expr.orderFuel] at hf; omega
+    have hfl : Expr.orderFuel l < n := by simp [Expr.orderFuel] at hf; omega
+    have ihm := eval_erase ρ fields ctx rt S hrel m gm (.lit k) n hm hfm
+    have ihr := eval_erase ρ fields ctx rt S hrel r gr (.lit b) n hr hfr
+    have ihl := eval_erase ρ fields ctx rt S hrel l gl (.lit a) n hl hfl
+    have ha : a % wordSize < wordSize := Nat.mod_lt _ (by decide)
+    have hb' : b % wordSize < wordSize := Nat.mod_lt _ (by decide)
+    have hk : k % wordSize < wordSize := Nat.mod_lt _ (by decide)
+    by_cases hk0 : k % wordSize = 0
+    · simp only [hk0, ↓reduceIte, Option.some.injEq, Prod.mk.injEq] at h
+      obtain ⟨rfl, rfl⟩ := h
+      simp only [Expr.evalFuel, ihm, bind_exprResult]
+      unfold exprResult
+      by_cases hgm : gm.any (fun g => g.eval ρ != 0) = true
+      · simp [hgm]
+      · have hfc : failCode ρ (gm ++ [divGuard (.lit 0)]) = 0x12 := by
+          simp [failCode_append, hgm, failCode, divGuard, WExpr.eval, BinOp.eval, codeOf]
+        have hcz : checkedMulMod 0 0 0 = .error (.panic 0x12) := by
+          simp [checkedMulMod, wordEq, SolidCore.Solidity.Shared.norm, modulus_eq, RevertData.divByZero]
+        have hn0 : SolidCore.Solidity.Shared.norm 0 = 0 := norm_lt (by decide)
+        rw [hfc]
+        simp [hgm, any_append, divGuard, WExpr.eval, BinOp.eval, hk0, Value.expectWord,
+          hn0, hcz, bind, EvmCompiler.Simulation.Interaction.bind, liftM, monadLift, MonadLift.monadLift,
+          SolI.ofExcept, Except.bind, wordSize]
+    · simp only [hk0, ↓reduceIte, Option.some.injEq, Prod.mk.injEq] at h
+      obtain ⟨rfl, rfl⟩ := h
+      have hres : (a % wordSize * (b % wordSize)) % (k % wordSize) < wordSize :=
+        Nat.lt_trans (Nat.mod_lt _ (Nat.pos_of_ne_zero hk0)) hk
+      have hweq : wordEq (k % wordSize) 0 = false := by
+        simp [wordEq, SolidCore.Solidity.Shared.norm, modulus_eq, Nat.mod_eq_of_lt hk, hk0]
+      simp only [Expr.evalFuel, ihm, bind_exprResult]
+      unfold exprResult
+      by_cases hgm : gm.any (fun g => g.eval ρ != 0) = true
+      · simp [hgm]
+      · simp only [hgm, Bool.false_eq_true, ↓reduceIte, WExpr.eval, Value.expectWord,
+          norm_lt hk, checkedMulMod, hweq, bind, EvmCompiler.Simulation.Interaction.bind, liftM,
+          monadLift, MonadLift.monadLift, SolI.ofExcept, Except.bind]
+        rw [ihr]
+        by_cases hgr : gr.any (fun g => g.eval ρ != 0) = true
+        · simp [exprResult, hgm, hgr, any_append, failCode_append,
+            EvmCompiler.Simulation.Interaction.bind]
+        · simp only [exprResult, hgr, Bool.false_eq_true, ↓reduceIte,
+            EvmCompiler.Simulation.Interaction.bind]
+          rw [ihl]
+          by_cases hgl : gl.any (fun g => g.eval ρ != 0) = true
+          · simp [exprResult, hgm, hgr, hgl, any_append, failCode_append,
+              EvmCompiler.Simulation.Interaction.bind]
+          · simp only [exprResult, hgl, Bool.false_eq_true, ↓reduceIte,
+              EvmCompiler.Simulation.Interaction.bind, any_append, hgm, hgr, Bool.false_or,
+              WExpr.eval, Value.expectWord, norm_lt ha, norm_lt hb', norm_lt hk, checkedMulMod,
+              hweq, mulmodWord_eq _ _ _ ha hb' hk hk0, Nat.mod_eq_of_lt hres, SolI.ofExcept, pure,
+              EvmCompiler.Simulation.Interaction.pure]
   | unary op e =>
     cases op
     case logicalNot =>
@@ -2675,6 +3217,23 @@ theorem eval_erase (ρ : Val) (fields : List StorageField) (ctx : Context) (rt :
         MonadLift.monadLift, apply_not _ (v0.eval_lt ρ), SolI.ofExcept, pure,
         EvmCompiler.Simulation.Interaction.pure, WExpr.eval, UnOp.eval]
       split <;> rfl
+    case bitNot =>
+      cases he : eraseExpr fields S e with
+      | none => simp [eraseExpr, he] at h
+      | some p =>
+      obtain ⟨gs0, v0⟩ := p
+      simp only [eraseExpr, he, Option.bind_eq_bind, Option.bind_some, Option.some.injEq,
+        Prod.mk.injEq] at h
+      obtain ⟨rfl, rfl⟩ := h
+      have ih := eval_erase ρ fields ctx rt S hrel e gs0 v0 n he
+        (by simp [Expr.orderFuel] at hf; omega)
+      have hv0 := v0.eval_lt ρ
+      have hsub : wordSize - 1 - v0.eval ρ < wordSize := by omega
+      simp only [Expr.evalFuel, ih, hrel.checked]
+      refine exprResult_bind ?_
+      simp only [bind, EvmCompiler.Simulation.Interaction.bind, liftM, monadLift,
+        MonadLift.monadLift, apply_bitNot _ hv0, SolI.ofExcept, pure,
+        EvmCompiler.Simulation.Interaction.pure, WExpr.eval, UnOp.eval, Nat.mod_eq_of_lt hsub]
     all_goals simp [eraseExpr] at h
   | caller =>
     simp only [eraseExpr, Option.some.injEq, Prod.mk.injEq] at h
